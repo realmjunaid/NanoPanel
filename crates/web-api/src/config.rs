@@ -22,6 +22,9 @@ pub struct Config {
     /// Optional IP allowlist (CIDR). Empty means rely on the firewall/Tailscale.
     #[serde(default)]
     pub allowed_ips: Vec<String>,
+    /// Public IPs of this server, for DNS checks. Detected when empty.
+    #[serde(default)]
+    pub public_ips: Vec<std::net::IpAddr>,
 }
 
 fn default_listen() -> SocketAddr { "0.0.0.0:8443".parse().unwrap() }
@@ -48,6 +51,7 @@ impl Config {
             tls_key: PathBuf::new(),
             insecure_http: true,
             allowed_ips: vec![],
+            public_ips: vec![],
         }
     }
 

@@ -7,6 +7,7 @@ pub mod config;
 pub mod crypto;
 pub mod db;
 pub mod error;
+pub mod netinfo;
 pub mod ratelimit;
 pub mod routes;
 pub mod state;
@@ -18,7 +19,7 @@ use axum::routing::{delete, get, post};
 use axum::Router;
 use tower_http::limit::RequestBodyLimitLayer;
 
-use crate::routes::{auth as a, server as s, settings as cfg, setup};
+use crate::routes::{auth as a, server as s, settings as cfg, setup, sites};
 use crate::state::AppState;
 
 pub fn router(st: AppState) -> Router {
@@ -40,6 +41,17 @@ pub fn router(st: AppState) -> Router {
         .route("/audit", get(s::audit_log))
         .route("/settings/telegram", get(cfg::get_telegram).put(cfg::put_telegram).delete(cfg::delete_telegram))
         .route("/settings/telegram/test", post(cfg::test_telegram))
+        .route("/server/webstack", get(sites::webstack))
+        .route("/sites", get(sites::list).post(sites::create))
+        .route("/sites/{name}", get(sites::get).delete(sites::delete))
+        .route("/sites/{name}/settings", axum::routing::put(sites::update_settings))
+        .route("/sites/{name}/domains", post(sites::add_domain))
+        .route("/sites/{name}/domains/{domain}", delete(sites::remove_domain))
+        .route("/sites/{name}/domains/{domain}/primary", post(sites::make_primary))
+        .route("/sites/{name}/dns", get(sites::dns))
+        .route("/sites/{name}/backups", get(sites::backups).post(sites::create_backup))
+        .route("/sites/{name}/backups/{file}", delete(sites::delete_backup))
+        .route("/sites/{name}/backups/{file}/restore", post(sites::restore_backup))
         .fallback(|| async { error::ApiError::not_found() });
 
     Router::new()

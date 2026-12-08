@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # NanoPanel installer for Ubuntu 24.04. Run as root:
 #   sudo ./scripts/install.sh [--port 8443] [--allow-ip 100.64.0.0/10 ...]
+#   add --with-ols [--php "74 82 83"] for WordPress/Laravel (OpenLiteSpeed + lsphp)
 # Build first with `make release` (or copy prebuilt binaries into ./target/release).
 set -euo pipefail
 
 PRODUCT="NanoPanel"
 PORT=8443
 ALLOW=()
+WITH_OLS=0
+PHP_VERSIONS="83"
 SRC="$(cd "$(dirname "$0")/.." && pwd)"
 BIN_DIR="$SRC/target/release"
 
@@ -15,6 +18,8 @@ while [ $# -gt 0 ]; do
     --port) PORT="$2"; shift 2 ;;
     --allow-ip) ALLOW+=("$2"); shift 2 ;;
     --bin-dir) BIN_DIR="$2"; shift 2 ;;
+    --with-ols) WITH_OLS=1; shift ;;
+    --php) PHP_VERSIONS="$2"; shift 2 ;;   # e.g. "74 82 83"
     -h|--help) sed -n '2,4p' "$0"; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
   esac
@@ -38,6 +43,68 @@ for b in nanopanel nanopanel-agent; do
 done
 command -v systemctl >/dev/null || die "systemd is required."
 command -v openssl >/dev/null || { say "Installing openssl"; apt-get update -qq && apt-get install -y -qq openssl; }
+
+say "Installing Nginx"
+if ! command -v nginx >/dev/null; then
+  apt-get update -qq
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nginx curl
+fi
+# unknown host names get no answer instead of the Nginx welcome page
+rm -f /etc/nginx/sites-enabled/default
+cat > /etc/nginx/conf.d/00-nanopanel-default.conf <<'NGX'
+# Managed by NanoPanel: drop requests for host names no site owns.
+server {
+    listen 80 default_server;
+    listen [::]:80 default_server;
+    server_name _;
+    return 444;
+}
+NGX
+nginx -t -q && systemctl enable --now nginx >/dev/null && systemctl reload nginx
+
+if [ "$WITH_OLS" = 1 ]; then
+  for v in $PHP_VERSIONS; do [[ "$v" =~ ^(74|80|81|82|83|84)$ ]] || die "unsupported PHP version: $v"; done
+  if [ ! -x /usr/local/lsws/bin/lswsctrl ]; then
+    say "Adding the LiteSpeed repository"
+    TMP_REPO="$(mktemp)"
+    curl -fsSL https://repo.litespeed.sh -o "$TMP_REPO" || die "could not download the LiteSpeed repo script"
+    bash "$TMP_REPO" >/dev/null
+    rm -f "$TMP_REPO"
+    say "Installing OpenLiteSpeed"
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openlitespeed
+  fi
+  for v in $PHP_VERSIONS; do
+    say "Installing PHP $v (lsphp$v)"
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "lsphp$v" "lsphp$v-common" "lsphp$v-mysql" || die "lsphp$v install failed"
+    for ext in curl intl imagick redis; do
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "lsphp$v-$ext" >/dev/null 2>&1 || warn "optional lsphp$v-$ext not available"
+    done
+  done
+  say "Locking down OpenLiteSpeed (loopback only, admin console local only)"
+  CONF=/usr/local/lsws/conf/httpd_config.conf
+  [ -f "$CONF.nanopanel-orig" ] || cp -p "$CONF" "$CONF.nanopanel-orig"
+  # remove the stock public listener on *:8088 and the Example vhost
+  awk '
+    /^listener[ \t]+Default[ \t]*\{/ {skip=1}
+    /^virtualhost[ \t]+Example[ \t]*\{/ {skip=1}
+    skip && /^\}/ {skip=0; next}
+    !skip
+  ' "$CONF" > "$CONF.new" && mv "$CONF.new" "$CONF"
+  # real client IP: trust X-Forwarded-For only from 127.0.0.1 (Nginx)
+  if grep -q '^useIpInProxyHeader' "$CONF"; then
+    sed -i 's/^useIpInProxyHeader.*/useIpInProxyHeader        2/' "$CONF"
+  else
+    sed -i '0,/^serverName/s//useIpInProxyHeader        2\n&/' "$CONF"
+  fi
+  sed -i '/^accessControl/,/^}/ s/^\(\s*allow\s\+\)ALL\s*$/\1ALL, 127.0.0.1T/' "$CONF"
+  ADMIN=/usr/local/lsws/admin/conf/admin_config.conf
+  [ -f "$ADMIN" ] && sed -i 's/^\(\s*address\s\+\)\*:7080/\1127.0.0.1:7080/' "$ADMIN"
+  chown lsadm:nogroup "$CONF" 2>/dev/null || true
+  /usr/local/lsws/bin/openlitespeed -t >/dev/null 2>&1 || warn "openlitespeed -t reported a problem; check $CONF"
+  systemctl enable --now lsws >/dev/null 2>&1 || systemctl enable --now lshttpd >/dev/null 2>&1 || true
+  /usr/local/lsws/bin/lswsctrl restart >/dev/null
+fi
+install -d -m 0700 -o root -g root /var/backups/nanopanel /etc/nanopanel/sites
 
 say "Creating the 'nanopanel' service user"
 if ! id nanopanel >/dev/null 2>&1; then

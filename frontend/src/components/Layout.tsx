@@ -1,6 +1,7 @@
 import { Link, Outlet, useRouterState } from "@tanstack/react-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Home, LogOut, Moon, Settings, Shield, Sun, Monitor } from "lucide-react";
+import { FolderGit2, Home, LogOut, Moon, Settings, Shield, Sun, Monitor } from "lucide-react";
+import { NewProjectLink } from "../pages/Projects";
 import { useState } from "react";
 import { api, type Me } from "../lib/api";
 import { getTheme, setTheme, type Theme } from "../lib/theme";
@@ -10,6 +11,7 @@ import { Logo } from "./Logo";
 // Only pages that exist are listed (no dead links). New sections are added as each phase ships.
 const NAV = [
   { to: "/", label: "Home", icon: Home },
+  { to: "/projects", label: "Projects", icon: FolderGit2 },
   { to: "/security", label: "Security", icon: Shield },
   { to: "/settings", label: "Settings", icon: Settings },
 ] as const;
@@ -66,6 +68,7 @@ export function Layout({ me }: { me: Me }) {
             </Link>
           ))}
         </nav>
+        <NewProjectLink className="mb-3 w-full" />
         <div className="flex items-center gap-1 border-t border-[var(--border)] pt-3">
           <div className="min-w-0 flex-1 px-2">
             <p className="truncate text-sm font-medium">{me.username}</p>

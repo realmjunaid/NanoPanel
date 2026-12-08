@@ -2,7 +2,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use nanopanel_core::paths;
-use nanopanel_root_agent::{bind, lookup_user, run, AgentConfig, Systemd};
+use nanopanel_root_agent::host::RealHost;
+use nanopanel_root_agent::sites::Paths;
+use nanopanel_root_agent::{bind, lookup_user, run, Agent, AgentConfig, Systemd};
 
 const USAGE: &str = "usage: nanopanel-agent [--socket PATH] [--panel-user NAME]
 
@@ -17,11 +19,14 @@ async fn main() -> anyhow::Result<()> {
 
     let mut socket = PathBuf::from(paths::AGENT_SOCKET);
     let mut panel_user = String::from("nanopanel");
+    let mut sandbox: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--socket" => socket = PathBuf::from(args.next().ok_or_else(|| anyhow::anyhow!(USAGE))?),
             "--panel-user" => panel_user = args.next().ok_or_else(|| anyhow::anyhow!(USAGE))?,
+            // automated tests only: fake system commands, files under DIR
+            "--test-sandbox" => sandbox = Some(PathBuf::from(args.next().ok_or_else(|| anyhow::anyhow!(USAGE))?)),
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return Ok(());
@@ -39,9 +44,17 @@ async fn main() -> anyhow::Result<()> {
     };
     let cfg = AgentConfig { socket, allowed_uids, socket_gid };
     let listener = bind(&cfg)?;
+    let agent = match &sandbox {
+        Some(dir) => {
+            tracing::warn!(dir = %dir.display(), "TEST SANDBOX: system commands are faked");
+            let paths = nanopanel_root_agent::testing::temp_paths(dir, false);
+            Agent::new(Arc::new(Systemd), Arc::new(nanopanel_root_agent::testing::FakeHost::new(false)), paths)
+        }
+        None => Agent::new(Arc::new(Systemd), Arc::new(RealHost), Paths::system()),
+    };
     tracing::info!(socket = %cfg.socket.display(), "nanopanel-agent listening");
     tokio::select! {
-        r = run(listener, cfg.allowed_uids.clone(), Arc::new(Systemd)) => r,
+        r = run(listener, cfg.allowed_uids.clone(), agent) => r,
         _ = tokio::signal::ctrl_c() => Ok(()),
     }
 }

@@ -52,3 +52,19 @@ EXISTS`), secret leaks in API responses and errors, file modes.
 Known limits: the rate limiter is in memory (resets on restart); the panel
 uses a self-signed certificate until a domain is assigned; the CSP allows
 inline styles (needed for progress bars).
+
+## Sites (Phase 2)
+- The agent accepts a typed `SiteSpec` and renders every config itself. Site
+  names are `[a-z][a-z0-9]{2,19}`, domains are validated label by label, so no
+  value can break out of a config line or a path.
+- Config changes: temp file, atomic rename, `nginx -t` / `openlitespeed -t`,
+  reload; any failure restores every touched file and reloads again.
+- One domain (including its www alias) belongs to one site, checked in both
+  the panel and the agent.
+- Site users have no shell (`/usr/sbin/nologin`). PHP runs as the site user.
+  Ownership changes use `lchown` and refuse symlinked folders.
+- Nginx overwrites `X-Forwarded-For` with the real client address; OLS only
+  trusts it from 127.0.0.1. OLS listens on 127.0.0.1:8088 only.
+- Backups are root-only (`0700` folders, `0600` files). Backup file names are
+  validated against a strict pattern before any file operation.
+- Unknown host names get HTTP 444 (connection closed) from Nginx.

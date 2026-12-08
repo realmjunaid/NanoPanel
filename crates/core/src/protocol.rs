@@ -6,6 +6,8 @@
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
+use crate::site::{BackupReason, PhpVersion, SiteSpec};
+
 /// Largest frame either side accepts (64 KiB).
 pub const MAX_FRAME: u32 = 64 * 1024;
 
@@ -56,6 +58,44 @@ impl ManagedService {
 pub enum AgentCommand {
     Ping,
     ServiceStatus { service: ManagedService },
+    /// Which web components are installed.
+    WebStackStatus,
+    /// Create or update a site: Linux user, folders, Nginx and OLS config.
+    ApplySite { spec: SiteSpec },
+    /// Back up, then remove a site (config, user, files). Backups are kept.
+    RemoveSite { name: String },
+    CreateBackup { name: String, reason: BackupReason },
+    ListBackups { name: String },
+    /// Back up the current state, then restore `file`.
+    RestoreBackup { name: String, file: String },
+    DeleteBackup { name: String, file: String },
+}
+
+impl AgentCommand {
+    /// How long the web panel waits for an answer.
+    pub fn timeout_secs(&self) -> u64 {
+        match self {
+            AgentCommand::Ping | AgentCommand::ServiceStatus { .. } | AgentCommand::WebStackStatus
+            | AgentCommand::ListBackups { .. } | AgentCommand::DeleteBackup { .. } => 15,
+            AgentCommand::ApplySite { .. } => 120,
+            AgentCommand::RemoveSite { .. } | AgentCommand::CreateBackup { .. } | AgentCommand::RestoreBackup { .. } => 3600,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupInfo {
+    pub file: String,
+    pub size: u64,
+    pub created_at: i64,
+    pub reason: BackupReason,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebStack {
+    pub nginx: bool,
+    pub openlitespeed: bool,
+    pub php: Vec<PhpVersion>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +114,10 @@ pub enum ServiceState {
 pub enum AgentResponse {
     Pong { version: String },
     ServiceStatus { service: ManagedService, state: ServiceState },
+    WebStack { stack: WebStack },
+    Done { message: String },
+    Backup { backup: BackupInfo },
+    Backups { backups: Vec<BackupInfo> },
     Error { message: String },
 }
 

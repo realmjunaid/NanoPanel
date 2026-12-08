@@ -1,0 +1,213 @@
+//! Phase 2 API tests: real router + real root agent (fake host) over a Unix socket.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::extract::ConnectInfo;
+use axum::http::{Request, StatusCode};
+use http_body_util::BodyExt;
+use nanopanel_core::protocol::{ManagedService, ServiceState};
+use nanopanel_root_agent::testing::{temp_paths, FakeHost};
+use nanopanel_web_api::config::Config;
+use nanopanel_web_api::state::AppState;
+use serde_json::{json, Value};
+use tower::ServiceExt;
+
+struct NoSystemd;
+impl nanopanel_root_agent::SystemOps for NoSystemd {
+    fn service_state(&self, _: ManagedService) -> std::pin::Pin<Box<dyn std::future::Future<Output = ServiceState> + Send + '_>> {
+        Box::pin(async { ServiceState::Unknown })
+    }
+}
+
+struct T {
+    _dir: tempfile::TempDir,
+    app: axum::Router,
+    cookie: String,
+    host: Arc<FakeHost>,
+    paths: nanopanel_root_agent::sites::Paths,
+}
+
+impl T {
+    async fn new(ols: bool) -> T {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config::for_tests(dir.path().join("data"));
+        let st = AppState::new(cfg).await.unwrap();
+        let paths = temp_paths(&dir.path().join("sys"), ols);
+        let host = Arc::new(FakeHost::new(ols));
+        let me = unsafe { libc::getuid() };
+        let acfg = nanopanel_root_agent::AgentConfig { socket: st.cfg.agent_socket.clone(), allowed_uids: vec![me], socket_gid: None };
+        let l = nanopanel_root_agent::bind(&acfg).unwrap();
+        let agent = nanopanel_root_agent::Agent::new(Arc::new(NoSystemd), host.clone(), paths.clone());
+        tokio::spawn(nanopanel_root_agent::run(l, vec![me], agent));
+        nanopanel_web_api::routes::setup::ensure_setup_token(&st).await.unwrap();
+        let token = std::fs::read_to_string(st.cfg.setup_token_path()).unwrap();
+        let app = nanopanel_web_api::router(st.clone());
+        let mut t = T { _dir: dir, app, cookie: String::new(), host, paths };
+        let (s, _, h) = t.raw("POST", "/api/setup", Some(json!({"setup_token": token, "username": "admin", "password": "a very long password"}))).await;
+        assert_eq!(s, StatusCode::OK);
+        t.cookie = h.unwrap();
+        t
+    }
+
+    async fn raw(&self, m: &str, p: &str, body: Option<Value>) -> (StatusCode, Value, Option<String>) {
+        let mut b = Request::builder().method(m).uri(p).header("x-nanopanel", "1");
+        if !self.cookie.is_empty() {
+            b = b.header("cookie", format!("np_session={}", self.cookie));
+        }
+        let body = match body {
+            Some(v) => {
+                b = b.header("content-type", "application/json");
+                Body::from(v.to_string())
+            }
+            None => Body::empty(),
+        };
+        let mut r = b.body(body).unwrap();
+        r.extensions_mut().insert(ConnectInfo("10.0.0.9:1".parse::<SocketAddr>().unwrap()));
+        let res = self.app.clone().oneshot(r).await.unwrap();
+        let s = res.status();
+        let ck = res.headers().get("set-cookie").map(|v| v.to_str().unwrap().split(';').next().unwrap().trim_start_matches("np_session=").to_string());
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        (s, serde_json::from_slice(&bytes).unwrap_or(Value::Null), ck)
+    }
+    async fn call(&self, m: &str, p: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let (s, v, _) = self.raw(m, p, body).await;
+        (s, v)
+    }
+}
+
+#[tokio::test]
+async fn static_site_full_lifecycle() {
+    let t = T::new(false).await;
+    let (s, v) = t.call("POST", "/api/sites", Some(json!({"name": "blog", "kind": "static", "domain": "Example.COM"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["primary_domain"], "example.com");
+    assert_eq!(v["linux_user"], "np_blog");
+    assert!(t.paths.nginx_conf_dir.join("np-blog.conf").exists());
+
+    // list
+    let (_, v) = t.call("GET", "/api/sites", None).await;
+    assert_eq!(v.as_array().unwrap().len(), 1);
+
+    // duplicate name and taken domain
+    let (s, _) = t.call("POST", "/api/sites", Some(json!({"name": "blog", "kind": "static", "domain": "other.com"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, v) = t.call("POST", "/api/sites", Some(json!({"name": "shop", "kind": "static", "domain": "www.example.com"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert!(v["message"].as_str().unwrap().contains("already used"));
+
+    // domains
+    let (s, v) = t.call("POST", "/api/sites/blog/domains", Some(json!({"domain": "blog.example.org"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["domains"].as_array().unwrap().len(), 2);
+    let conf = std::fs::read_to_string(t.paths.nginx_conf_dir.join("np-blog.conf")).unwrap();
+    assert!(conf.contains("blog.example.org"));
+    let (s, _) = t.call("DELETE", "/api/sites/blog/domains/example.com", None).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "primary cannot be removed");
+    let (s, v) = t.call("POST", "/api/sites/blog/domains/blog.example.org/primary", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["primary_domain"], "blog.example.org");
+    let (s, v) = t.call("DELETE", "/api/sites/blog/domains/example.com", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["domains"].as_array().unwrap().len(), 1);
+
+    // settings
+    let (s, v) = t.call("PUT", "/api/sites/blog/settings", Some(json!({"www_redirect": false, "php": null}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["www_redirect"], false);
+
+    // dns check answers (no network needed: unknown TLD resolves to nothing)
+    let (s, v) = t.call("GET", "/api/sites/blog/dns", None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(v["hosts"].as_array().unwrap().len() >= 1);
+
+    // backups
+    let (s, b) = t.call("POST", "/api/sites/blog/backups", None).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    let file = b["file"].as_str().unwrap().to_string();
+    let (_, list) = t.call("GET", "/api/sites/blog/backups", None).await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    let (s, v) = t.call("POST", &format!("/api/sites/blog/backups/{file}/restore"), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, list) = t.call("GET", "/api/sites/blog/backups", None).await;
+    assert_eq!(list.as_array().unwrap().len(), 2, "pre-restore backup added");
+    let (s, _) = t.call("DELETE", &format!("/api/sites/blog/backups/{file}"), None).await;
+    assert_eq!(s, StatusCode::OK);
+
+    // delete needs the name typed
+    let (s, _) = t.call("DELETE", "/api/sites/blog", Some(json!({"confirm": "wrong"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, v) = t.call("DELETE", "/api/sites/blog", Some(json!({"confirm": "blog"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(t.call("GET", "/api/sites/blog", None).await.0, StatusCode::NOT_FOUND);
+    assert!(!t.paths.nginx_conf_dir.join("np-blog.conf").exists());
+    assert!(std::fs::read_dir(t.paths.backups.join("blog")).unwrap().count() >= 1, "pre-delete backup kept");
+
+    // audit trail
+    let (_, a) = t.call("GET", "/api/audit?action=site.", None).await;
+    let acts: Vec<&str> = a.as_array().unwrap().iter().map(|r| r["action"].as_str().unwrap()).collect();
+    assert!(acts.contains(&"site.create") && acts.contains(&"site.delete"), "{acts:?}");
+}
+
+#[tokio::test]
+async fn injection_and_traversal_rejected() {
+    let t = T::new(false).await;
+    for (name, domain) in [
+        ("blog;rm", "a.com"),
+        ("../etc", "a.com"),
+        ("Blog", "a.com"),
+        ("good", "a.com; include /etc/shadow"),
+        ("good", "a.com\nserver_name evil"),
+        ("good", "*.a.com"),
+        ("good", "localhost"),
+    ] {
+        let (s, v) = t.call("POST", "/api/sites", Some(json!({"name": name, "kind": "static", "domain": domain}))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{name} {domain}: {v}");
+    }
+    assert!(t.host.users.lock().unwrap().is_empty(), "no user created for bad input");
+    t.call("POST", "/api/sites", Some(json!({"name": "good", "kind": "static", "domain": "good.com"}))).await;
+    for p in [
+        "/api/sites/good/backups/..%2F..%2Fetc%2Fshadow/restore",
+        "/api/sites/good/backups/good-20261209-010203-evil.tar.gz/restore",
+    ] {
+        let (s, _) = t.call("POST", p, None).await;
+        assert!(s == StatusCode::NOT_FOUND || s == StatusCode::BAD_REQUEST, "{p} -> {s}");
+    }
+    let (s, _) = t.call("GET", "/api/sites/..%2Fetc", None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    // unknown kind (containers postponed)
+    let (s, _) = t.call("POST", "/api/sites", Some(json!({"name": "dock", "kind": "compose", "domain": "d.com"}))).await;
+    assert!(s.is_client_error());
+}
+
+#[tokio::test]
+async fn php_site_requires_ols_and_uses_it() {
+    let t = T::new(false).await;
+    let (s, v) = t.call("POST", "/api/sites", Some(json!({"name": "wpsite", "kind": "wordpress", "domain": "wp.com", "php": "8.3"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert!(v["message"].as_str().unwrap().contains("OpenLiteSpeed"), "{v}");
+    assert_eq!(t.call("GET", "/api/sites", None).await.1.as_array().unwrap().len(), 0, "nothing saved on failure");
+
+    let t = T::new(true).await;
+    let (_, ws) = t.call("GET", "/api/server/webstack", None).await;
+    assert_eq!(ws["stack"]["openlitespeed"], true);
+    assert_eq!(ws["stack"]["php"], json!(["8.3"]));
+    let (s, v) = t.call("POST", "/api/sites", Some(json!({"name": "wpsite", "kind": "wordpress", "domain": "wp.com", "php": "8.3"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["php"], "8.3");
+    let main = std::fs::read_to_string(t.paths.ols_root.join("conf/httpd_config.conf")).unwrap();
+    assert!(main.contains("map                     np_wpsite wp.com, www.wp.com"));
+    let (s, v) = t.call("POST", "/api/sites", Some(json!({"name": "oldphp", "kind": "laravel", "domain": "l.com", "php": "7.4"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert!(v["message"].as_str().unwrap().contains("PHP 7.4 is not installed"));
+}
+
+#[tokio::test]
+async fn agent_down_gives_clear_error() {
+    let t = T::new(false).await;
+    std::fs::remove_file(t._dir.path().join("data/agent.sock")).unwrap();
+    let (s, v) = t.call("POST", "/api/sites", Some(json!({"name": "blog", "kind": "static", "domain": "a.com"}))).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(v["hint"].as_str().unwrap().contains("nanopanel-agent"));
+}

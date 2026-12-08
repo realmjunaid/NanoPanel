@@ -4,6 +4,10 @@
 //! `nanopanel_core::protocol::AgentCommand`. Commands are spawned with
 //! separate arguments, never through a shell.
 
+pub mod host;
+pub mod sites;
+pub mod testing;
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -70,23 +74,70 @@ pub struct AgentConfig {
     pub socket_gid: Option<u32>,
 }
 
-pub async fn handle(cmd: AgentCommand, ops: &dyn SystemOps) -> AgentResponse {
+/// Everything a request handler needs.
+pub struct Agent {
+    pub ops: Arc<dyn SystemOps>,
+    pub host: Arc<dyn host::Host>,
+    pub paths: sites::Paths,
+    /// Mutating commands run one at a time.
+    pub lock: tokio::sync::Mutex<()>,
+}
+
+impl Agent {
+    pub fn new(ops: Arc<dyn SystemOps>, host: Arc<dyn host::Host>, paths: sites::Paths) -> Arc<Agent> {
+        Arc::new(Agent { ops, host, paths, lock: tokio::sync::Mutex::new(()) })
+    }
+}
+
+fn done(r: sites::R<String>) -> AgentResponse {
+    match r {
+        Ok(message) => AgentResponse::Done { message },
+        Err(message) => AgentResponse::Error { message },
+    }
+}
+
+pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
     match cmd {
         AgentCommand::Ping => AgentResponse::Pong { version: env!("CARGO_PKG_VERSION").to_string() },
         AgentCommand::ServiceStatus { service } => AgentResponse::ServiceStatus {
             service,
-            state: ops.service_state(service).await,
+            state: agent.ops.service_state(service).await,
         },
+        AgentCommand::WebStackStatus => AgentResponse::WebStack { stack: sites::web_stack(agent.host.as_ref(), &agent.paths) },
+        AgentCommand::ListBackups { name } => match sites::list_backups(&agent.paths, &name) {
+            Ok(backups) => AgentResponse::Backups { backups },
+            Err(message) => AgentResponse::Error { message },
+        },
+        other => {
+            let _guard = agent.lock.lock().await;
+            let a = agent.clone();
+            let res = tokio::task::spawn_blocking(move || {
+                let (h, p) = (a.host.as_ref(), &a.paths);
+                match other {
+                    AgentCommand::ApplySite { spec } => done(sites::apply_site(h, p, &spec)),
+                    AgentCommand::RemoveSite { name } => done(sites::remove_site(h, p, &name)),
+                    AgentCommand::CreateBackup { name, reason } => match sites::create_backup(h, p, &name, reason) {
+                        Ok(backup) => AgentResponse::Backup { backup },
+                        Err(message) => AgentResponse::Error { message },
+                    },
+                    AgentCommand::RestoreBackup { name, file } => done(sites::restore_backup(h, p, &name, &file)),
+                    AgentCommand::DeleteBackup { name, file } => done(sites::delete_backup(p, &name, &file)),
+                    _ => AgentResponse::Error { message: "unsupported".into() },
+                }
+            })
+            .await;
+            res.unwrap_or_else(|e| AgentResponse::Error { message: format!("internal error: {e}") })
+        }
     }
 }
 
-async fn serve_conn(mut stream: UnixStream, ops: Arc<dyn SystemOps>) {
+async fn serve_conn(mut stream: UnixStream, agent: Arc<Agent>) {
     // One request per connection, with a short deadline.
     let req = tokio::time::timeout(Duration::from_secs(10), read_frame::<_, AgentCommand>(&mut stream)).await;
     let resp = match req {
         Ok(Ok(cmd)) => {
             tracing::info!(?cmd, "agent command");
-            handle(cmd, ops.as_ref()).await
+            handle(cmd, &agent).await
         }
         Ok(Err(e)) => AgentResponse::Error { message: format!("bad request: {e}") },
         Err(_) => AgentResponse::Error { message: "timeout".into() },
@@ -112,7 +163,7 @@ pub fn bind(cfg: &AgentConfig) -> anyhow::Result<UnixListener> {
     Ok(listener)
 }
 
-pub async fn run(listener: UnixListener, allowed_uids: Vec<u32>, ops: Arc<dyn SystemOps>) -> anyhow::Result<()> {
+pub async fn run(listener: UnixListener, allowed_uids: Vec<u32>, agent: Arc<Agent>) -> anyhow::Result<()> {
     loop {
         let (stream, _) = listener.accept().await?;
         let uid = match stream.peer_cred() {
@@ -124,8 +175,7 @@ pub async fn run(listener: UnixListener, allowed_uids: Vec<u32>, ops: Arc<dyn Sy
             drop(stream);
             continue;
         }
-        let ops = ops.clone();
-        tokio::spawn(serve_conn(stream, ops));
+        tokio::spawn(serve_conn(stream, agent.clone()));
     }
 }
 

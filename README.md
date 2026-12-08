@@ -4,8 +4,9 @@ A lightweight, secure hosting panel for one admin on one Ubuntu 24.04 VPS.
 Rust (Axum) backend, React frontend embedded in a single binary, and a small
 root agent that does privileged work through a fixed list of typed commands.
 
-Status: **Phase 1** (sign-in, 2FA, sessions, audit log, server overview,
-Telegram alerts, privilege split). See [docs/PROGRESS.md](docs/PROGRESS.md)
+Status: **Phase 2** (sign-in, 2FA, audit log, server overview, Telegram
+alerts, privilege split, projects: static/WordPress/Laravel sites, domains,
+local backups). See [docs/PROGRESS.md](docs/PROGRESS.md)
 and the full plan in [docs/PLAN.md](docs/PLAN.md).
 
 ## Install on a test server
@@ -17,7 +18,7 @@ curl https://sh.rustup.rs -sSf | sh -s -- -y && . ~/.cargo/env
 curl -fsSL https://deb.nodesource.com/setup_22.x | sudo bash - && sudo apt-get install -y nodejs
 git clone <your private repo> nanopanel && cd nanopanel
 make release
-sudo ./scripts/install.sh --allow-ip <your-ip-or-tailscale-range>
+sudo ./scripts/install.sh --allow-ip <your-ip-or-tailscale-range> --with-ols --php "82 83"
 sudo ./scripts/smoke.sh
 ```
 

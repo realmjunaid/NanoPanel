@@ -1,0 +1,172 @@
+//! Site lifecycle tests with a fake host: real files in a temp dir, real
+//! `tar`, fake useradd/nginx/OLS. A separate test checks the generated Nginx
+//! config with the real `nginx -t` when Nginx is installed.
+
+use std::path::Path;
+
+use nanopanel_core::site::{render_nginx, BackupReason, PhpVersion, SiteKind, SiteSpec};
+use nanopanel_root_agent::testing::{temp_paths, FakeHost};
+use nanopanel_root_agent::sites::{self, Paths};
+
+type Fake = FakeHost;
+
+fn setup(ols: bool) -> (tempfile::TempDir, Paths, Fake) {
+    let d = tempfile::tempdir().unwrap();
+    let paths = temp_paths(d.path(), ols);
+    (d, paths, FakeHost::new(ols))
+}
+
+fn spec(name: &str, kind: SiteKind, domain: &str) -> SiteSpec {
+    SiteSpec {
+        name: name.into(),
+        kind,
+        domains: vec![domain.into()],
+        www_redirect: true,
+        php: kind.is_php().then_some(PhpVersion::Php83),
+        upload_mb: 64,
+        max_exec_secs: 60,
+    }
+}
+
+#[test]
+fn static_site_lifecycle_with_backup_restore() {
+    let (_d, paths, h) = setup(false);
+    let s = spec("blog", SiteKind::Static, "example.com");
+    sites::apply_site(&h, &paths, &s).unwrap();
+    let home = paths.home_root.join("np_blog");
+    assert!(home.join("public/index.html").exists());
+    assert!(paths.nginx_conf_dir.join("np-blog.conf").exists());
+    assert!(h.calls.lock().unwrap().iter().any(|c| c.starts_with("Systemctl reload nginx")));
+
+    // backup, change a file, restore
+    std::fs::write(home.join("public/index.html"), "v1").unwrap();
+    let b = sites::create_backup(&h, &paths, "blog", BackupReason::Manual).unwrap();
+    assert!(b.size > 0);
+    std::fs::write(home.join("public/index.html"), "v2").unwrap();
+    std::fs::write(home.join("public/new.txt"), "x").unwrap();
+    sites::restore_backup(&h, &paths, "blog", &b.file).unwrap();
+    assert_eq!(std::fs::read_to_string(home.join("public/index.html")).unwrap(), "v1");
+    assert!(!home.join("public/new.txt").exists());
+    let list = sites::list_backups(&paths, "blog").unwrap();
+    assert_eq!(list.len(), 2, "manual + pre-restore");
+    assert!(list.iter().any(|x| x.reason == BackupReason::PreRestore));
+
+    // remove: backup first, then everything gone except backups
+    sites::remove_site(&h, &paths, "blog").unwrap();
+    assert!(!home.exists());
+    assert!(!paths.nginx_conf_dir.join("np-blog.conf").exists());
+    let list = sites::list_backups(&paths, "blog").unwrap();
+    assert!(list.iter().any(|x| x.reason == BackupReason::PreDelete));
+    assert!(!h.users.lock().unwrap().contains("np_blog"));
+}
+
+#[test]
+fn nginx_failure_rolls_back() {
+    let (_d, paths, h) = setup(false);
+    let mut s = spec("shop", SiteKind::Static, "shop.example.com");
+    sites::apply_site(&h, &paths, &s).unwrap();
+    let conf = paths.nginx_conf_dir.join("np-shop.conf");
+    let before = std::fs::read_to_string(&conf).unwrap();
+    *h.nginx_fails.lock().unwrap() = true;
+    s.domains = vec!["other.example.com".into()];
+    let err = sites::apply_site(&h, &paths, &s).unwrap_err();
+    assert!(err.contains("Nginx rejected"), "{err}");
+    assert_eq!(std::fs::read_to_string(&conf).unwrap(), before, "old config restored");
+}
+
+#[test]
+fn domain_belongs_to_one_site() {
+    let (_d, paths, h) = setup(false);
+    sites::apply_site(&h, &paths, &spec("one", SiteKind::Static, "example.com")).unwrap();
+    let err = sites::apply_site(&h, &paths, &spec("two", SiteKind::Static, "example.com")).unwrap_err();
+    assert!(err.contains("already used"), "{err}");
+    // www alias of another site also counts
+    let mut s = spec("three", SiteKind::Static, "www.example.com");
+    s.www_redirect = false;
+    assert!(sites::apply_site(&h, &paths, &s).is_err());
+}
+
+#[test]
+fn php_needs_ols_and_writes_vhost() {
+    let (_d, paths, h) = setup(false);
+    let err = sites::apply_site(&h, &paths, &spec("wpsite", SiteKind::Wordpress, "wp.example.com")).unwrap_err();
+    assert!(err.contains("OpenLiteSpeed is not installed"), "{err}");
+
+    let (_d2, paths, h) = setup(true);
+    let mut s = spec("wpsite", SiteKind::Wordpress, "wp.example.com");
+    s.php = Some(PhpVersion::Php74);
+    let err = sites::apply_site(&h, &paths, &s).unwrap_err();
+    assert!(err.contains("PHP 7.4 is not installed"), "{err}");
+
+    let s = spec("wpsite", SiteKind::Wordpress, "wp.example.com");
+    sites::apply_site(&h, &paths, &s).unwrap();
+    let main = std::fs::read_to_string(paths.ols_root.join("conf/httpd_config.conf")).unwrap();
+    assert!(main.starts_with("serverName test\n"));
+    assert!(main.contains("virtualhost np_wpsite"));
+    assert!(paths.ols_root.join("conf/vhosts/np_wpsite/vhconf.conf").exists());
+
+    // OLS test failure rolls back httpd_config and nginx
+    *h.ols_fails.lock().unwrap() = true;
+    let s2 = spec("lara", SiteKind::Laravel, "lara.example.com");
+    let err = sites::apply_site(&h, &paths, &s2).unwrap_err();
+    assert!(err.contains("OpenLiteSpeed rejected"), "{err}");
+    let after = std::fs::read_to_string(paths.ols_root.join("conf/httpd_config.conf")).unwrap();
+    assert_eq!(after, main);
+    assert!(!paths.nginx_conf_dir.join("np-lara.conf").exists());
+    *h.ols_fails.lock().unwrap() = false;
+
+    // removing the PHP site removes it from OLS
+    sites::remove_site(&h, &paths, "wpsite").unwrap();
+    let main = std::fs::read_to_string(paths.ols_root.join("conf/httpd_config.conf")).unwrap();
+    assert!(!main.contains("virtualhost np_wpsite"));
+    assert!(!paths.ols_root.join("conf/vhosts/np_wpsite").exists());
+}
+
+#[test]
+fn backup_names_cannot_escape() {
+    let (_d, paths, h) = setup(false);
+    sites::apply_site(&h, &paths, &spec("blog", SiteKind::Static, "example.com")).unwrap();
+    for bad in ["../../etc/shadow", "blog-20261209-010203-manual.tar.gz/../../x", "/etc/passwd"] {
+        assert!(sites::restore_backup(&h, &paths, "blog", bad).is_err());
+        assert!(sites::delete_backup(&paths, "blog", bad).is_err());
+    }
+    assert!(sites::list_backups(&paths, "../etc").is_err());
+    assert!(sites::remove_site(&h, &paths, "../../etc").is_err());
+}
+
+#[test]
+fn symlinked_home_is_refused() {
+    let (d, paths, h) = setup(false);
+    std::os::unix::fs::symlink(d.path(), paths.home_root.join("np_evil")).unwrap();
+    let err = sites::apply_site(&h, &paths, &spec("evil", SiteKind::Static, "evil.example.com")).unwrap_err();
+    assert!(err.contains("not a folder") || err.contains("symlink"), "{err}");
+}
+
+#[test]
+fn generated_nginx_config_passes_real_nginx_test() {
+    if !Path::new("/usr/sbin/nginx").exists() {
+        eprintln!("skipped: nginx not installed");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let mut includes = String::new();
+    for (i, k) in [SiteKind::Static, SiteKind::Wordpress, SiteKind::Laravel].into_iter().enumerate() {
+        let mut s = spec(&format!("site{i}"), k, &format!("s{i}.example.com"));
+        s.domains.push(format!("alias{i}.example.org"));
+        let f = d.path().join(format!("np-site{i}.conf"));
+        std::fs::write(&f, render_nginx(&s).replace("/var/log/nginx/", &format!("{}/", d.path().display()))
+            // the CI container has no IPv6; real servers do
+            .replace("    listen [::]:80;\n", "")).unwrap();
+        includes += &format!("include {};\n", f.display());
+    }
+    let main = format!(
+        "pid {dir}/nginx.pid;\nerror_log {dir}/error.log;\nevents {{}}\nhttp {{\naccess_log off;\n{includes}}}\n",
+        dir = d.path().display()
+    );
+    std::fs::write(d.path().join("nginx.conf"), main).unwrap();
+    let out = std::process::Command::new("/usr/sbin/nginx")
+        .args(["-t", "-p", d.path().to_str().unwrap(), "-c", d.path().join("nginx.conf").to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}

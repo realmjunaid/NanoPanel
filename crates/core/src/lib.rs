@@ -2,6 +2,7 @@
 //! root-agent protocol. Nothing in here runs commands.
 
 pub mod protocol;
+pub mod site;
 pub mod validate;
 
 /// Product name. Change it here only.

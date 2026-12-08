@@ -39,7 +39,7 @@ export const api = {
   get: <T,>(p: string) => request<T>("GET", p),
   post: <T,>(p: string, b: unknown = {}) => request<T>("POST", p, b),
   put: <T,>(p: string, b: unknown) => request<T>("PUT", p, b),
-  del: <T,>(p: string) => request<T>("DELETE", p),
+  del: <T,>(p: string, b?: unknown) => request<T>("DELETE", p, b),
 };
 
 export interface SetupStatus { needs_setup: boolean; product: string }
@@ -57,3 +57,17 @@ export interface ServiceInfo { service: string; label: string; state: ServiceSta
 export interface ServicesResp { agent_ok: boolean; services: ServiceInfo[] }
 export interface AuditRow { id: number; ts: number; actor: string; action: string; target: string; ip: string; ok: boolean; detail: string }
 export interface TelegramView { configured: boolean; chat_id: string | null; token_set: boolean }
+
+export type SiteKind = "static" | "wordpress" | "laravel";
+export type PhpVersion = "7.4" | "8.0" | "8.1" | "8.2" | "8.3" | "8.4";
+export interface DomainView { domain: string; primary: boolean }
+export interface Site {
+  name: string; kind: SiteKind; kind_label: string; php: PhpVersion | null; www_redirect: boolean;
+  upload_mb: number; max_exec_secs: number; primary_domain: string; domains: DomainView[];
+  linux_user: string; home: string; created_at: number;
+}
+export interface WebStackResp { agent_ok: boolean; stack: { nginx: boolean; openlitespeed: boolean; php: PhpVersion[] } | null; server_ips: string[] }
+export interface DnsHost { host: string; addresses: string[]; points_here: boolean }
+export interface DnsResp { server_ips: string[]; hosts: DnsHost[] }
+export type BackupReason = "manual" | "pre_delete" | "pre_restore" | "pre_change";
+export interface Backup { file: string; size: number; created_at: number; reason: BackupReason }

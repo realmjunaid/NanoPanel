@@ -1,0 +1,387 @@
+//! Sites, domains, DNS checks and local backups.
+
+use axum::extract::{Path, State};
+use axum::Json;
+use nanopanel_core::protocol::{AgentCommand, AgentResponse, BackupInfo, WebStack};
+use nanopanel_core::site::{self, BackupReason, PhpVersion, SiteKind, SiteSpec};
+use serde::{Deserialize, Serialize};
+
+use crate::agent_client::call_api;
+use crate::audit::{self, Entry};
+use crate::auth::AuthUser;
+use crate::db::now;
+use crate::error::{ApiError, ApiResult};
+use crate::netinfo;
+use crate::state::AppState;
+use crate::telegram;
+
+#[derive(Serialize, Clone)]
+pub struct SiteView {
+    pub name: String,
+    pub kind: SiteKind,
+    pub kind_label: &'static str,
+    pub php: Option<PhpVersion>,
+    pub www_redirect: bool,
+    pub upload_mb: u32,
+    pub max_exec_secs: u32,
+    pub primary_domain: String,
+    pub domains: Vec<DomainView>,
+    pub linux_user: String,
+    pub home: String,
+    pub created_at: i64,
+}
+
+#[derive(Serialize, Clone)]
+pub struct DomainView {
+    pub domain: String,
+    pub primary: bool,
+}
+
+#[derive(sqlx::FromRow)]
+struct SiteRow {
+    id: i64,
+    name: String,
+    kind: String,
+    php_version: Option<String>,
+    www_redirect: bool,
+    upload_mb: i64,
+    max_exec_secs: i64,
+    created_at: i64,
+}
+
+fn parse_kind(s: &str) -> Result<SiteKind, ApiError> {
+    serde_json::from_value(serde_json::Value::String(s.into())).map_err(|_| ApiError::internal("bad site kind in db"))
+}
+fn parse_php(s: &Option<String>) -> Result<Option<PhpVersion>, ApiError> {
+    s.as_ref()
+        .map(|v| serde_json::from_value(serde_json::Value::String(v.clone())).map_err(|_| ApiError::internal("bad php in db")))
+        .transpose()
+}
+fn kind_str(k: SiteKind) -> String {
+    serde_json::to_value(k).unwrap().as_str().unwrap().to_string()
+}
+fn php_str(p: Option<PhpVersion>) -> Option<String> {
+    p.map(|v| v.label().to_string())
+}
+
+async fn load(st: &AppState, name: &str) -> ApiResult<(i64, SiteView)> {
+    site::site_name(name).map_err(|_| ApiError::not_found())?;
+    let row: SiteRow = sqlx::query_as("SELECT id, name, kind, php_version, www_redirect, upload_mb, max_exec_secs, created_at FROM sites WHERE name = ?")
+        .bind(name)
+        .fetch_optional(&st.db)
+        .await?
+        .ok_or_else(ApiError::not_found)?;
+    let doms: Vec<(String, bool)> = sqlx::query_as("SELECT domain, is_primary FROM domains WHERE site_id = ? ORDER BY is_primary DESC, id")
+        .bind(row.id)
+        .fetch_all(&st.db)
+        .await?;
+    let kind = parse_kind(&row.kind)?;
+    let view = SiteView {
+        linux_user: site::linux_user_for(&row.name),
+        home: format!("{}/{}", site::HOME_ROOT, site::linux_user_for(&row.name)),
+        name: row.name,
+        kind,
+        kind_label: kind.label(),
+        php: parse_php(&row.php_version)?,
+        www_redirect: row.www_redirect,
+        upload_mb: row.upload_mb as u32,
+        max_exec_secs: row.max_exec_secs as u32,
+        primary_domain: doms.first().map(|d| d.0.clone()).unwrap_or_default(),
+        domains: doms.into_iter().map(|(domain, primary)| DomainView { domain, primary }).collect(),
+        created_at: row.created_at,
+    };
+    Ok((row.id, view))
+}
+
+fn spec_of(v: &SiteView) -> SiteSpec {
+    SiteSpec {
+        name: v.name.clone(),
+        kind: v.kind,
+        domains: v.domains.iter().map(|d| d.domain.clone()).collect(),
+        www_redirect: v.www_redirect,
+        php: v.php,
+        upload_mb: v.upload_mb,
+        max_exec_secs: v.max_exec_secs,
+    }
+}
+
+/// Check that no other site uses any host of `spec` (including www aliases).
+async fn check_domains_free(st: &AppState, spec: &SiteSpec) -> ApiResult<()> {
+    let names: Vec<(String,)> = sqlx::query_as("SELECT name FROM sites WHERE name != ?").bind(&spec.name).fetch_all(&st.db).await?;
+    for (n,) in names {
+        let (_, other) = load(st, &n).await?;
+        let other_hosts = spec_of(&other).all_hosts();
+        for h in spec.all_hosts() {
+            if other_hosts.contains(&h) {
+                return Err(ApiError::bad_request(format!("{h} is already used by project {n}.")));
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn apply(st: &AppState, spec: &SiteSpec) -> ApiResult<()> {
+    call_api(&st.cfg.agent_socket, &AgentCommand::ApplySite { spec: spec.clone() }).await.map(|_| ())
+}
+
+pub async fn list(State(st): State<AppState>, _u: AuthUser) -> ApiResult<Json<Vec<SiteView>>> {
+    let names: Vec<(String,)> = sqlx::query_as("SELECT name FROM sites ORDER BY created_at DESC").fetch_all(&st.db).await?;
+    let mut out = Vec::new();
+    for (n,) in names {
+        out.push(load(&st, &n).await?.1);
+    }
+    Ok(Json(out))
+}
+
+pub async fn get(State(st): State<AppState>, _u: AuthUser, Path(name): Path<String>) -> ApiResult<Json<SiteView>> {
+    Ok(Json(load(&st, &name).await?.1))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateReq {
+    pub name: String,
+    pub kind: SiteKind,
+    pub domain: String,
+    #[serde(default = "yes")]
+    pub www_redirect: bool,
+    pub php: Option<PhpVersion>,
+}
+fn yes() -> bool { true }
+
+pub async fn create(State(st): State<AppState>, user: AuthUser, Json(req): Json<CreateReq>) -> ApiResult<Json<SiteView>> {
+    let domain = req.domain.trim().to_lowercase();
+    let spec = SiteSpec {
+        name: req.name.trim().to_string(),
+        kind: req.kind,
+        domains: vec![domain],
+        www_redirect: req.www_redirect,
+        php: if req.kind.is_php() { Some(req.php.unwrap_or(PhpVersion::Php83)) } else { None },
+        upload_mb: 64,
+        max_exec_secs: if req.kind.is_php() { 120 } else { 60 },
+    };
+    spec.validate()?;
+    let exists: Option<(i64,)> = sqlx::query_as("SELECT id FROM sites WHERE name = ?").bind(&spec.name).fetch_optional(&st.db).await?;
+    if exists.is_some() {
+        return Err(ApiError::bad_request("A project with this name already exists.").hint("Pick another name."));
+    }
+    check_domains_free(&st, &spec).await?;
+
+    apply(&st, &spec).await.inspect_err(|e| {
+        let st = st.clone();
+        let (u, ip, n, m) = (user.username.clone(), user.ip.clone(), spec.name.clone(), e.message.clone());
+        tokio::spawn(async move {
+            audit::record(&st.db, Entry { actor: &u, action: "site.create", target: &n, ip: &ip, ok: false, detail: &m }).await;
+        });
+    })?;
+
+    let t = now();
+    let mut tx = st.db.begin().await?;
+    let id = sqlx::query("INSERT INTO sites (name, kind, php_version, www_redirect, upload_mb, max_exec_secs, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)")
+        .bind(&spec.name)
+        .bind(kind_str(spec.kind))
+        .bind(php_str(spec.php))
+        .bind(spec.www_redirect)
+        .bind(spec.upload_mb as i64)
+        .bind(spec.max_exec_secs as i64)
+        .bind(t)
+        .bind(t)
+        .execute(&mut *tx)
+        .await?
+        .last_insert_rowid();
+    sqlx::query("INSERT INTO domains (site_id, domain, is_primary, created_at) VALUES (?,?,1,?)")
+        .bind(id)
+        .bind(spec.primary())
+        .bind(t)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    audit::record(&st.db, Entry { actor: &user.username, action: "site.create", target: &spec.name, ip: &user.ip, ok: true, detail: &format!("{} {}", spec.kind.label(), spec.primary()) }).await;
+    Ok(Json(load(&st, &spec.name).await?.1))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsReq {
+    pub www_redirect: bool,
+    pub php: Option<PhpVersion>,
+}
+
+pub async fn update_settings(State(st): State<AppState>, user: AuthUser, Path(name): Path<String>, Json(req): Json<SettingsReq>) -> ApiResult<Json<SiteView>> {
+    let (id, v) = load(&st, &name).await?;
+    let mut spec = spec_of(&v);
+    spec.www_redirect = req.www_redirect;
+    if spec.kind.is_php() {
+        spec.php = Some(req.php.ok_or_else(|| ApiError::bad_request("choose a PHP version"))?);
+    }
+    spec.validate()?;
+    check_domains_free(&st, &spec).await?;
+    apply(&st, &spec).await?;
+    sqlx::query("UPDATE sites SET www_redirect = ?, php_version = ?, updated_at = ? WHERE id = ?")
+        .bind(spec.www_redirect)
+        .bind(php_str(spec.php))
+        .bind(now())
+        .bind(id)
+        .execute(&st.db)
+        .await?;
+    audit::record(&st.db, Entry { actor: &user.username, action: "site.settings", target: &name, ip: &user.ip, ok: true, detail: &format!("www_redirect={} php={:?}", spec.www_redirect, php_str(spec.php)) }).await;
+    Ok(Json(load(&st, &name).await?.1))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DomainReq {
+    pub domain: String,
+}
+
+pub async fn add_domain(State(st): State<AppState>, user: AuthUser, Path(name): Path<String>, Json(req): Json<DomainReq>) -> ApiResult<Json<SiteView>> {
+    let (id, v) = load(&st, &name).await?;
+    let d = req.domain.trim().to_lowercase();
+    nanopanel_core::validate::domain(&d)?;
+    let mut spec = spec_of(&v);
+    if spec.all_hosts().contains(&d) {
+        return Err(ApiError::bad_request(format!("{d} is already on this project.")));
+    }
+    spec.domains.push(d.clone());
+    spec.validate()?;
+    check_domains_free(&st, &spec).await?;
+    apply(&st, &spec).await?;
+    sqlx::query("INSERT INTO domains (site_id, domain, is_primary, created_at) VALUES (?,?,0,?)")
+        .bind(id)
+        .bind(&d)
+        .bind(now())
+        .execute(&st.db)
+        .await?;
+    audit::record(&st.db, Entry { actor: &user.username, action: "domain.add", target: &d, ip: &user.ip, ok: true, detail: &name }).await;
+    Ok(Json(load(&st, &name).await?.1))
+}
+
+pub async fn remove_domain(State(st): State<AppState>, user: AuthUser, Path((name, domain)): Path<(String, String)>) -> ApiResult<Json<SiteView>> {
+    let (id, v) = load(&st, &name).await?;
+    let entry = v.domains.iter().find(|x| x.domain == domain).ok_or_else(ApiError::not_found)?;
+    if entry.primary {
+        return Err(ApiError::bad_request("The primary domain cannot be removed.").hint("Make another domain primary first."));
+    }
+    let mut spec = spec_of(&v);
+    spec.domains.retain(|x| *x != domain);
+    apply(&st, &spec).await?;
+    sqlx::query("DELETE FROM domains WHERE site_id = ? AND domain = ?").bind(id).bind(&domain).execute(&st.db).await?;
+    audit::record(&st.db, Entry { actor: &user.username, action: "domain.remove", target: &domain, ip: &user.ip, ok: true, detail: &name }).await;
+    Ok(Json(load(&st, &name).await?.1))
+}
+
+pub async fn make_primary(State(st): State<AppState>, user: AuthUser, Path((name, domain)): Path<(String, String)>) -> ApiResult<Json<SiteView>> {
+    let (id, v) = load(&st, &name).await?;
+    if !v.domains.iter().any(|x| x.domain == domain) {
+        return Err(ApiError::not_found());
+    }
+    let mut spec = spec_of(&v);
+    spec.domains.retain(|x| *x != domain);
+    spec.domains.insert(0, domain.clone());
+    spec.validate()?;
+    check_domains_free(&st, &spec).await?;
+    apply(&st, &spec).await?;
+    let mut tx = st.db.begin().await?;
+    sqlx::query("UPDATE domains SET is_primary = (domain = ?) WHERE site_id = ?").bind(&domain).bind(id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    audit::record(&st.db, Entry { actor: &user.username, action: "domain.primary", target: &domain, ip: &user.ip, ok: true, detail: &name }).await;
+    Ok(Json(load(&st, &name).await?.1))
+}
+
+#[derive(Serialize)]
+pub struct DnsResp {
+    pub server_ips: Vec<std::net::IpAddr>,
+    pub hosts: Vec<netinfo::DnsResult>,
+}
+
+pub fn server_ips(st: &AppState) -> Vec<std::net::IpAddr> {
+    if st.cfg.public_ips.is_empty() { netinfo::local_public_ips() } else { st.cfg.public_ips.clone() }
+}
+
+pub async fn dns(State(st): State<AppState>, _u: AuthUser, Path(name): Path<String>) -> ApiResult<Json<DnsResp>> {
+    let (_, v) = load(&st, &name).await?;
+    let ips = server_ips(&st);
+    let mut hosts = Vec::new();
+    for h in spec_of(&v).all_hosts() {
+        hosts.push(netinfo::check(&h, &ips).await);
+    }
+    Ok(Json(DnsResp { server_ips: ips, hosts }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteReq {
+    pub confirm: String,
+}
+
+pub async fn delete(State(st): State<AppState>, user: AuthUser, Path(name): Path<String>, Json(req): Json<DeleteReq>) -> ApiResult<Json<serde_json::Value>> {
+    let (id, _) = load(&st, &name).await?;
+    if req.confirm != name {
+        return Err(ApiError::bad_request("Type the project name to confirm."));
+    }
+    let r = call_api(&st.cfg.agent_socket, &AgentCommand::RemoveSite { name: name.clone() }).await;
+    audit::record(&st.db, Entry { actor: &user.username, action: "site.delete", target: &name, ip: &user.ip, ok: r.is_ok(), detail: r.as_ref().err().map(|e| e.message.as_str()).unwrap_or("backup taken first") }).await;
+    r?;
+    sqlx::query("DELETE FROM sites WHERE id = ?").bind(id).execute(&st.db).await?;
+    telegram::alert(&st, format!("Project {name} was deleted by {}. A backup was taken first.", user.username));
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+pub async fn backups(State(st): State<AppState>, _u: AuthUser, Path(name): Path<String>) -> ApiResult<Json<Vec<BackupInfo>>> {
+    load(&st, &name).await?;
+    match call_api(&st.cfg.agent_socket, &AgentCommand::ListBackups { name }).await? {
+        AgentResponse::Backups { backups } => Ok(Json(backups)),
+        _ => Err(ApiError::internal("unexpected agent answer")),
+    }
+}
+
+pub async fn create_backup(State(st): State<AppState>, user: AuthUser, Path(name): Path<String>) -> ApiResult<Json<BackupInfo>> {
+    load(&st, &name).await?;
+    let r = call_api(&st.cfg.agent_socket, &AgentCommand::CreateBackup { name: name.clone(), reason: BackupReason::Manual }).await;
+    audit::record(&st.db, Entry { actor: &user.username, action: "backup.create", target: &name, ip: &user.ip, ok: r.is_ok(), detail: "" }).await;
+    match r {
+        Ok(AgentResponse::Backup { backup }) => Ok(Json(backup)),
+        Ok(_) => Err(ApiError::internal("unexpected agent answer")),
+        Err(e) => {
+            telegram::alert(&st, format!("Backup of {name} failed: {}", e.message));
+            Err(e)
+        }
+    }
+}
+
+pub async fn restore_backup(State(st): State<AppState>, user: AuthUser, Path((name, file)): Path<(String, String)>) -> ApiResult<Json<serde_json::Value>> {
+    load(&st, &name).await?;
+    site::backup_file_name(&file, &name).map_err(|_| ApiError::not_found())?;
+    let r = call_api(&st.cfg.agent_socket, &AgentCommand::RestoreBackup { name: name.clone(), file: file.clone() }).await;
+    audit::record(&st.db, Entry { actor: &user.username, action: "backup.restore", target: &name, ip: &user.ip, ok: r.is_ok(), detail: &file }).await;
+    let msg = match r? {
+        AgentResponse::Done { message } => message,
+        _ => String::new(),
+    };
+    telegram::alert(&st, format!("Project {name} was restored from {file}."));
+    Ok(Json(serde_json::json!({ "ok": true, "message": msg })))
+}
+
+pub async fn delete_backup(State(st): State<AppState>, user: AuthUser, Path((name, file)): Path<(String, String)>) -> ApiResult<Json<serde_json::Value>> {
+    load(&st, &name).await?;
+    site::backup_file_name(&file, &name).map_err(|_| ApiError::not_found())?;
+    let r = call_api(&st.cfg.agent_socket, &AgentCommand::DeleteBackup { name: name.clone(), file: file.clone() }).await;
+    audit::record(&st.db, Entry { actor: &user.username, action: "backup.delete", target: &name, ip: &user.ip, ok: r.is_ok(), detail: &file }).await;
+    r?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+#[derive(Serialize)]
+pub struct WebStackResp {
+    pub agent_ok: bool,
+    pub stack: Option<WebStack>,
+    pub server_ips: Vec<std::net::IpAddr>,
+}
+
+pub async fn webstack(State(st): State<AppState>, _u: AuthUser) -> Json<WebStackResp> {
+    let stack = match crate::agent_client::call(&st.cfg.agent_socket, &AgentCommand::WebStackStatus).await {
+        Ok(AgentResponse::WebStack { stack }) => Some(stack),
+        _ => None,
+    };
+    Json(WebStackResp { agent_ok: stack.is_some(), stack, server_ips: server_ips(&st) })
+}

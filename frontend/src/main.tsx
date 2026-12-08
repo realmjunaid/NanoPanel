@@ -12,6 +12,9 @@ import { LoginPage, SetupPage } from "./pages/Auth";
 import { HomePage } from "./pages/Home";
 import { SecurityPage } from "./pages/Security";
 import { SettingsPage } from "./pages/Settings";
+import { ProjectsPage } from "./pages/Projects";
+import { NewProjectPage } from "./pages/NewProject";
+import { ProjectPage } from "./pages/Project";
 
 applyTheme();
 
@@ -61,8 +64,19 @@ function MePage({ page: Page }: { page: React.ComponentType<{ me: Me }> }) {
 
 const rootRoute = createRootRoute({ component: () => <Outlet /> });
 const appRoute = createRoute({ getParentRoute: () => rootRoute, id: "app", component: Gate });
+const projectRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/projects/$name",
+  component: function ProjectRouteView() {
+    const { name } = projectRoute.useParams();
+    return <ProjectPage key={name} name={name} />;
+  },
+});
 const routes = [
   createRoute({ getParentRoute: () => appRoute, path: "/", component: () => <MePage page={HomePage} /> }),
+  createRoute({ getParentRoute: () => appRoute, path: "/projects", component: ProjectsPage }),
+  createRoute({ getParentRoute: () => appRoute, path: "/projects/new", component: NewProjectPage }),
+  projectRoute,
   createRoute({ getParentRoute: () => appRoute, path: "/security", component: SecurityPage }),
   createRoute({ getParentRoute: () => appRoute, path: "/settings", component: () => <MePage page={SettingsPage} /> }),
 ];

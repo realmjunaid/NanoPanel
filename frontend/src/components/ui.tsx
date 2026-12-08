@@ -153,3 +153,84 @@ export function Meter({ value, label }: { value: number; label: string }) {
     </div>
   );
 }
+
+export function Dialog({ open, onClose, title, children }: { open: boolean; onClose: () => void; title: string; children: React.ReactNode }) {
+  React.useEffect(() => {
+    if (!open) return;
+    const h = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
+  }, [open, onClose]);
+  if (!open) return null;
+  return (
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-0 sm:items-center sm:p-4" onClick={onClose}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        className="max-h-[90vh] w-full overflow-auto rounded-t-2xl border border-[var(--border)] bg-[var(--card)] p-5 shadow-xl sm:max-w-lg sm:rounded-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="mb-4 flex items-center justify-between">
+          <h2 className="text-lg font-semibold">{title}</h2>
+          <button aria-label="Close" onClick={onClose} className="flex size-11 items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/5">
+            <X className="size-5" />
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/** Confirm a destructive action by typing a word. */
+export function ConfirmDialog({ open, onClose, title, text, word, action, onConfirm, loading, error }: {
+  open: boolean; onClose: () => void; title: string; text: string; word: string; action: string;
+  onConfirm: () => void; loading?: boolean; error?: unknown;
+}) {
+  const [typed, setTyped] = useState("");
+  React.useEffect(() => { if (open) setTyped(""); }, [open]);
+  return (
+    <Dialog open={open} onClose={onClose} title={title}>
+      <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); if (typed === word) onConfirm(); }}>
+        <p className="text-sm text-[var(--muted)]">{text}</p>
+        <Field label={`Type ${word} to confirm`} htmlFor="confirm-word">
+          <Input id="confirm-word" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" autoFocus />
+        </Field>
+        {error ? <ErrorBox error={error} /> : null}
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button type="submit" variant="danger" disabled={typed !== word} loading={loading}>{action}</Button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
+export function Toggle({ checked, onChange, label, id }: { checked: boolean; onChange: (v: boolean) => void; label: string; id: string }) {
+  return (
+    <label htmlFor={id} className="flex min-h-11 cursor-pointer items-center justify-between gap-3">
+      <span className="text-sm">{label}</span>
+      <button
+        id={id}
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-label={label}
+        onClick={() => onChange(!checked)}
+        className={cn("relative h-7 w-12 shrink-0 rounded-full transition", checked ? "bg-accent" : "bg-black/15 dark:bg-white/20")}
+      >
+        <span className={cn("absolute top-1 size-5 rounded-full bg-white shadow transition-all", checked ? "left-6" : "left-1")} />
+      </button>
+    </label>
+  );
+}
+
+export function Select({ className, ...rest }: React.SelectHTMLAttributes<HTMLSelectElement>) {
+  return (
+    <select
+      {...rest}
+      className={cn("min-h-11 w-full rounded-xl border border-[var(--border)] bg-[var(--card)] px-3 text-sm outline-none focus:border-accent", className)}
+    />
+  );
+}

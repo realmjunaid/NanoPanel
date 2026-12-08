@@ -1,0 +1,488 @@
+//! Site model and config templates. Rendering is pure (no I/O), so the root
+//! agent renders configs itself from typed, validated input: the web panel
+//! can never send raw config text.
+
+use serde::{Deserialize, Serialize};
+
+use crate::validate::{self, ValidationError};
+
+pub const HOME_ROOT: &str = "/home";
+pub const OLS_PORT: u16 = 8088;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SiteKind {
+    Static,
+    Wordpress,
+    Laravel,
+}
+
+impl SiteKind {
+    pub fn is_php(self) -> bool {
+        matches!(self, SiteKind::Wordpress | SiteKind::Laravel)
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            SiteKind::Static => "Static site",
+            SiteKind::Wordpress => "WordPress",
+            SiteKind::Laravel => "Laravel",
+        }
+    }
+    /// Document root relative to the site home.
+    pub fn docroot(self) -> &'static str {
+        match self {
+            SiteKind::Static | SiteKind::Wordpress => "public",
+            SiteKind::Laravel => "app/public",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PhpVersion {
+    #[serde(rename = "7.4")]
+    Php74,
+    #[serde(rename = "8.0")]
+    Php80,
+    #[serde(rename = "8.1")]
+    Php81,
+    #[serde(rename = "8.2")]
+    Php82,
+    #[serde(rename = "8.3")]
+    Php83,
+    #[serde(rename = "8.4")]
+    Php84,
+}
+
+impl PhpVersion {
+    pub const ALL: [PhpVersion; 6] =
+        [PhpVersion::Php74, PhpVersion::Php80, PhpVersion::Php81, PhpVersion::Php82, PhpVersion::Php83, PhpVersion::Php84];
+    pub fn lsphp(self) -> &'static str {
+        match self {
+            PhpVersion::Php74 => "lsphp74",
+            PhpVersion::Php80 => "lsphp80",
+            PhpVersion::Php81 => "lsphp81",
+            PhpVersion::Php82 => "lsphp82",
+            PhpVersion::Php83 => "lsphp83",
+            PhpVersion::Php84 => "lsphp84",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            PhpVersion::Php74 => "7.4",
+            PhpVersion::Php80 => "8.0",
+            PhpVersion::Php81 => "8.1",
+            PhpVersion::Php82 => "8.2",
+            PhpVersion::Php83 => "8.3",
+            PhpVersion::Php84 => "8.4",
+        }
+    }
+}
+
+/// Everything the agent needs to build a site. Validated on both sides.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SiteSpec {
+    pub name: String,
+    pub kind: SiteKind,
+    /// First entry is the primary domain.
+    pub domains: Vec<String>,
+    /// Also answer on `www.<primary>` and redirect it to the primary domain.
+    pub www_redirect: bool,
+    pub php: Option<PhpVersion>,
+    /// Upload limit in MB (Nginx client_max_body_size, PHP upload/post size).
+    pub upload_mb: u32,
+    /// PHP max_execution_time in seconds (Nginx proxy timeout follows it).
+    pub max_exec_secs: u32,
+}
+
+impl SiteSpec {
+    pub fn linux_user(&self) -> String {
+        linux_user_for(&self.name)
+    }
+    pub fn home(&self) -> String {
+        format!("{HOME_ROOT}/{}", self.linux_user())
+    }
+    pub fn primary(&self) -> &str {
+        &self.domains[0]
+    }
+    pub fn www_domain(&self) -> Option<String> {
+        if self.www_redirect && !self.primary().starts_with("www.") {
+            Some(format!("www.{}", self.primary()))
+        } else {
+            None
+        }
+    }
+    /// Every host name this site answers on.
+    pub fn all_hosts(&self) -> Vec<String> {
+        let mut v = self.domains.clone();
+        if let Some(w) = self.www_domain() {
+            v.push(w);
+        }
+        v
+    }
+
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        site_name(&self.name)?;
+        if self.domains.is_empty() || self.domains.len() > 20 {
+            return Err(ValidationError::Other("a site needs 1 to 20 domains".into()));
+        }
+        for d in &self.domains {
+            validate::domain(d)?;
+        }
+        let hosts = self.all_hosts();
+        let mut sorted = hosts.clone();
+        sorted.sort();
+        sorted.dedup();
+        if sorted.len() != hosts.len() {
+            return Err(ValidationError::Other("a domain is listed twice".into()));
+        }
+        match (self.kind.is_php(), self.php) {
+            (true, None) => return Err(ValidationError::Other("choose a PHP version".into())),
+            (false, Some(_)) => return Err(ValidationError::Other("this site type does not use PHP".into())),
+            _ => {}
+        }
+        if !(1..=2048).contains(&self.upload_mb) {
+            return Err(ValidationError::Other("upload limit must be 1-2048 MB".into()));
+        }
+        if !(5..=3600).contains(&self.max_exec_secs) {
+            return Err(ValidationError::Other("max execution time must be 5-3600 seconds".into()));
+        }
+        Ok(())
+    }
+}
+
+/// Site name: 3-20 chars, `[a-z][a-z0-9]*`. Used in paths, unit names, users.
+pub fn site_name(s: &str) -> Result<(), ValidationError> {
+    let n = s.len();
+    if !(3..=20).contains(&n) {
+        return Err(ValidationError::Length { field: "site name", min: 3, max: 20 });
+    }
+    let first = s.chars().next().unwrap();
+    if !first.is_ascii_lowercase() || !s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()) {
+        return Err(ValidationError::Charset { field: "site name" });
+    }
+    Ok(())
+}
+
+pub fn linux_user_for(name: &str) -> String {
+    format!("np_{name}")
+}
+
+/// Backup file name: `<site>-YYYYMMDD-HHMMSS-<reason>.tar.gz`.
+pub fn backup_file_name(s: &str, site: &str) -> Result<(), ValidationError> {
+    let bad = || ValidationError::Other("invalid backup name".into());
+    let rest = s.strip_prefix(site).and_then(|r| r.strip_prefix('-')).ok_or_else(bad)?;
+    let rest = rest.strip_suffix(".tar.gz").ok_or_else(bad)?;
+    let parts: Vec<&str> = rest.split('-').collect();
+    if parts.len() != 3
+        || parts[0].len() != 8
+        || parts[1].len() != 6
+        || !parts[0].chars().chain(parts[1].chars()).all(|c| c.is_ascii_digit())
+        || BackupReason::parse(parts[2]).is_none()
+    {
+        return Err(bad());
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackupReason {
+    Manual,
+    PreDelete,
+    PreRestore,
+    PreChange,
+}
+
+impl BackupReason {
+    pub fn tag(self) -> &'static str {
+        match self {
+            BackupReason::Manual => "manual",
+            BackupReason::PreDelete => "predelete",
+            BackupReason::PreRestore => "prerestore",
+            BackupReason::PreChange => "prechange",
+        }
+    }
+    pub fn parse(s: &str) -> Option<BackupReason> {
+        Some(match s {
+            "manual" => BackupReason::Manual,
+            "predelete" => BackupReason::PreDelete,
+            "prerestore" => BackupReason::PreRestore,
+            "prechange" => BackupReason::PreChange,
+            _ => return None,
+        })
+    }
+}
+
+// ---------------- templates ----------------
+
+/// Nginx server blocks for one site. HTTP only; SSL is added in Phase 3.
+pub fn render_nginx(spec: &SiteSpec) -> String {
+    let name = &spec.name;
+    let home = spec.home();
+    let hosts = spec.domains.join(" ");
+    let mut out = format!("# Managed by NanoPanel. Do not edit: changes are overwritten.\n# site: {name}\n");
+    if let Some(www) = spec.www_domain() {
+        out += &format!(
+            "server {{\n    listen 80;\n    listen [::]:80;\n    server_name {www};\n    return 301 $scheme://{primary}$request_uri;\n}}\n\n",
+            primary = spec.primary()
+        );
+    }
+    out += &format!(
+        "server {{\n    listen 80;\n    listen [::]:80;\n    server_name {hosts};\n\n    access_log /var/log/nginx/np-{name}.access.log;\n    error_log /var/log/nginx/np-{name}.error.log warn;\n    client_max_body_size {up}m;\n\n    # never serve hidden files (.env, .git, .htaccess)\n    location ~ /\\.(?!well-known/) {{\n        deny all;\n    }}\n",
+        up = spec.upload_mb
+    );
+    match spec.kind {
+        SiteKind::Static => {
+            out += &format!(
+                "\n    root {home}/{root};\n    index index.html index.htm;\n\n    location / {{\n        try_files $uri $uri/ =404;\n    }}\n",
+                root = spec.kind.docroot()
+            );
+        }
+        SiteKind::Wordpress | SiteKind::Laravel => {
+            out += &format!(
+                "\n    location / {{\n        proxy_pass http://127.0.0.1:{port};\n        proxy_http_version 1.1;\n        proxy_set_header Host $host;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header X-Forwarded-For $remote_addr;\n        proxy_set_header X-Forwarded-Proto $scheme;\n        proxy_set_header X-Forwarded-Host $host;\n        proxy_read_timeout {t}s;\n        proxy_send_timeout {t}s;\n        proxy_buffering on;\n    }}\n",
+                port = OLS_PORT,
+                t = spec.max_exec_secs + 30
+            );
+        }
+    }
+    out += "}\n";
+    out
+}
+
+/// OpenLiteSpeed per-site vhost config (vhconf.conf).
+pub fn render_ols_vhost(spec: &SiteSpec) -> String {
+    let user = spec.linux_user();
+    let php = spec.php.unwrap_or(PhpVersion::Php83);
+    let mut aliases = spec.domains[1..].to_vec();
+    if let Some(w) = spec.www_domain() {
+        aliases.push(w);
+    }
+    let aliases = if aliases.is_empty() { String::new() } else { format!("vhAliases                 {}\n", aliases.join(", ")) };
+    format!(
+        "# Managed by NanoPanel. Do not edit: changes are overwritten.
+docRoot                   $VH_ROOT/{docroot}/
+vhDomain                  {primary}
+{aliases}enableGzip                1
+
+index  {{
+  useServer               0
+  indexFiles              index.php, index.html
+}}
+
+errorlog $VH_ROOT/logs/ols-error.log {{
+  useServer               0
+  logLevel                WARN
+  rollingSize             10M
+}}
+
+accesslog $VH_ROOT/logs/ols-access.log {{
+  useServer               0
+  rollingSize             10M
+  keepDays                10
+}}
+
+extprocessor np_{name} {{
+  type                    lsapi
+  address                 UDS://tmp/lshttpd/np_{name}.sock
+  maxConns                10
+  env                     PHP_LSAPI_CHILDREN=10
+  env                     LSAPI_AVOID_FORK=200M
+  initTimeout             60
+  retryTimeout            0
+  persistConn             1
+  respBuffer              0
+  autoStart               2
+  path                    /usr/local/lsws/{lsphp}/bin/lsphp
+  backlog                 100
+  instances               1
+  extUser                 {user}
+  extGroup                {user}
+  memSoftLimit            512M
+  memHardLimit            768M
+  procSoftLimit           400
+  procHardLimit           500
+}}
+
+scripthandler  {{
+  add                     lsapi:np_{name} php
+}}
+
+phpIniOverride  {{
+  php_admin_value upload_max_filesize {up}M
+  php_admin_value post_max_size {up}M
+  php_admin_value max_execution_time {exec}
+}}
+
+rewrite  {{
+  enable                  1
+  autoLoadHtaccess        1
+}}
+",
+        docroot = spec.kind.docroot(),
+        primary = spec.primary(),
+        name = spec.name,
+        lsphp = php.lsphp(),
+        up = spec.upload_mb,
+        exec = spec.max_exec_secs,
+    )
+}
+
+pub const OLS_BEGIN: &str = "# BEGIN NanoPanel managed section";
+pub const OLS_END: &str = "# END NanoPanel managed section";
+
+/// The managed part of httpd_config.conf: one loopback listener and one
+/// virtualhost block per PHP site.
+pub fn render_ols_section(sites: &[SiteSpec]) -> String {
+    let mut sites: Vec<&SiteSpec> = sites.iter().filter(|s| s.kind.is_php()).collect();
+    sites.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut out = format!("{OLS_BEGIN}\n# Do not edit: NanoPanel rewrites this section.\n");
+    for s in &sites {
+        out += &format!(
+            "virtualhost np_{name} {{\n  vhRoot                  {home}\n  configFile              $SERVER_ROOT/conf/vhosts/np_{name}/vhconf.conf\n  allowSymbolLink         0\n  enableScript            1\n  restrained              1\n  setUIDMode              2\n}}\n\n",
+            name = s.name,
+            home = s.home()
+        );
+    }
+    out += &format!("listener NanoPanel {{\n  address                 127.0.0.1:{OLS_PORT}\n  secure                  0\n");
+    for s in &sites {
+        out += &format!("  map                     np_{} {}\n", s.name, s.all_hosts().join(", "));
+    }
+    out += "}\n";
+    out += OLS_END;
+    out += "\n";
+    out
+}
+
+/// Replace (or append) the managed section inside an existing httpd_config.conf.
+pub fn splice_ols_section(config: &str, section: &str) -> String {
+    match (config.find(OLS_BEGIN), config.find(OLS_END)) {
+        (Some(b), Some(e)) if e > b => {
+            let end = e + OLS_END.len();
+            let end = if config[end..].starts_with('\n') { end + 1 } else { end };
+            format!("{}{}{}", &config[..b], section, &config[end..])
+        }
+        _ => {
+            let mut c = config.to_string();
+            if !c.ends_with('\n') {
+                c.push('\n');
+            }
+            c.push('\n');
+            c + section
+        }
+    }
+}
+
+/// Placeholder page for a new site.
+pub fn placeholder_html(spec: &SiteSpec) -> String {
+    format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{d}</title>\
+<style>body{{font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0;background:#f7f7f8;color:#111}}</style></head>\
+<body><div><h1>{d}</h1><p>This site is ready. Upload your files to replace this page.</p></div></body></html>\n",
+        d = spec.primary()
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(kind: SiteKind) -> SiteSpec {
+        SiteSpec {
+            name: "blog".into(),
+            kind,
+            domains: vec!["example.com".into(), "alias.example.org".into()],
+            www_redirect: true,
+            php: kind.is_php().then_some(PhpVersion::Php83),
+            upload_mb: 64,
+            max_exec_secs: 120,
+        }
+    }
+
+    #[test]
+    fn validation() {
+        assert!(spec(SiteKind::Static).validate().is_ok());
+        assert!(spec(SiteKind::Wordpress).validate().is_ok());
+        let mut s = spec(SiteKind::Wordpress);
+        s.php = None;
+        assert!(s.validate().is_err());
+        let mut s = spec(SiteKind::Static);
+        s.php = Some(PhpVersion::Php83);
+        assert!(s.validate().is_err());
+        let mut s = spec(SiteKind::Static);
+        s.domains = vec!["example.com".into(), "www.example.com".into()];
+        assert!(s.validate().is_err(), "www duplicate");
+        for bad in ["a", "Blog", "my-site", "../x", "x;y", "1abc", "abcdefghijklmnopqrstu"] {
+            let mut s = spec(SiteKind::Static);
+            s.name = bad.into();
+            assert!(s.validate().is_err(), "{bad}");
+        }
+        let mut s = spec(SiteKind::Static);
+        s.domains = vec!["evil.com; include /etc/shadow".into()];
+        assert!(s.validate().is_err());
+        let mut s = spec(SiteKind::Static);
+        s.upload_mb = 0;
+        assert!(s.validate().is_err());
+    }
+
+    #[test]
+    fn nginx_static() {
+        let c = render_nginx(&spec(SiteKind::Static));
+        assert!(c.contains("server_name example.com alias.example.org;"));
+        assert!(c.contains("server_name www.example.com;"));
+        assert!(c.contains("return 301 $scheme://example.com$request_uri;"));
+        assert!(c.contains("root /home/np_blog/public;"));
+        assert!(c.contains("client_max_body_size 64m;"));
+        assert!(!c.contains("proxy_pass"));
+    }
+
+    #[test]
+    fn nginx_php_proxies_to_ols_and_overwrites_xff() {
+        let c = render_nginx(&spec(SiteKind::Wordpress));
+        assert!(c.contains("proxy_pass http://127.0.0.1:8088;"));
+        assert!(c.contains("proxy_set_header X-Forwarded-For $remote_addr;"), "must not trust client XFF");
+        assert!(c.contains("proxy_read_timeout 150s;"));
+        assert!(!c.contains("root "));
+    }
+
+    #[test]
+    fn ols_vhost_runs_php_as_site_user() {
+        let c = render_ols_vhost(&spec(SiteKind::Laravel));
+        assert!(c.contains("docRoot                   $VH_ROOT/app/public/"));
+        assert!(c.contains("extUser                 np_blog"));
+        assert!(c.contains("/usr/local/lsws/lsphp83/bin/lsphp"));
+        assert!(c.contains("vhAliases                 alias.example.org, www.example.com"));
+        assert!(c.contains("upload_max_filesize 64M"));
+    }
+
+    #[test]
+    fn ols_section_and_splice() {
+        let sec = render_ols_section(&[spec(SiteKind::Wordpress), spec(SiteKind::Static)]);
+        assert_eq!(sec.matches("virtualhost ").count(), 1, "static sites are not in OLS");
+        assert!(sec.contains("address                 127.0.0.1:8088"));
+        assert!(sec.contains("map                     np_blog example.com, alias.example.org, www.example.com"));
+        let base = "serverName x\nlistener Other {\n}\n";
+        let once = splice_ols_section(base, &sec);
+        assert!(once.starts_with(base));
+        let twice = splice_ols_section(&once, &render_ols_section(&[]));
+        assert_eq!(twice.matches(OLS_BEGIN).count(), 1);
+        assert!(!twice.contains("virtualhost np_blog"));
+        assert!(twice.starts_with(base));
+    }
+
+    #[test]
+    fn backup_names() {
+        assert!(backup_file_name("blog-20261209-010203-manual.tar.gz", "blog").is_ok());
+        for bad in [
+            "blog-20261209-010203-manual.tar.gz/../../etc",
+            "../blog-20261209-010203-manual.tar.gz",
+            "other-20261209-010203-manual.tar.gz",
+            "blog-2026129-010203-manual.tar.gz",
+            "blog-20261209-010203-evil.tar.gz",
+            "blog-20261209-010203-manual.tgz",
+        ] {
+            assert!(backup_file_name(bad, "blog").is_err(), "{bad}");
+        }
+    }
+}

@@ -19,3 +19,32 @@
 
 Not yet verified on a real VPS: the installer and smoke test need systemd,
 so run them on your test server.
+
+## Phase 2: done (2026-12-09)
+- Site types: Static (Nginx), WordPress and Laravel (Nginx in front of
+  OpenLiteSpeed on 127.0.0.1:8088, PHP runs as the site user via `extUser`).
+- Each project gets a Linux user `np_<name>`, home `/home/np_<name>`
+  (`public/` or `app/public/`, `logs/`, `tmp/`), files readable only by the
+  owner and the web server group.
+- The root agent renders Nginx/OLS configs itself from a typed `SiteSpec`
+  (the panel never sends config text), writes them atomically, runs
+  `nginx -t` / `openlitespeed -t`, reloads, and restores the old files on any
+  failure.
+- Domains: primary + aliases, optional www redirect, one domain per site,
+  DNS check against the server's public IPs, "View records" helper.
+- Local backups in `/var/backups/nanopanel/<site>/` (root only): Backup now,
+  Restore (takes a pre-restore backup first), Delete. Deleting a project
+  always takes a backup first and keeps it.
+- install.sh: installs Nginx (catch-all server returns 444), and with
+  `--with-ols` adds the LiteSpeed repo, OpenLiteSpeed and lsphp, removes the
+  public `*:8088` listener, binds WebAdmin to 127.0.0.1, trusts
+  X-Forwarded-For only from 127.0.0.1.
+- Frontend: Projects list, New Project wizard (type picker, PHP version,
+  domain, www toggle, DNS records dialog, summary), project page with
+  Overview, Domains, Backups and Settings (type-the-name delete).
+- Tests: config templates (generated Nginx config checked with the real
+  `nginx -t`), agent lifecycle with rollback and traversal cases, API
+  integration tests, Playwright flow.
+
+Not verified yet (needs a real VPS): OpenLiteSpeed configs and the
+`--with-ols` installer steps, real `useradd`/`systemctl reload`.
