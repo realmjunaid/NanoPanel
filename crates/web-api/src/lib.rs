@@ -19,7 +19,7 @@ use axum::routing::{delete, get, post};
 use axum::Router;
 use tower_http::limit::RequestBodyLimitLayer;
 
-use crate::routes::{apps, auth as a, databases as dbs, limits, server as s, settings as cfg, setup, sites, ssl};
+use crate::routes::{apps, auth as a, cron, databases as dbs, files, limits, server as s, settings as cfg, setup, sites, ssl};
 use crate::state::AppState;
 
 pub fn router(st: AppState) -> Router {
@@ -72,6 +72,15 @@ pub fn router(st: AppState) -> Router {
         .route("/sites/{name}/databases/{db}/tables", get(dbs::tables))
         .route("/sites/{name}/databases/{db}/export", get(dbs::export))
         .route("/sites/{name}/wordpress", get(dbs::wp_status))
+        .route("/sites/{name}/files", get(files::list))
+        .route("/sites/{name}/files/read", get(files::read))
+        .route("/sites/{name}/files/download", get(files::download))
+        .route("/sites/{name}/files/op", post(files::op))
+        .route("/sites/{name}/log", get(files::read_log))
+        .route("/sites/{name}/log/download", get(files::download_log))
+        .route("/sites/{name}/cron", get(cron::list).post(cron::create))
+        .route("/sites/{name}/cron/{job}", axum::routing::put(cron::update).delete(cron::delete))
+        .route("/sites/{name}/cron/{job}/run", post(cron::run))
         .route("/sites/{name}/wordpress/install", post(dbs::wp_install))
         .route("/sites/{name}/wordpress/cli", post(dbs::wp_cli))
         .layer(RequestBodyLimitLayer::new(1024 * 1024))
@@ -85,6 +94,7 @@ pub fn router(st: AppState) -> Router {
         .merge(
             Router::new()
                 .route("/sites/{name}/databases/{db}/import", post(dbs::import))
+                .route("/sites/{name}/files/upload", post(files::upload))
                 .layer(axum::extract::DefaultBodyLimit::disable())
                 .layer(RequestBodyLimitLayer::new(dbs::MAX_IMPORT as usize + 1024)),
         )

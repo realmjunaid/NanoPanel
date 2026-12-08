@@ -30,6 +30,7 @@ pub struct Paths {
     /// cgroup v2 folder of system services.
     pub cgroup_root: PathBuf,
     pub mariadb_conf: PathBuf,
+    pub nginx_logs: PathBuf,
 }
 
 impl Paths {
@@ -49,6 +50,7 @@ impl Paths {
             deploy_logs: "/var/log/nanopanel/deploys".into(),
             cgroup_root: "/sys/fs/cgroup/system.slice".into(),
             mariadb_conf: "/etc/mysql/mariadb.conf.d".into(),
+            nginx_logs: "/var/log/nginx".into(),
         }
     }
     fn nginx_conf(&self, name: &str) -> PathBuf {
@@ -60,7 +62,7 @@ impl Paths {
     fn ols_vhost_dir(&self, name: &str) -> PathBuf {
         self.ols_root.join(format!("conf/vhosts/np_{name}"))
     }
-    fn home(&self, name: &str) -> PathBuf {
+    pub fn home(&self, name: &str) -> PathBuf {
         self.home_root.join(site::linux_user_for(name))
     }
     fn state_file(&self, name: &str) -> PathBuf {
@@ -393,6 +395,7 @@ pub fn remove_site(host: &dyn Host, paths: &Paths, name: &str) -> R<String> {
     if spec.kind.is_app() {
         crate::apps::remove_units(host, paths, name);
     }
+    crate::files::remove_cron(host, paths, name);
     crate::databases::drop_all(host, name);
     let user = spec.linux_user();
     let _ = host.run(Prog::Pkill, &["-KILL", "-u", &user]);

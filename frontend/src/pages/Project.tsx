@@ -7,17 +7,18 @@ import { Badge, Button, Card, CardTitle, ConfirmDialog, EmptyState, ErrorBox, Fi
 import { KindIcon } from "../components/KindIcon";
 import { DnsRecordsButton } from "../components/DnsRecords";
 import { cn, formatBytes, formatTime, timeAgo } from "../lib/utils";
-import { AppOverview, AppSettings, Deploy, Environment, Logs } from "./AppTabs";
+import { AppOverview, AppSettings, Deploy, Environment } from "./AppTabs";
+import { CronTab, EnvFileTab, FilesTab, LogsTab, type LogSel } from "./Files";
 import { Resources } from "./Resources";
 import { DatabaseTab, WordPressTab } from "./Databases";
 
-type Tab = "Overview" | "WordPress" | "Deploy" | "Environment" | "Logs" | "Domains" | "Database" | "Resources" | "Backups" | "Settings";
+type Tab = "Overview" | "WordPress" | "Deploy" | "Environment" | "Files" | "Cron" | "Logs" | "Domains" | "Database" | "Resources" | "Backups" | "Settings";
 function tabsFor(site: Site): Tab[] {
-  if (site.kind === "bot") return ["Overview", "Deploy", "Environment", "Logs", "Database", "Resources", "Backups", "Settings"];
-  if (isApp(site.kind)) return ["Overview", "Deploy", "Environment", "Logs", "Domains", "Database", "Resources", "Backups", "Settings"];
-  if (site.kind === "wordpress") return ["Overview", "WordPress", "Domains", "Database", "Resources", "Backups", "Settings"];
-  if (site.kind === "static") return ["Overview", "Domains", "Resources", "Backups", "Settings"];
-  return ["Overview", "Domains", "Database", "Resources", "Backups", "Settings"];
+  if (site.kind === "bot") return ["Overview", "Deploy", "Environment", "Logs", "Files", "Cron", "Database", "Resources", "Backups", "Settings"];
+  if (isApp(site.kind)) return ["Overview", "Deploy", "Environment", "Logs", "Files", "Cron", "Domains", "Database", "Resources", "Backups", "Settings"];
+  if (site.kind === "wordpress") return ["Overview", "WordPress", "Files", "Logs", "Cron", "Domains", "Database", "Resources", "Backups", "Settings"];
+  if (site.kind === "static") return ["Overview", "Files", "Logs", "Domains", "Resources", "Backups", "Settings"];
+  return ["Overview", "Files", "Environment", "Logs", "Cron", "Domains", "Database", "Resources", "Backups", "Settings"];
 }
 
 function Dns({ site }: { site: Site }) {
@@ -269,6 +270,7 @@ function Settings({ site }: { site: Site }) {
 
 export function ProjectPage({ name }: { name: string }) {
   const [tab, setTab] = useState<Tab>("Overview");
+  const [logSel, setLogSel] = useState<LogSel | undefined>(undefined);
   const goDeploy = () => setTab("Deploy");
   const q = useQuery({ queryKey: ["site", name], queryFn: () => api.get<Site>(`/sites/${name}`) });
   if (q.error) return <ErrorBox error={q.error} onRetry={() => q.refetch()} />;
@@ -294,8 +296,10 @@ export function ProjectPage({ name }: { name: string }) {
       </div>
       {tab === "Overview" && (site.app ? <AppOverview site={site} onDeploy={goDeploy} /> : <Overview site={site} />)}
       {tab === "Deploy" && site.app && <Deploy site={site} />}
-      {tab === "Environment" && site.app && <Environment site={site} />}
-      {tab === "Logs" && site.app && <Logs site={site} />}
+      {tab === "Environment" && (site.app ? <Environment site={site} /> : <EnvFileTab site={site} />)}
+      {tab === "Files" && <FilesTab site={site} />}
+      {tab === "Cron" && <CronTab site={site} onShowLog={(id) => { setLogSel({ source: "cron", id }); setTab("Logs"); }} />}
+      {tab === "Logs" && <LogsTab key={JSON.stringify(logSel)} site={site} initial={logSel} />}
       {tab === "WordPress" && <WordPressTab site={site} />}
       {tab === "Domains" && <Domains site={site} />}
       {tab === "Database" && <DatabaseTab site={site} />}

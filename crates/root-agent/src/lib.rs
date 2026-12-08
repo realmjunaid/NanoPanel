@@ -6,6 +6,8 @@
 
 pub mod apps;
 pub mod databases;
+pub mod files;
+pub mod fsops;
 pub mod host;
 pub mod sites;
 pub mod testing;
@@ -18,7 +20,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use nanopanel_core::protocol::{
-    read_frame, write_frame, AgentCommand, AgentResponse, ManagedService, ServiceState,
+    read_frame, write_frame_max, AgentCommand, FrameError, MAX_RESPONSE, AgentResponse, ManagedService, ServiceState,
 };
 use tokio::net::{UnixListener, UnixStream};
 use tokio::process::Command;
@@ -175,6 +177,45 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
             })
             .await
         }
+        AgentCommand::Files { name, op } => {
+            let a = agent.clone();
+            blocking(move || match files::file_op(a.host.as_ref(), &a.paths, &name, &op) {
+                Ok(files::FileResult::Entries(entries)) => AgentResponse::Entries { entries },
+                Ok(files::FileResult::Text(text)) => AgentResponse::Text { text },
+                Ok(files::FileResult::File { file, size }) => AgentResponse::File { file, size },
+                Ok(files::FileResult::Done(message)) => AgentResponse::Done { message },
+                Err(message) => AgentResponse::Error { message },
+            })
+            .await
+        }
+        AgentCommand::RunCronJob { name, id } => {
+            let a = agent.clone();
+            blocking(move || done(files::run_cron(a.host.as_ref(), &a.paths, &name, id))).await
+        }
+        AgentCommand::CronStatus { name, ids } => {
+            let a = agent.clone();
+            blocking(move || match files::cron_status(a.host.as_ref(), &a.paths, &name, &ids) {
+                Ok(runs) => AgentResponse::CronRuns { runs },
+                Err(message) => AgentResponse::Error { message },
+            })
+            .await
+        }
+        AgentCommand::ReadLog { name, source, lines, filter } => {
+            let a = agent.clone();
+            blocking(move || match files::read_log(a.host.as_ref(), &a.paths, &name, &source, lines, filter.as_deref()) {
+                Ok(text) => AgentResponse::Text { text },
+                Err(message) => AgentResponse::Error { message },
+            })
+            .await
+        }
+        AgentCommand::DownloadLog { name, source } => {
+            let a = agent.clone();
+            blocking(move || match files::download_log(a.host.as_ref(), &a.paths, &name, &source) {
+                Ok((file, size)) => AgentResponse::File { file, size },
+                Err(message) => AgentResponse::Error { message },
+            })
+            .await
+        }
         other => {
             let _guard = agent.lock.lock().await;
             let a = agent.clone();
@@ -216,6 +257,7 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
                         done(wordpress::install(h, p, &name, &db, &password, &url, &title, &admin_user, &admin_email, &admin_password))
                     }
                     AgentCommand::WpCli { name, action } => done(wordpress::cli(h, p, &name, &action)),
+                    AgentCommand::SetCronJobs { name, jobs } => done(files::set_cron(h, p, &name, &jobs)),
                     _ => AgentResponse::Error { message: "unsupported".into() },
                 }
             })
@@ -249,7 +291,10 @@ async fn serve_conn(mut stream: UnixStream, agent: Arc<Agent>) {
         Ok(Err(e)) => AgentResponse::Error { message: format!("bad request: {e}") },
         Err(_) => AgentResponse::Error { message: "timeout".into() },
     };
-    let _ = write_frame(&mut stream, &resp).await;
+    if let Err(FrameError::TooLarge(n)) = write_frame_max(&mut stream, &resp, MAX_RESPONSE).await {
+        let message = format!("the answer is too large ({} KB)", n / 1024);
+        let _ = write_frame_max(&mut stream, &AgentResponse::Error { message }, MAX_RESPONSE).await;
+    }
 }
 
 pub fn bind(cfg: &AgentConfig) -> anyhow::Result<UnixListener> {

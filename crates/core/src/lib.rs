@@ -2,7 +2,9 @@
 //! root-agent protocol. Nothing in here runs commands.
 
 pub mod app;
+pub mod cron;
 pub mod db;
+pub mod files;
 pub mod limits;
 pub mod protocol;
 pub mod site;

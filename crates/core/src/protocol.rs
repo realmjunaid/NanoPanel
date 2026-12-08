@@ -7,11 +7,15 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::app::NodeVersion;
+use crate::cron::{CronJob, CronRun};
 use crate::db::{DbInfo, DbServer, TableInfo, WpAction};
+use crate::files::{FileEntry, FileOp};
 use crate::site::{BackupReason, PhpVersion, SiteSpec};
 
-/// Largest frame either side accepts (64 KiB).
+/// Largest command frame the agent accepts (64 KiB).
 pub const MAX_FRAME: u32 = 64 * 1024;
+/// Largest answer frame (file listings, editor content, log tails).
+pub const MAX_RESPONSE: u32 = 4 * 1024 * 1024;
 
 /// Services the agent may report on. Adding one is a code change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,6 +127,29 @@ pub enum AgentCommand {
         admin_password: String,
     },
     WpCli { name: String, action: WpAction },
+    /// File manager, as the site user, below the site's home.
+    Files { name: String, op: FileOp },
+    /// Replace the project's cron jobs (systemd timers).
+    SetCronJobs { name: String, jobs: Vec<CronJob> },
+    RunCronJob { name: String, id: u32 },
+    CronStatus { name: String, ids: Vec<u32> },
+    /// Last lines of a log, optionally only lines containing `filter`.
+    ReadLog { name: String, source: LogSource, lines: u32, filter: Option<String> },
+    /// Copy a whole log to the uploads folder; answers with File.
+    DownloadLog { name: String, source: LogSource },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum LogSource {
+    NginxAccess,
+    NginxError,
+    /// OpenLiteSpeed vhost logs of a PHP site.
+    PhpError,
+    PhpAccess,
+    /// systemd journal of an app.
+    App,
+    Cron { id: u32 },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -217,6 +244,8 @@ impl AgentCommand {
             AgentCommand::InstallMariadb | AgentCommand::InstallWordPress { .. } | AgentCommand::WpCli { .. } => 900,
             AgentCommand::DropDatabase { .. } | AgentCommand::ExportDatabase { .. } | AgentCommand::ImportDatabase { .. } => 3600,
             AgentCommand::IssueCert { .. } | AgentCommand::InstallNode { .. } => 300,
+            AgentCommand::Files { .. } | AgentCommand::DownloadLog { .. } => 1800,
+            AgentCommand::SetCronJobs { .. } | AgentCommand::RunCronJob { .. } | AgentCommand::CronStatus { .. } | AgentCommand::ReadLog { .. } => 60,
             AgentCommand::ApplySite { .. } => 120,
             AgentCommand::RemoveSite { .. } | AgentCommand::CreateBackup { .. } | AgentCommand::RestoreBackup { .. } => 3600,
         }
@@ -274,6 +303,9 @@ pub enum AgentResponse {
     Databases { dbs: Vec<DbInfo> },
     Tables { tables: Vec<TableInfo> },
     File { file: String, size: u64 },
+    Entries { entries: Vec<FileEntry> },
+    Text { text: String },
+    CronRuns { runs: Vec<CronRun> },
     Error { message: String },
 }
 
@@ -288,9 +320,17 @@ pub enum FrameError {
 }
 
 pub async fn write_frame<W: AsyncWrite + Unpin, T: Serialize>(w: &mut W, v: &T) -> Result<(), FrameError> {
+    write_frame_max(w, v, MAX_FRAME).await
+}
+
+pub async fn read_frame<R: AsyncRead + Unpin, T: for<'de> Deserialize<'de>>(r: &mut R) -> Result<T, FrameError> {
+    read_frame_max(r, MAX_FRAME).await
+}
+
+pub async fn write_frame_max<W: AsyncWrite + Unpin, T: Serialize>(w: &mut W, v: &T, max: u32) -> Result<(), FrameError> {
     let body = serde_json::to_vec(v)?;
     let len = u32::try_from(body.len()).map_err(|_| FrameError::TooLarge(u32::MAX))?;
-    if len > MAX_FRAME {
+    if len > max {
         return Err(FrameError::TooLarge(len));
     }
     w.write_all(&len.to_be_bytes()).await?;
@@ -299,11 +339,11 @@ pub async fn write_frame<W: AsyncWrite + Unpin, T: Serialize>(w: &mut W, v: &T) 
     Ok(())
 }
 
-pub async fn read_frame<R: AsyncRead + Unpin, T: for<'de> Deserialize<'de>>(r: &mut R) -> Result<T, FrameError> {
+pub async fn read_frame_max<R: AsyncRead + Unpin, T: for<'de> Deserialize<'de>>(r: &mut R, max: u32) -> Result<T, FrameError> {
     let mut len = [0u8; 4];
     r.read_exact(&mut len).await?;
     let len = u32::from_be_bytes(len);
-    if len > MAX_FRAME {
+    if len > max {
         return Err(FrameError::TooLarge(len));
     }
     let mut buf = vec![0u8; len as usize];

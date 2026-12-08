@@ -117,6 +117,8 @@ pub async fn put(State(st): State<AppState>, user: AuthUser, Path(name): Path<St
         .bind(id)
         .execute(&st.db)
         .await?;
+    // cron jobs carry the project's limits too
+    crate::routes::cron::resync_if_any(&st, &name, id).await;
     Ok(Json(sites::load_pub(&st, &name).await?.1))
 }
 

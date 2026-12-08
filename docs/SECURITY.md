@@ -126,3 +126,29 @@ inline styles (needed for progress bars).
 - WP-CLI is downloaded from GitHub with a pinned SHA-512, owned by root,
   and run as the site user; admin and user passwords reach WP-CLI on stdin
   (`--prompt`), not as arguments. WP-CLI logs go to a root-only folder.
+
+## File manager, cron and logs (Phase 7)
+- File operations never run as root: the agent starts its own binary with
+  `setpriv --reuid/--regid --clear-groups --no-new-privs` as the site user,
+  and the helper refuses to run as root. Kernel permissions apply.
+- Inside the helper every path is opened with openat2 and
+  RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS |
+  RESOLVE_NO_XDEV below the project folder, and changes use the *at()
+  calls on that folder's descriptor, so `..`, absolute paths and symlinks
+  (even swapped in during an operation) cannot leave it.
+- Paths are also checked in the panel and the agent (no `..`, no leading
+  `/`, no control characters, 1024 bytes max).
+- Unzip skips symlink entries, refuses `..` and absolute names, and stops
+  after 4 GB actually written or 100,000 entries (zip bombs).
+- Uploads reach the helper as an already opened file (O_NOFOLLOW), so the
+  panel user cannot point the root agent at another file.
+- Downloads and log copies are written to the 0700 uploads folder, sent
+  with `Content-Disposition: attachment`, `nosniff` and `no-store`, and
+  deleted at once.
+- Cron jobs are systemd units, not crontab lines: no shell (`;`, `|`, `&&`
+  and `$()` are refused), the site user, the project's memory/CPU/process
+  limits, a time limit and the same sandbox as apps.
+- Logs inside a project folder (OpenLiteSpeed) are opened below the folder
+  without following links; Nginx logs are opened with O_NOFOLLOW.
+- Every change (upload, save, rename, delete, chmod, zip, cron change, run)
+  is in the audit log.

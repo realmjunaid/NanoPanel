@@ -138,6 +138,10 @@ impl FakeHost {
     }
 
     fn start_unit(&self, unit: &str) -> std::io::Result<bool> {
+        if unit.ends_with(".timer") {
+            // timers only fire on a real systemd; tests start the service directly
+            return Ok(true);
+        }
         self.stop_unit(unit);
         let dir = self.units_dir.lock().unwrap().clone().expect("FakeHost::with_paths");
         let text = std::fs::read_to_string(dir.join(unit))?;
@@ -268,6 +272,13 @@ impl Host for FakeHost {
     fn run_io(&self, prog: Prog, args: &[&str], input: Input, stdout: Option<&Path>) -> std::io::Result<CmdOut> {
         self.calls.lock().unwrap().push(format!("{prog:?} {}", args.join(" ")));
         match prog {
+            Prog::Journalctl => {
+                let o = self.fake_journal(args)?;
+                if let Some(p) = stdout {
+                    std::fs::write(p, &o.stdout)?;
+                }
+                Ok(o)
+            }
             Prog::Mariadb | Prog::MariadbDump | Prog::Gzip | Prog::Sha512sum | Prog::Sha256sum | Prog::Curl => {
                 spawn_io(prog.path(), args, input, stdout, &[("PATH", "/usr/bin:/bin"), ("LANG", "C.UTF-8")])
             }
@@ -362,6 +373,24 @@ impl Host for FakeHost {
     fn group_gid(&self, _: &str) -> Option<u32> {
         Some(unsafe { libc::getgid() })
     }
+    fn fsop(&self, _uid: u32, _gid: u32, root: &Path, op: &nanopanel_core::files::FileOp, input: Input, stdout: Option<&Path>) -> std::io::Result<CmdOut> {
+        self.calls.lock().unwrap().push(format!("fsop {}", serde_json::to_string(op).unwrap()));
+        let mut inp: Box<dyn std::io::Read> = match input {
+            Input::None => Box::new(std::io::empty()),
+            Input::Text(t) => Box::new(std::io::Cursor::new(t.as_bytes().to_vec())),
+            Input::File(p) => Box::new(std::fs::File::open(p)?),
+            Input::Handle(f) => Box::new(f.try_clone()?),
+        };
+        let mut buf = Vec::new();
+        let r = match stdout {
+            Some(p) => {
+                let mut f = std::fs::File::create(p)?;
+                crate::fsops::execute(root, op, &mut inp, &mut f)
+            }
+            None => crate::fsops::execute(root, op, &mut inp, &mut buf),
+        };
+        Ok(CmdOut { ok: r.is_ok(), stdout: String::from_utf8_lossy(&buf).into_owned(), stderr: r.err().unwrap_or_default() })
+    }
     fn chown(&self, p: &Path, uid: u32, gid: u32) -> std::io::Result<()> {
         match &self.real_chown_dir {
             Some(d) if p.starts_with(d) => std::os::unix::fs::lchown(p, Some(uid), Some(gid)),
@@ -395,6 +424,7 @@ pub fn temp_paths(root: &Path, ols: bool) -> Paths {
         deploy_logs: p("log/deploys"),
         cgroup_root: p("cgroup"),
         mariadb_conf: p("mysql/conf.d"),
+        nginx_logs: p("log/nginx"),
     };
     std::fs::create_dir_all(&paths.uploads).unwrap();
     std::fs::create_dir_all(&paths.home_root).unwrap();

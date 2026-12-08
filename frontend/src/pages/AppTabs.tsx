@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Circle, Eye, EyeOff, Loader2, Play, Plus, RefreshCw, RotateCcw, Square, Trash2, Upload, XCircle } from "lucide-react";
 import { api, upload, type AppRunState, type DeployProgress, type EnvVar, type NodeVersion, type ReleaseInfo, type Site } from "../lib/api";
-import { Badge, Button, Card, CardTitle, ConfirmDialog, EmptyState, ErrorBox, Field, Input, Select, Skeleton, Toggle, useToast } from "../components/ui";
+import { Badge, Button, Card, CardTitle, ConfirmDialog, EmptyState, ErrorBox, Field, Input, Select, Skeleton, useToast } from "../components/ui";
 import { cn, formatBytes, formatTime, timeAgo } from "../lib/utils";
 
 const STATE: Record<string, { label: string; tone: "green" | "red" | "amber" | "neutral" }> = {
@@ -240,36 +240,6 @@ export function Environment({ site }: { site: Site }) {
             <Button type="submit" loading={save.isPending} disabled={rows === null}>Save</Button>
           </div>
         </form>
-      )}
-    </Card>
-  );
-}
-
-export function Logs({ site }: { site: Site }) {
-  const [lines, setLines] = useState(200);
-  const [follow, setFollow] = useState(true);
-  const q = useQuery({
-    queryKey: ["logs", site.name, lines],
-    queryFn: () => api.get<{ text: string }>(`/sites/${site.name}/logs?lines=${lines}`),
-    refetchInterval: follow ? 3000 : false,
-  });
-  const pre = useRef<HTMLPreElement>(null);
-  useEffect(() => { if (follow && pre.current) pre.current.scrollTop = pre.current.scrollHeight; }, [q.data, follow]);
-  return (
-    <Card>
-      <CardTitle action={
-        <div className="flex items-center gap-2">
-          <Select aria-label="Lines" value={lines} onChange={(e) => setLines(Number(e.target.value))} className="w-28">
-            {[100, 200, 500, 1000, 2000].map((n) => <option key={n} value={n}>{n} lines</option>)}
-          </Select>
-          <Button variant="ghost" aria-label="Refresh logs" onClick={() => q.refetch()} loading={q.isFetching}><RefreshCw className="size-4" /></Button>
-        </div>
-      }>App logs</CardTitle>
-      <div className="mb-3"><Toggle id="follow" checked={follow} onChange={setFollow} label="Follow (refresh every 3 seconds)" /></div>
-      {q.error ? <ErrorBox error={q.error} onRetry={() => q.refetch()} /> : (
-        <pre ref={pre} data-testid="app-logs" className="max-h-[60vh] min-h-40 overflow-auto rounded-xl bg-neutral-950 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap text-neutral-200">
-          {q.data ? q.data.text || "No output yet." : "Loading..."}
-        </pre>
       )}
     </Card>
   );

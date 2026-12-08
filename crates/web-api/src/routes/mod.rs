@@ -1,6 +1,8 @@
 pub mod apps;
 pub mod databases;
 pub mod auth;
+pub mod cron;
+pub mod files;
 pub mod limits;
 pub mod server;
 pub mod settings;

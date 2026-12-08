@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use nanopanel_core::protocol::{read_frame, write_frame, AgentCommand, AgentResponse};
+use nanopanel_core::protocol::{read_frame_max, write_frame, AgentCommand, AgentResponse, MAX_RESPONSE};
 use tokio::net::UnixStream;
 
 /// Send one typed command to the root agent.
@@ -9,7 +9,7 @@ pub async fn call(socket: &Path, cmd: &AgentCommand) -> anyhow::Result<AgentResp
     let fut = async {
         let mut s = UnixStream::connect(socket).await?;
         write_frame(&mut s, cmd).await?;
-        let r: AgentResponse = read_frame(&mut s).await?;
+        let r: AgentResponse = read_frame_max(&mut s, MAX_RESPONSE).await?;
         anyhow::Ok(r)
     };
     tokio::time::timeout(Duration::from_secs(cmd.timeout_secs()), fut)

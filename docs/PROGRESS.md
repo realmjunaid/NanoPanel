@@ -153,3 +153,28 @@ Needs a real VPS: cgroup numbers from real units, OLS limits.
 
 Needs a real VPS: apt install of MariaDB from the panel, the real WordPress
 download and install, WP-CLI updates.
+
+## Phase 7: done (2026-12-09)
+- Files tab on every project: browse the project folder, upload (drag and
+  drop, up to 1 GB a file), download, edit text files (up to 2 MB, Ctrl+S),
+  new file/folder, rename, delete (with confirm), permissions, zip and
+  extract. Links are listed but never followed.
+- File operations run in a helper (`nanopanel-agent fsop`) started with
+  setpriv as the site user, and every path is opened with openat2
+  (RESOLVE_BENEATH, no symlinks) below the project folder.
+- Environment tab for Laravel edits `app/.env` (new .env files are 0600);
+  apps keep their key/value editor from Phase 4.
+- Cron tab (PHP and app projects): jobs become systemd timers that run as
+  the site user, without a shell, with the project's resource limits and a
+  time limit. `php` and `wp` use the project's PHP. Common schedules picker,
+  pause/resume, run now, last result and next run, per-job log.
+- Logs tab: app output, Nginx access/error, OpenLiteSpeed error/access for
+  PHP sites, cron job output; last 100-5000 lines, search, live refresh
+  every 2 seconds, download of the whole log.
+- Agent answers may now be up to 4 MB (commands stay limited to 64 KB).
+- Tests: path rules, cron schedule conversion, file manager confinement
+  (symlinks, traversal, zip slip, symlink entries in zips), the real helper
+  binary as nobody, cron timers, log tail and filter, API, Playwright.
+
+Needs a real VPS: timers firing on schedule, journal output of cron jobs,
+OLS log paths.

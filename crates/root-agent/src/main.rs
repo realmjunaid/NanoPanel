@@ -13,6 +13,11 @@ Only the panel user (default: nanopanel) and root may connect.";
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
+    // file manager helper: started by the agent as a site user
+    let argv: Vec<String> = std::env::args().collect();
+    if argv.get(1).map(String::as_str) == Some("fsop") {
+        std::process::exit(nanopanel_root_agent::fsops::helper_main(&argv[2..]));
+    }
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
         .init();

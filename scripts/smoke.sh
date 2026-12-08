@@ -75,6 +75,15 @@ if command -v mariadb >/dev/null; then
   check "WP-CLI is owned by root" "[ ! -e /opt/nanopanel/runtimes/wp-cli.phar ] || [ \"\$(stat -c %U /opt/nanopanel/runtimes/wp-cli.phar)\" = root ]"
 fi
 
+echo "Files, cron, logs"
+check "setpriv available (file manager drops to the site user)" "[ -x /usr/bin/setpriv ]"
+check "kernel 6 or newer (openat2 for the file manager)" "[ \"\$(uname -r | cut -d. -f1)\" -ge 6 ]"
+check "agent binary runnable by site users" "[ \"\$(stat -c %a /usr/local/bin/nanopanel-agent)\" = 755 ]"
+check "file helper refuses root" "! /usr/local/bin/nanopanel-agent fsop /tmp '{\"op\":\"list\",\"path\":\"\"}' 2>/dev/null"
+check "file helper works as nobody" "setpriv --reuid=nobody --regid=nogroup --clear-groups /usr/local/bin/nanopanel-agent fsop /tmp '{\"op\":\"list\",\"path\":\"\"}' >/dev/null"
+check "nginx logs folder exists" "[ -d /var/log/nginx ]"
+check "no leftover cron units of deleted projects" "( for f in /etc/systemd/system/np-*-cron-*.timer; do [ -e \"\$f\" ] || continue; n=\$(basename \"\$f\" | sed 's/^np-\\(.*\\)-cron-.*/\\1/'); [ -f /etc/nanopanel/sites/\$n.json ] || exit 1; done )"
+
 echo "Recovery"
 check "reset-admin command exists" "/usr/local/bin/nanopanel --help | grep -q reset-admin"
 

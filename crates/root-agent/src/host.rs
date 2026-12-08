@@ -29,6 +29,7 @@ pub enum Prog {
     Gzip,
     AptGet,
     Sha512sum,
+    Setpriv,
 }
 
 impl Prog {
@@ -54,6 +55,7 @@ impl Prog {
             Prog::Gzip => "/usr/bin/gzip",
             Prog::AptGet => "/usr/bin/apt-get",
             Prog::Sha512sum => "/usr/bin/sha512sum",
+            Prog::Setpriv => "/usr/bin/setpriv",
         }
     }
 }
@@ -92,6 +94,8 @@ pub enum Input<'a> {
     None,
     Text(&'a str),
     File(&'a Path),
+    /// An already opened file (opened with O_NOFOLLOW by the caller).
+    Handle(&'a std::fs::File),
 }
 
 pub trait Host: Send + Sync + 'static {
@@ -106,6 +110,9 @@ pub trait Host: Send + Sync + 'static {
     fn user_ids(&self, user: &str) -> Option<(u32, u32)>;
     fn group_gid(&self, group: &str) -> Option<u32>;
     fn chown(&self, path: &Path, uid: u32, gid: u32) -> std::io::Result<()>;
+    /// Run a file manager operation as uid/gid, confined below `root`.
+    /// `input` feeds Write; output goes to `stdout` (a file) or into CmdOut.
+    fn fsop(&self, uid: u32, gid: u32, root: &Path, op: &nanopanel_core::files::FileOp, input: Input, stdout: Option<&Path>) -> std::io::Result<CmdOut>;
     fn exists(&self, prog: Prog) -> bool {
         Path::new(prog.path()).exists()
     }
@@ -131,6 +138,7 @@ pub fn spawn_io(path: &str, args: &[&str], input: Input, stdout: Option<&Path>, 
         Input::None => Stdio::null(),
         Input::Text(_) => Stdio::piped(),
         Input::File(f) => Stdio::from(std::fs::File::open(f)?),
+        Input::Handle(f) => Stdio::from(f.try_clone()?),
     });
     match stdout {
         Some(p) => {
@@ -163,6 +171,18 @@ pub fn spawn_io(path: &str, args: &[&str], input: Input, stdout: Option<&Path>, 
 const SYS_ENV: [(&str, &str); 3] = [("PATH", "/usr/sbin:/usr/bin:/sbin:/bin"), ("LANG", "C.UTF-8"), ("DEBIAN_FRONTEND", "noninteractive")];
 
 impl Host for RealHost {
+    fn fsop(&self, uid: u32, gid: u32, root: &Path, op: &nanopanel_core::files::FileOp, input: Input, stdout: Option<&Path>) -> std::io::Result<CmdOut> {
+        if uid == 0 {
+            return Err(std::io::Error::other("file operations never run as root"));
+        }
+        let exe = std::env::current_exe()?;
+        let op = serde_json::to_string(op).map_err(std::io::Error::other)?;
+        let (u, g) = (format!("--reuid={uid}"), format!("--regid={gid}"));
+        let root = root.to_string_lossy();
+        let exe = exe.to_string_lossy();
+        let args = [u.as_str(), g.as_str(), "--clear-groups", "--no-new-privs", &exe, "fsop", &root, &op];
+        spawn_io(Prog::Setpriv.path(), &args, input, stdout, &[("PATH", "/usr/bin:/bin"), ("LANG", "C.UTF-8")])
+    }
     fn run_io(&self, prog: Prog, args: &[&str], input: Input, stdout: Option<&Path>) -> std::io::Result<CmdOut> {
         spawn_io(prog.path(), args, input, stdout, &SYS_ENV)
     }
