@@ -1,0 +1,79 @@
+//! NanoPanel web API (runs as the unprivileged `nanopanel` user).
+
+pub mod agent_client;
+pub mod audit;
+pub mod auth;
+pub mod config;
+pub mod crypto;
+pub mod db;
+pub mod error;
+pub mod ratelimit;
+pub mod routes;
+pub mod state;
+pub mod stats;
+pub mod telegram;
+pub mod web;
+
+use axum::routing::{delete, get, post};
+use axum::Router;
+use tower_http::limit::RequestBodyLimitLayer;
+
+use crate::routes::{auth as a, server as s, settings as cfg, setup};
+use crate::state::AppState;
+
+pub fn router(st: AppState) -> Router {
+    let api = Router::new()
+        .route("/setup/status", get(setup::status))
+        .route("/setup", post(setup::create_admin))
+        .route("/auth/login", post(a::login))
+        .route("/auth/login/2fa", post(a::login_2fa))
+        .route("/auth/logout", post(a::logout))
+        .route("/auth/me", get(a::me))
+        .route("/auth/password", post(a::change_password))
+        .route("/auth/sessions", get(a::sessions))
+        .route("/auth/sessions/{id}", delete(a::revoke_session))
+        .route("/auth/2fa/setup", post(a::totp_setup))
+        .route("/auth/2fa/enable", post(a::totp_enable))
+        .route("/auth/2fa/disable", post(a::totp_disable))
+        .route("/server/stats", get(s::stats))
+        .route("/server/services", get(s::services))
+        .route("/audit", get(s::audit_log))
+        .route("/settings/telegram", get(cfg::get_telegram).put(cfg::put_telegram).delete(cfg::delete_telegram))
+        .route("/settings/telegram/test", post(cfg::test_telegram))
+        .fallback(|| async { error::ApiError::not_found() });
+
+    Router::new()
+        .nest("/api", api)
+        .fallback(web::static_handler)
+        .layer(axum::middleware::from_fn(web::csrf_guard))
+        .layer(axum::middleware::from_fn(web::security_headers))
+        .layer(axum::middleware::from_fn_with_state(st.clone(), web::ip_allowlist))
+        .layer(RequestBodyLimitLayer::new(1024 * 1024))
+        .with_state(st)
+}
+
+/// Background jobs: CPU sampling and expired-session cleanup.
+pub fn spawn_background(st: AppState) {
+    let s1 = st.clone();
+    tokio::spawn(async move {
+        let mut iv = tokio::time::interval(std::time::Duration::from_secs(3));
+        loop {
+            iv.tick().await;
+            s1.stats.sample_cpu();
+        }
+    });
+    tokio::spawn(async move {
+        let mut iv = tokio::time::interval(std::time::Duration::from_secs(3600));
+        loop {
+            iv.tick().await;
+            let t = db::now();
+            let _ = sqlx::query("DELETE FROM sessions WHERE expires_at < ? OR last_seen_at < ?")
+                .bind(t)
+                .bind(t - auth::SESSION_IDLE)
+                .execute(&st.db)
+                .await;
+            // keep one year of audit log
+            let _ = sqlx::query("DELETE FROM audit_log WHERE ts < ?").bind(t - 365 * 24 * 3600).execute(&st.db).await;
+        }
+    });
+}

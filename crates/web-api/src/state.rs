@@ -1,0 +1,71 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use sqlx::SqlitePool;
+
+use crate::config::{Cidr, Config};
+use crate::crypto::SecretBox;
+use crate::ratelimit::RateLimiter;
+use crate::stats::StatsSampler;
+
+/// A login that passed the password step and waits for its 2FA code.
+pub struct PendingLogin {
+    pub user_id: i64,
+    pub username: String,
+    pub expires_at: i64,
+    pub attempts: u32,
+}
+
+#[derive(Clone)]
+pub struct AppState {
+    pub inner: Arc<Inner>,
+}
+
+pub struct Inner {
+    pub cfg: Config,
+    pub db: SqlitePool,
+    pub secrets: SecretBox,
+    pub limiter: RateLimiter,
+    pub pending: Mutex<HashMap<String, PendingLogin>>,
+    pub stats: StatsSampler,
+    pub allowlist: Vec<Cidr>,
+    pub http: reqwest::Client,
+    /// Base URL of the Telegram Bot API (overridable in tests).
+    pub telegram_api: String,
+}
+
+impl std::ops::Deref for AppState {
+    type Target = Inner;
+    fn deref(&self) -> &Inner { &self.inner }
+}
+
+impl AppState {
+    pub async fn new(cfg: Config) -> anyhow::Result<AppState> {
+        std::fs::create_dir_all(&cfg.data_dir)?;
+        let db = crate::db::connect(&cfg.db_path()).await?;
+        let secrets = SecretBox::load_or_create(&cfg.master_key_path())?;
+        let allowlist = cfg.allowlist()?;
+        let http = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .build()?;
+        Ok(AppState {
+            inner: Arc::new(Inner {
+                cfg,
+                db,
+                secrets,
+                limiter: RateLimiter::new(10, 15 * 60),
+                pending: Mutex::new(HashMap::new()),
+                stats: StatsSampler::new(),
+                allowlist,
+                http,
+                telegram_api: "https://api.telegram.org".into(),
+            }),
+        })
+    }
+
+    /// Test-only: replace the Telegram API base URL.
+    pub fn with_telegram_api(self, url: String) -> AppState {
+        let inner = Arc::try_unwrap(self.inner).ok().expect("no other references");
+        AppState { inner: Arc::new(Inner { telegram_api: url, ..inner }) }
+    }
+}

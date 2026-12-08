@@ -1,0 +1,47 @@
+[package]
+name = "nanopanel-web-api"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "nanopanel_web_api"
+path = "src/lib.rs"
+
+[[bin]]
+name = "nanopanel"
+path = "src/main.rs"
+
+[dependencies]
+nanopanel-core = { path = "../core" }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+libc.workspace = true
+axum = { version = "0.8", default-features = false, features = ["http1", "http2", "json", "query", "tokio", "macros"] }
+axum-server = { version = "0.7", features = ["tls-rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = ["set-header", "limit", "timeout"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
+argon2 = "0.5"
+totp-rs = { version = "5", features = ["otpauth"] }
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+chacha20poly1305 = "0.10"
+rand = "0.8"
+sha2 = "0.10"
+hex = "0.4"
+base64 = "0.22"
+subtle = "2"
+toml = "0.8"
+rust-embed = { version = "8", features = ["mime-guess"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+http-body-util = "0.1"
+nanopanel-root-agent = { path = "../root-agent" }
+tower = { version = "0.5", features = ["util"] }

@@ -1,0 +1,47 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use nanopanel_core::paths;
+use nanopanel_root_agent::{bind, lookup_user, run, AgentConfig, Systemd};
+
+const USAGE: &str = "usage: nanopanel-agent [--socket PATH] [--panel-user NAME]
+
+Privileged helper for NanoPanel. Run as root by nanopanel-agent.service.
+Only the panel user (default: nanopanel) and root may connect.";
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        .init();
+
+    let mut socket = PathBuf::from(paths::AGENT_SOCKET);
+    let mut panel_user = String::from("nanopanel");
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--socket" => socket = PathBuf::from(args.next().ok_or_else(|| anyhow::anyhow!(USAGE))?),
+            "--panel-user" => panel_user = args.next().ok_or_else(|| anyhow::anyhow!(USAGE))?,
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                return Ok(());
+            }
+            _ => anyhow::bail!("unknown argument {a:?}\n{USAGE}"),
+        }
+    }
+
+    let (allowed_uids, socket_gid) = match lookup_user(&panel_user) {
+        Some((uid, gid)) => (vec![uid], Some(gid)),
+        None => {
+            tracing::warn!(panel_user, "panel user not found; only root may connect");
+            (vec![], None)
+        }
+    };
+    let cfg = AgentConfig { socket, allowed_uids, socket_gid };
+    let listener = bind(&cfg)?;
+    tracing::info!(socket = %cfg.socket.display(), "nanopanel-agent listening");
+    tokio::select! {
+        r = run(listener, cfg.allowed_uids.clone(), Arc::new(Systemd)) => r,
+        _ = tokio::signal::ctrl_c() => Ok(()),
+    }
+}

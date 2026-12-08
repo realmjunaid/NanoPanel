@@ -1,0 +1,141 @@
+//! Root-agent protocol. web-api sends one `AgentCommand` per request
+//! as a length-prefixed JSON frame over a Unix socket; the agent answers
+//! with one `AgentResponse`. Every command is a typed enum variant:
+//! there is no way to send a free-form command string.
+
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+/// Largest frame either side accepts (64 KiB).
+pub const MAX_FRAME: u32 = 64 * 1024;
+
+/// Services the agent may report on. Adding one is a code change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ManagedService {
+    Nginx,
+    OpenLiteSpeed,
+    Mariadb,
+    Postgresql,
+    NanoPanel,
+}
+
+impl ManagedService {
+    pub const ALL: [ManagedService; 5] = [
+        ManagedService::Nginx,
+        ManagedService::OpenLiteSpeed,
+        ManagedService::Mariadb,
+        ManagedService::Postgresql,
+        ManagedService::NanoPanel,
+    ];
+
+    /// The systemd unit name. Fixed strings only.
+    pub fn unit(self) -> &'static str {
+        match self {
+            ManagedService::Nginx => "nginx.service",
+            ManagedService::OpenLiteSpeed => "lshttpd.service",
+            ManagedService::Mariadb => "mariadb.service",
+            ManagedService::Postgresql => "postgresql.service",
+            ManagedService::NanoPanel => "nanopanel.service",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ManagedService::Nginx => "Nginx",
+            ManagedService::OpenLiteSpeed => "OpenLiteSpeed",
+            ManagedService::Mariadb => "MariaDB",
+            ManagedService::Postgresql => "PostgreSQL",
+            ManagedService::NanoPanel => "NanoPanel",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AgentCommand {
+    Ping,
+    ServiceStatus { service: ManagedService },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServiceState {
+    Active,
+    Inactive,
+    Failed,
+    Activating,
+    NotInstalled,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum AgentResponse {
+    Pong { version: String },
+    ServiceStatus { service: ManagedService, state: ServiceState },
+    Error { message: String },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum FrameError {
+    #[error("io: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("frame too large ({0} bytes)")]
+    TooLarge(u32),
+    #[error("bad json: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+pub async fn write_frame<W: AsyncWrite + Unpin, T: Serialize>(w: &mut W, v: &T) -> Result<(), FrameError> {
+    let body = serde_json::to_vec(v)?;
+    let len = u32::try_from(body.len()).map_err(|_| FrameError::TooLarge(u32::MAX))?;
+    if len > MAX_FRAME {
+        return Err(FrameError::TooLarge(len));
+    }
+    w.write_all(&len.to_be_bytes()).await?;
+    w.write_all(&body).await?;
+    w.flush().await?;
+    Ok(())
+}
+
+pub async fn read_frame<R: AsyncRead + Unpin, T: for<'de> Deserialize<'de>>(r: &mut R) -> Result<T, FrameError> {
+    let mut len = [0u8; 4];
+    r.read_exact(&mut len).await?;
+    let len = u32::from_be_bytes(len);
+    if len > MAX_FRAME {
+        return Err(FrameError::TooLarge(len));
+    }
+    let mut buf = vec![0u8; len as usize];
+    r.read_exact(&mut buf).await?;
+    Ok(serde_json::from_slice(&buf)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_unknown_commands_and_fields() {
+        assert!(serde_json::from_str::<AgentCommand>(r#"{"cmd":"exec","line":"rm -rf /"}"#).is_err());
+        assert!(serde_json::from_str::<AgentCommand>(r#"{"cmd":"service_status","service":"sshd"}"#).is_err());
+        assert!(serde_json::from_str::<AgentCommand>(r#"{"cmd":"service_status","service":"nginx","extra":1}"#).is_err());
+        assert_eq!(
+            serde_json::from_str::<AgentCommand>(r#"{"cmd":"service_status","service":"nginx"}"#).unwrap(),
+            AgentCommand::ServiceStatus { service: ManagedService::Nginx }
+        );
+    }
+
+    #[tokio::test]
+    async fn frame_roundtrip_and_limit() {
+        let (mut a, mut b) = tokio::io::duplex(1 << 20);
+        write_frame(&mut a, &AgentCommand::Ping).await.unwrap();
+        let got: AgentCommand = read_frame(&mut b).await.unwrap();
+        assert_eq!(got, AgentCommand::Ping);
+
+        // oversized length prefix is refused before allocating
+        a.write_all(&(MAX_FRAME + 1).to_be_bytes()).await.unwrap();
+        let err = read_frame::<_, AgentCommand>(&mut b).await.unwrap_err();
+        assert!(matches!(err, FrameError::TooLarge(_)));
+    }
+}
