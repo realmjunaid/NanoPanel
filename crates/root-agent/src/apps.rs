@@ -638,9 +638,12 @@ fn now() -> i64 {
 
 /// Check the upload, create the release record, and run the deploy in a
 /// background thread. Called with the agent lock held.
-pub fn start_deploy(agent: &Arc<Agent>, name: &str, upload: &str) -> R<ReleaseInfo> {
+pub fn start_deploy(agent: &Arc<Agent>, name: &str, upload: &str, commit: Option<nanopanel_core::git::CommitRef>) -> R<ReleaseInfo> {
     let paths = &agent.paths;
     let spec = app_spec(paths, name)?;
+    if let Some(c) = &commit {
+        c.validate().map_err(|e| e.to_string())?;
+    }
     if upload.len() != 64 || !upload.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) {
         return Err("invalid upload id".into());
     }
@@ -663,7 +666,7 @@ pub fn start_deploy(agent: &Arc<Agent>, name: &str, upload: &str) -> R<ReleaseIn
         ts += 1;
         id = sites::stamp(ts);
     }
-    let info = ReleaseInfo { id: id.clone(), created_at: ts, state: ReleaseState::Running, message: "Queued".into(), live: false };
+    let info = ReleaseInfo { id: id.clone(), created_at: ts, state: ReleaseState::Running, message: "Queued".into(), live: false, commit };
     list.insert(0, info.clone());
     if let Err(e) = fs::create_dir_all(&paths.deploy_logs).map_err(io("log dir")).and_then(|_| save_releases(paths, name, &list)) {
         agent.deploys.lock().unwrap().remove(name);

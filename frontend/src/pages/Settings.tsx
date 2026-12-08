@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bell, KeyRound, Lock, Palette, ShieldCheck, Award } from "lucide-react";
+import { GithubSettings } from "./GitHub";
 import { api, type AcmeView, type Me, type TelegramView, type TotpSetup } from "../lib/api";
 import { Badge, Button, Card, CardTitle, ErrorBox, Field, Input, Skeleton, useToast } from "../components/ui";
 import { PageHeader } from "../components/Layout";
@@ -186,6 +187,7 @@ export function SettingsPage({ me }: { me: Me }) {
         <TwoFactor me={me} />
         <Password />
         <Telegram />
+        <GithubSettings />
         <Certificates />
         <Appearance />
       </div>

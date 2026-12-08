@@ -85,7 +85,8 @@ export interface AppSpec {
   port_a: number; port_b: number; health_path: string; active: "a" | "b";
 }
 export type ReleaseState = "running" | "ok" | "failed";
-export interface ReleaseInfo { id: string; created_at: number; state: ReleaseState; message: string; live: boolean }
+export interface CommitRef { repo: string; branch: string; sha: string; message: string }
+export interface ReleaseInfo { id: string; created_at: number; state: ReleaseState; message: string; live: boolean; commit?: CommitRef }
 export interface DeployProgress { release: ReleaseInfo; log: string }
 export interface AppRunState { state: ServiceState; release: string | null; port: number | null; memory: number | null; since: number | null }
 export interface EnvVar { key: string; value: string }

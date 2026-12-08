@@ -32,6 +32,8 @@ pub struct Inner {
     pub http: reqwest::Client,
     /// Base URL of the Telegram Bot API (overridable in tests).
     pub telegram_api: String,
+    /// Base URL of the GitHub REST API (overridable in tests).
+    pub github_api: String,
     /// Last alert time per key, so the same alert is not sent over and over.
     pub alerts_sent: Mutex<HashMap<String, i64>>,
 }
@@ -47,6 +49,7 @@ impl AppState {
         let db = crate::db::connect(&cfg.db_path()).await?;
         let secrets = SecretBox::load_or_create(&cfg.master_key_path())?;
         let allowlist = cfg.allowlist()?;
+        let cfg_github = cfg.github_api.clone().unwrap_or_else(|| "https://api.github.com".into());
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(10))
             .build()?;
@@ -61,9 +64,16 @@ impl AppState {
                 allowlist,
                 http,
                 telegram_api: "https://api.telegram.org".into(),
+                github_api: cfg_github,
             alerts_sent: Mutex::new(HashMap::new()),
             }),
         })
+    }
+
+    /// Test-only: replace the GitHub API base URL.
+    pub fn with_github_api(self, url: String) -> AppState {
+        let inner = Arc::try_unwrap(self.inner).ok().expect("no other references");
+        AppState { inner: Arc::new(Inner { github_api: url, ..inner }) }
     }
 
     /// Test-only: replace the Telegram API base URL.

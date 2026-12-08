@@ -236,7 +236,7 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
                     AgentCommand::IssueCert { name, method, email, cloudflare_token } => {
                         done(sites::issue_cert(h, p, &name, method, email.as_deref(), cloudflare_token.as_deref()))
                     }
-                    AgentCommand::Deploy { name, upload } => match apps::start_deploy(&a, &name, &upload) {
+                    AgentCommand::Deploy { name, upload, commit } => match apps::start_deploy(&a, &name, &upload, commit) {
                         Ok(release) => AgentResponse::Release { release },
                         Err(message) => AgentResponse::Error { message },
                     },

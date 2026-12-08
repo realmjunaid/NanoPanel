@@ -152,3 +152,13 @@ inline styles (needed for progress bars).
   without following links; Nginx logs are opened with O_NOFOLLOW.
 - Every change (upload, save, rename, delete, chmod, zip, cron change, run)
   is in the audit log.
+
+## GitHub deploys (Phase 8)
+- One fine-grained token, read-only, encrypted at rest; never returned by
+  the API, never logged, sent only as an `Authorization` header to the
+  GitHub API. Redirects to codeload drop the header (reqwest default).
+- Repository, branch and commit names from the user and from GitHub are
+  checked against strict patterns before use; commit ids must be 40 hex.
+- A requested commit is looked up in the chosen repository before anything
+  is downloaded. Downloads are capped at 500 MB and go through the normal
+  zip deploy (Zip Slip and symlink checks, build as the site user).

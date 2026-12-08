@@ -178,3 +178,22 @@ download and install, WP-CLI updates.
 
 Needs a real VPS: timers firing on schedule, journal output of cron jobs,
 OLS log paths.
+
+## Phase 8: done (2026-12-09)
+- Settings, GitHub: paste a fine-grained token (read-only Contents and
+  Metadata). The panel checks it with GitHub, stores it encrypted and shows
+  only the account name afterwards. Disconnect removes it.
+- Deploy tab of Node/Python/bot projects: pick a repository and branch from
+  lists, then Deploy the newest commit or one of the last 10. "Update
+  available" when the newest commit is not live (checked only when the page
+  opens). Releases show the commit id and message; rollback as before.
+- Manual only: no webhooks, no polling, no auto deploy.
+- How: the panel downloads the commit's zipball from the GitHub API with the
+  token in a header (500 MB cap, streamed) and hands it to the same zip
+  deploy (install, build, health check, switch) as uploads. No git binary,
+  so the token never reaches a command line, URL or the site user.
+- Tests: name rules (repo, branch, sha), API flow against a fake GitHub
+  (token check, pickers, deploy newest, refuse unknown commits, cleanup),
+  Playwright (connect, pick, deploy two commits).
+
+Needs a real VPS: real GitHub tokens and codeload downloads.

@@ -82,7 +82,7 @@ fn rand_byte() -> usize {
 }
 
 async fn deploy(agent: &Arc<Agent>, name: &str, upload: String) -> (ReleaseInfo, String) {
-    let r = handle(AgentCommand::Deploy { name: name.into(), upload }, agent).await;
+    let r = handle(AgentCommand::Deploy { name: name.into(), upload, commit: None }, agent).await;
     let AgentResponse::Release { release } = r else { panic!("{r:?}") };
     let t = Instant::now();
     loop {

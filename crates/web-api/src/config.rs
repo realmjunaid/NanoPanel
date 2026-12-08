@@ -28,6 +28,9 @@ pub struct Config {
     /// Where deploy zips are stored for the agent. Default: <data_dir>/uploads.
     #[serde(default)]
     pub uploads_dir: Option<PathBuf>,
+    /// GitHub REST API base URL (tests point it at a stand-in).
+    #[serde(default)]
+    pub github_api: Option<String>,
     /// Pretend the server has this much RAM (tests only).
     #[serde(default)]
     pub ram_mb_override: Option<u64>,
@@ -60,6 +63,7 @@ impl Config {
             public_ips: vec![],
             uploads_dir: None,
             ram_mb_override: None,
+            github_api: None,
         }
     }
 

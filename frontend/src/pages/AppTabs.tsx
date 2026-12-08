@@ -6,6 +6,7 @@ import { CheckCircle2, Circle, Eye, EyeOff, Loader2, Play, Plus, RefreshCw, Rota
 import { api, upload, type AppRunState, type DeployProgress, type EnvVar, type NodeVersion, type ReleaseInfo, type Site } from "../lib/api";
 import { Badge, Button, Card, CardTitle, ConfirmDialog, EmptyState, ErrorBox, Field, Input, Select, Skeleton, useToast } from "../components/ui";
 import { cn, formatBytes, formatTime, timeAgo } from "../lib/utils";
+import { GithubDeploy } from "./GitHub";
 
 const STATE: Record<string, { label: string; tone: "green" | "red" | "amber" | "neutral" }> = {
   active: { label: "Running", tone: "green" },
@@ -155,6 +156,7 @@ export function Deploy({ site }: { site: Site }) {
   });
   return (
     <div className="space-y-6">
+      <GithubDeploy site={site} running={!!running} onStarted={(r) => { setCurrent(r.id); refresh(); }} />
       <Card>
         <CardTitle icon={<Upload className="size-4" />}>Upload and deploy</CardTitle>
         <p className="mb-4 text-sm text-[var(--muted)]">
@@ -187,7 +189,7 @@ export function Deploy({ site }: { site: Site }) {
               <li key={r.id} className="flex flex-wrap items-center gap-2 py-3">
                 <button className="min-w-0 flex-1 text-left" onClick={() => setCurrent(r.id)}>
                   <p className="font-mono text-sm font-medium">{r.id}</p>
-                  <p className="truncate text-xs text-[var(--muted)]">{timeAgo(r.created_at)} · {r.message}</p>
+                  <p className="truncate text-xs text-[var(--muted)]">{timeAgo(r.created_at)} · {r.commit ? `${r.commit.sha.slice(0, 7)} ${r.commit.message} · ` : ""}{r.message}</p>
                 </button>
                 {r.live ? <Badge tone="green">Live</Badge> : r.state === "failed" ? <Badge tone="red">Failed</Badge> : r.state === "running" ? <Badge tone="amber">Deploying</Badge> : (
                   <Button variant="secondary" onClick={() => setRollingTo(r)}><RotateCcw className="size-4" /> Roll back</Button>

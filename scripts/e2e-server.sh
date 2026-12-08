@@ -5,6 +5,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DIR="${NANOPANEL_E2E_DIR:-$(mktemp -d)}"
 PORT="${NANOPANEL_E2E_PORT:-18443}"
+# stop app processes left over from an earlier run (they would hold the ports)
+for c in /proc/[0-9]*/cwd; do
+  case "$(readlink "$c" 2>/dev/null)" in "$DIR"/*) kill "$(basename "$(dirname "$c")")" 2>/dev/null || true ;; esac
+done
 rm -rf "$DIR" && mkdir -p "$DIR"
 cat > "$DIR/config.toml" <<CFG
 listen = "127.0.0.1:$PORT"
@@ -12,6 +16,7 @@ data_dir = "$DIR/data"
 agent_socket = "$DIR/run/agent.sock"
 insecure_http = true
 uploads_dir = "$DIR/sys/uploads"
+github_api = "http://127.0.0.1:18555"
 CFG
 cd "$ROOT"
 cargo build -q -p nanopanel-web-api -p nanopanel-root-agent

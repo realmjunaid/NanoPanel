@@ -87,7 +87,7 @@ pub async fn deploy(State(st): State<AppState>, user: AuthUser, Path(name): Path
     if size < 22 {
         return Err(ApiError::bad_request("Upload a .zip file of your project."));
     }
-    let r = call_api(&st.cfg.agent_socket, &AgentCommand::Deploy { name: name.clone(), upload: id }).await;
+    let r = call_api(&st.cfg.agent_socket, &AgentCommand::Deploy { name: name.clone(), upload: id, commit: None }).await;
     audit::record(&st.db, Entry { actor: &user.username, action: "app.deploy", target: &name, ip: &user.ip, ok: r.is_ok(), detail: &format!("zip {:.1} MB", size as f64 / 1e6) }).await;
     let release = match r? {
         AgentResponse::Release { release } => release,
@@ -100,7 +100,7 @@ pub async fn deploy(State(st): State<AppState>, user: AuthUser, Path(name): Path
 }
 
 /// Follow a deploy in the background and alert when it fails.
-fn watch_deploy(st: AppState, name: String, release: String) {
+pub(crate) fn watch_deploy(st: AppState, name: String, release: String) {
     tokio::spawn(async move {
         let start = std::time::Instant::now();
         while start.elapsed() < std::time::Duration::from_secs(3 * 3600) {

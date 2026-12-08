@@ -36,6 +36,10 @@ impl T {
     }
 
     async fn new_with(f: impl FnOnce(&mut Config)) -> T {
+        T::build(f, None).await
+    }
+
+    async fn build(f: impl FnOnce(&mut Config), github: Option<String>) -> T {
         let dir = tempfile::tempdir().unwrap();
         let paths = temp_paths(&dir.path().join("sys"), false);
         link_system_node(&paths);
@@ -43,6 +47,10 @@ impl T {
         cfg.uploads_dir = Some(paths.uploads.clone());
         f(&mut cfg);
         let st = AppState::new(cfg).await.unwrap();
+        let st = match github {
+            Some(u) => st.with_github_api(u),
+            None => st,
+        };
         let host = Arc::new(FakeHost::with_paths(false, &paths));
         let me = unsafe { libc::getuid() };
         let acfg = nanopanel_root_agent::AgentConfig { socket: st.cfg.agent_socket.clone(), allowed_uids: vec![me], socket_gid: None };
@@ -234,4 +242,134 @@ async fn ram_guard_and_limits() {
     assert_eq!(s, StatusCode::OK, "{v}");
     let (_, v) = t.call("GET", "/api/sites/blog/limits", None).await;
     assert_eq!(v["capacity"]["other_apps_mb"], 768);
+}
+
+/// A tiny stand-in for the GitHub REST API.
+async fn fake_github(zip_body: Vec<u8>) -> String {
+    use axum::extract::{Path as P, Query};
+    use axum::http::HeaderMap;
+    use axum::routing::get;
+    const TOKEN: &str = "github_pat_TESTTOKEN0123456789";
+    const SHA1: &str = "1111111111111111111111111111111111111111";
+    const SHA2: &str = "2222222222222222222222222222222222222222";
+    let authed = |h: &HeaderMap| h.get("authorization").map(|v| v == &format!("Bearer {TOKEN}")[..]).unwrap_or(false);
+    let commit = |sha: &str, msg: &str| json!({"sha": sha, "commit": {"message": msg, "author": {"name": "Octo Cat", "date": "2026-12-01T10:00:00Z"}}});
+    let zip_body = Arc::new(zip_body);
+    let app = axum::Router::new()
+        .route("/user", get(move |h: HeaderMap| async move {
+            if authed(&h) { (StatusCode::OK, axum::Json(json!({"login": "octocat"}))) } else { (StatusCode::UNAUTHORIZED, axum::Json(json!({}))) }
+        }))
+        .route("/user/repos", get(move |h: HeaderMap| async move {
+            assert!(authed(&h));
+            axum::Json(json!([{"full_name": "octocat/app", "private": true, "default_branch": "main"}, {"full_name": "bad name/x", "private": false, "default_branch": "main"}]))
+        }))
+        .route("/repos/{o}/{r}/branches", get(|| async { axum::Json(json!([{"name": "main"}, {"name": "dev"}, {"name": "bad;branch"}])) }))
+        .route("/repos/{o}/{r}/branches/{b}", get(|P((_, r, b)): P<(String, String, String)>| async move {
+            if r == "app" && b == "main" { (StatusCode::OK, axum::Json(json!({"name": b}))) } else { (StatusCode::NOT_FOUND, axum::Json(json!({}))) }
+        }))
+        .route("/repos/{o}/{r}/commits", get(move |Query(q): Query<std::collections::HashMap<String, String>>| async move {
+            assert_eq!(q.get("sha").map(String::as_str), Some("main"));
+            axum::Json(json!([commit(SHA2, "Second commit\n\nbody"), commit(SHA1, "First commit")]))
+        }))
+        .route("/repos/{o}/{r}/commits/{rf}", get(move |P((_, _, rf)): P<(String, String, String)>| async move {
+            match rf.as_str() {
+                "main" | SHA2 => (StatusCode::OK, axum::Json(commit(SHA2, "Second commit"))),
+                SHA1 => (StatusCode::OK, axum::Json(commit(SHA1, "First commit"))),
+                _ => (StatusCode::NOT_FOUND, axum::Json(json!({}))),
+            }
+        }))
+        .route("/repos/{o}/{r}/zipball/{sha}", get(move |h: HeaderMap, P((_, _, sha)): P<(String, String, String)>| async move {
+            assert!(authed(&h), "zipball needs the token");
+            axum::response::Redirect::temporary(&format!("/codeload/{sha}"))
+        }))
+        .route("/codeload/{sha}", get(move || {
+            let z = zip_body.clone();
+            async move { (*z).clone() }
+        }));
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn github_deploys() {
+    let server = "require('http').createServer((q,r)=>r.end('gh')).listen(+process.env.PORT,'127.0.0.1')";
+    // GitHub zipballs have one top folder
+    let gh = fake_github(zip(&[("octocat-app-2222222/server.js", server)])).await;
+    let t = T::build(|_| {}, Some(gh)).await;
+    let (s, v) = t.call("POST", "/api/sites", Some(json!({"name": "ghapp", "kind": "node", "domain": "gh.example.com", "www_redirect": false,
+        "app": {"node": "22", "install_cmd": "", "start_cmd": "node server.js", "health_path": "/"}}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    // not connected yet
+    let (s, v) = t.call("GET", "/api/github/repos", None).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    let (s, v) = t.call("PUT", "/api/settings/github", Some(json!({"token": "github_pat_WRONGTOKEN0123456789"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert!(v["message"].as_str().unwrap().contains("rejected"), "{v}");
+    let (s, _) = t.call("PUT", "/api/settings/github", Some(json!({"token": "x y"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, v) = t.call("PUT", "/api/settings/github", Some(json!({"token": "github_pat_TESTTOKEN0123456789"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["login"], "octocat");
+    // the token is never shown again
+    let (_, v) = t.call("GET", "/api/settings/github", None).await;
+    assert_eq!(v, json!({"connected": true, "login": "octocat"}));
+
+    let (_, v) = t.call("GET", "/api/github/repos", None).await;
+    assert_eq!(v.as_array().unwrap().len(), 1, "bad names are dropped: {v}");
+    let (_, v) = t.call("GET", "/api/github/repos/octocat/app/branches", None).await;
+    assert_eq!(v, json!(["main", "dev"]));
+    let (s, _) = t.call("GET", "/api/github/repos/octocat/..%2Fx/branches", None).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    let (s, _) = t.call("POST", "/api/sites/ghapp/git/deploy", Some(json!({}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "no source yet");
+    let (s, _) = t.call("PUT", "/api/sites/ghapp/git", Some(json!({"repo": "octocat/app", "branch": "nope"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = t.call("PUT", "/api/sites/ghapp/git", Some(json!({"repo": "octocat/app", "branch": "main; rm -rf /"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, v) = t.call("PUT", "/api/sites/ghapp/git", Some(json!({"repo": "octocat/app", "branch": "main"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    let (_, v) = t.call("GET", "/api/sites/ghapp/git", None).await;
+    assert_eq!(v["update_available"], true, "{v}");
+    assert_eq!(v["commits"][0]["message"], "Second commit");
+    assert_eq!(v["commits"].as_array().unwrap().len(), 2);
+
+    // deploy the newest commit
+    let (s, v) = t.call("POST", "/api/sites/ghapp/git/deploy", Some(json!({}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    let t0 = Instant::now();
+    let v = loop {
+        let (_, v) = t.call("GET", &format!("/api/sites/ghapp/deploys/{id}"), None).await;
+        if v["release"]["state"] != "running" {
+            break v;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(60));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    assert_eq!(v["release"]["state"], "ok", "{}", v["log"]);
+    assert_eq!(v["release"]["commit"]["sha"], "2222222222222222222222222222222222222222");
+    assert_eq!(v["release"]["commit"]["message"], "Second commit");
+    let (_, v) = t.call("GET", "/api/sites/ghapp/git", None).await;
+    assert_eq!(v["deployed_sha"], "2222222222222222222222222222222222222222");
+    assert_eq!(v["update_available"], false, "{v}");
+
+    // an unknown commit is refused before anything is downloaded
+    let (s, _) = t.call("POST", "/api/sites/ghapp/git/deploy", Some(json!({"sha": "3333333333333333333333333333333333333333"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = t.call("POST", "/api/sites/ghapp/git/deploy", Some(json!({"sha": "../../etc"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert!(std::fs::read_dir(&t.paths.uploads).unwrap().next().is_none(), "uploads are cleaned up");
+
+    // disconnect
+    let (s, _) = t.call("DELETE", "/api/settings/github", None).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, v) = t.call("GET", "/api/sites/ghapp/git", None).await;
+    assert_eq!(v["connected"], false);
+    let (s, v) = t.call("DELETE", "/api/sites/ghapp", Some(json!({"confirm": "ghapp"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
 }

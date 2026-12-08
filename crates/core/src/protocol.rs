@@ -10,6 +10,7 @@ use crate::app::NodeVersion;
 use crate::cron::{CronJob, CronRun};
 use crate::db::{DbInfo, DbServer, TableInfo, WpAction};
 use crate::files::{FileEntry, FileOp};
+use crate::git::CommitRef;
 use crate::site::{BackupReason, PhpVersion, SiteSpec};
 
 /// Largest command frame the agent accepts (64 KiB).
@@ -86,7 +87,13 @@ pub enum AgentCommand {
     CertStatus { name: String },
     /// Start a deploy of an uploaded zip (`upload` is the 64-hex file id in
     /// the uploads folder). Runs in the background; poll with DeployStatus.
-    Deploy { name: String, upload: String },
+    Deploy {
+        name: String,
+        upload: String,
+        /// Set when the zip came from GitHub.
+        #[serde(default)]
+        commit: Option<CommitRef>,
+    },
     DeployStatus { name: String, release: String },
     ListReleases { name: String },
     /// Switch back to an earlier good release.
@@ -194,6 +201,9 @@ pub struct ReleaseInfo {
     /// Serving traffic now.
     #[serde(default)]
     pub live: bool,
+    /// GitHub commit this release was built from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<CommitRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

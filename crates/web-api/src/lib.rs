@@ -19,7 +19,7 @@ use axum::routing::{delete, get, post};
 use axum::Router;
 use tower_http::limit::RequestBodyLimitLayer;
 
-use crate::routes::{apps, auth as a, cron, databases as dbs, files, limits, server as s, settings as cfg, setup, sites, ssl};
+use crate::routes::{apps, auth as a, cron, databases as dbs, files, github as gh, limits, server as s, settings as cfg, setup, sites, ssl};
 use crate::state::AppState;
 
 pub fn router(st: AppState) -> Router {
@@ -72,6 +72,11 @@ pub fn router(st: AppState) -> Router {
         .route("/sites/{name}/databases/{db}/tables", get(dbs::tables))
         .route("/sites/{name}/databases/{db}/export", get(dbs::export))
         .route("/sites/{name}/wordpress", get(dbs::wp_status))
+        .route("/settings/github", get(gh::get_settings).put(gh::put_settings).delete(gh::delete_settings))
+        .route("/github/repos", get(gh::repos))
+        .route("/github/repos/{owner}/{repo}/branches", get(gh::branches))
+        .route("/sites/{name}/git", get(gh::status).put(gh::put_source).delete(gh::delete_source))
+        .route("/sites/{name}/git/deploy", post(gh::deploy))
         .route("/sites/{name}/files", get(files::list))
         .route("/sites/{name}/files/read", get(files::read))
         .route("/sites/{name}/files/download", get(files::download))
