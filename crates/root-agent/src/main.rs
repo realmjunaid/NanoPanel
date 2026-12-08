@@ -48,7 +48,8 @@ async fn main() -> anyhow::Result<()> {
         Some(dir) => {
             tracing::warn!(dir = %dir.display(), "TEST SANDBOX: system commands are faked");
             let paths = nanopanel_root_agent::testing::temp_paths(dir, false);
-            Agent::new(Arc::new(Systemd), Arc::new(nanopanel_root_agent::testing::FakeHost::new(false)), paths)
+            let host = nanopanel_root_agent::testing::FakeHost::with_paths(false, &paths);
+            Agent::new(Arc::new(Systemd), Arc::new(host), paths)
         }
         None => Agent::new(Arc::new(Systemd), Arc::new(RealHost), Paths::system()),
     };

@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { ArrowLeft, Archive, CheckCircle2, Globe, RefreshCw, Star, Trash2, XCircle } from "lucide-react";
-import { api, type Backup, type DnsResp, type PhpVersion, type Site, type WebStackResp } from "../lib/api";
+import { ArrowLeft, Archive, CheckCircle2, Globe, Lock, LockOpen, RefreshCw, Star, Trash2, XCircle } from "lucide-react";
+import { api, type Backup, type DnsResp, type PhpVersion, type Site, type SslView, type WebStackResp } from "../lib/api";
 import { Badge, Button, Card, CardTitle, ConfirmDialog, EmptyState, ErrorBox, Field, Input, Select, Skeleton, Toggle, useToast } from "../components/ui";
 import { KindIcon } from "../components/KindIcon";
 import { DnsRecordsButton } from "../components/DnsRecords";
@@ -49,6 +49,7 @@ function Overview({ site }: { site: Site }) {
             ["Primary domain", site.primary_domain],
             ...(site.php ? [["PHP", site.php]] : []),
             ["Served by", site.kind === "static" ? "Nginx" : "Nginx → OpenLiteSpeed"],
+            ["HTTPS", site.ssl ? `on${site.cert_expires_at ? `, expires ${new Date(site.cert_expires_at * 1000).toLocaleDateString()}` : ""}` : "off (Domains tab)"],
             ["Linux user", site.linux_user],
             ["Files", `${site.home}/${site.kind === "laravel" ? "app" : "public"}`],
             ["Created", formatTime(site.created_at)],
@@ -56,12 +57,69 @@ function Overview({ site }: { site: Site }) {
             <div key={k} className="flex justify-between gap-3"><dt className="text-[var(--muted)]">{k}</dt><dd className="truncate font-medium">{v}</dd></div>
           ))}
         </dl>
-        <a href={`http://${site.primary_domain}`} target="_blank" rel="noreferrer noopener" className="mt-4 inline-flex min-h-11 items-center text-sm font-medium text-accent">
+        <a href={`${site.ssl ? "https" : "http"}://${site.primary_domain}`} target="_blank" rel="noreferrer noopener" className="mt-4 inline-flex min-h-11 items-center text-sm font-medium text-accent">
           Open {site.primary_domain} ↗
         </a>
       </Card>
       <Dns site={site} />
     </div>
+  );
+}
+
+function Ssl({ site }: { site: Site }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const q = useQuery({ queryKey: ["ssl", site.name, site.ssl, site.domains.length], queryFn: () => api.get<SslView>(`/sites/${site.name}/ssl`) });
+  const [method, setMethod] = useState<"http" | "cloudflare">("http");
+  const [skipDns, setSkipDns] = useState(false);
+  const done = (s: Site) => { qc.setQueryData(["site", site.name], s); qc.invalidateQueries({ queryKey: ["ssl", site.name] }); };
+  const issue = useMutation({
+    mutationFn: () => api.post<Site>(`/sites/${site.name}/ssl`, { method, skip_dns_check: skipDns }),
+    onSuccess: (s) => { done(s); toast("ok", "HTTPS is on."); },
+  });
+  const off = useMutation({
+    mutationFn: () => api.del<Site>(`/sites/${site.name}/ssl`),
+    onSuccess: (s) => { done(s); toast("ok", "HTTPS turned off."); },
+    onError: (e: Error) => toast("error", e.message),
+  });
+  const days = q.data?.cert.not_after ? Math.floor((q.data.cert.not_after * 1000 - Date.now()) / 86400000) : null;
+  return (
+    <Card>
+      <CardTitle icon={site.ssl ? <Lock className="size-4 text-emerald-600" /> : <LockOpen className="size-4" />}
+        action={site.ssl ? <Badge tone={days !== null && days < 14 ? "amber" : "green"}>HTTPS on</Badge> : <Badge>HTTP only</Badge>}>
+        SSL certificate
+      </CardTitle>
+      {q.error ? <ErrorBox error={q.error} onRetry={() => q.refetch()} /> : !q.data ? <Skeleton className="h-24" /> : (
+        <div className="space-y-4" data-testid="ssl">
+          {q.data.cert.exists && (
+            <dl className="space-y-1 text-sm">
+              <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Expires</dt>
+                <dd>{q.data.cert.not_after ? `${formatTime(q.data.cert.not_after)} (${days} days)` : "unknown"}</dd></div>
+              <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Covers</dt><dd className="text-right break-all">{q.data.cert.names.join(", ")}</dd></div>
+              <p className="text-xs text-[var(--muted)]">Renews automatically about 30 days before it expires.</p>
+            </dl>
+          )}
+          {q.data.missing.length > 0 && (
+            <ErrorBox error={{ message: `The certificate does not cover: ${q.data.missing.join(", ")}`, hint: "Press Issue certificate to update it." }} />
+          )}
+          <fieldset className="space-y-2">
+            <legend className="mb-1 text-sm font-medium">How to prove you own the domain</legend>
+            <label className="flex min-h-11 items-center gap-2 text-sm"><input type="radio" name="m" checked={method === "http"} onChange={() => setMethod("http")} className="size-4" /> HTTP (domain must point to this server)</label>
+            <label className={cn("flex min-h-11 items-center gap-2 text-sm", !q.data.cloudflare_available && "opacity-50")}>
+              <input type="radio" name="m" checked={method === "cloudflare"} disabled={!q.data.cloudflare_available} onChange={() => setMethod("cloudflare")} className="size-4" />
+              Cloudflare DNS {q.data.cloudflare_available ? "" : "(add an API token in Settings)"}
+            </label>
+          </fieldset>
+          {method === "http" && <Toggle id="skipdns" checked={skipDns} onChange={setSkipDns} label="Skip the DNS check (only if you are sure)" />}
+          {issue.error && <ErrorBox error={issue.error} />}
+          <div className="flex flex-wrap gap-2">
+            <Button onClick={() => issue.mutate()} loading={issue.isPending}><Lock className="size-4" /> {q.data.cert.exists ? "Renew / update certificate" : "Issue certificate"}</Button>
+            {site.ssl && <Button variant="ghost" onClick={() => off.mutate()} loading={off.isPending}>Turn HTTPS off</Button>}
+          </div>
+          {issue.isPending && <p className="text-xs text-[var(--muted)]">Talking to Let's Encrypt. This can take up to a minute.</p>}
+        </div>
+      )}
+    </Card>
   );
 }
 
@@ -99,7 +157,8 @@ function Domains({ site }: { site: Site }) {
         </form>
         {add.error && <div className="mt-3"><ErrorBox error={add.error} /></div>}
       </Card>
-      <Dns site={site} />
+      <Ssl site={site} />
+      <div className="lg:col-span-2"><Dns site={site} /></div>
     </div>
   );
 }

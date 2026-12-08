@@ -106,6 +106,20 @@ if [ "$WITH_OLS" = 1 ]; then
 fi
 install -d -m 0700 -o root -g root /var/backups/nanopanel /etc/nanopanel/sites
 
+say "Installing certbot (Let's Encrypt) with automatic renewal"
+if ! command -v certbot >/dev/null; then
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq certbot python3-certbot-dns-cloudflare
+fi
+install -d -m 0755 -o root -g root /var/lib/nanopanel-acme /var/lib/nanopanel-acme/.well-known /var/lib/nanopanel-acme/.well-known/acme-challenge
+install -d -m 0755 /etc/letsencrypt/renewal-hooks/deploy
+cat > /etc/letsencrypt/renewal-hooks/deploy/nanopanel-reload-nginx <<'HOOK'
+#!/bin/sh
+# NanoPanel: load renewed certificates
+nginx -t -q && systemctl reload nginx
+HOOK
+chmod 0755 /etc/letsencrypt/renewal-hooks/deploy/nanopanel-reload-nginx
+systemctl enable --now certbot.timer >/dev/null 2>&1 || warn "certbot.timer not found; renewals must be scheduled manually"
+
 say "Creating the 'nanopanel' service user"
 if ! id nanopanel >/dev/null 2>&1; then
   useradd --system --home-dir /var/lib/nanopanel --no-create-home --shell /usr/sbin/nologin nanopanel

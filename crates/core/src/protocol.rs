@@ -69,6 +69,31 @@ pub enum AgentCommand {
     /// Back up the current state, then restore `file`.
     RestoreBackup { name: String, file: String },
     DeleteBackup { name: String, file: String },
+    /// Get or renew the Let's Encrypt certificate for every host of the site,
+    /// then switch the site to HTTPS.
+    IssueCert {
+        name: String,
+        method: CertMethod,
+        email: Option<String>,
+        cloudflare_token: Option<String>,
+    },
+    CertStatus { name: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CertMethod {
+    /// HTTP-01 through the Nginx webroot.
+    Http,
+    /// DNS-01 through the Cloudflare API.
+    Cloudflare,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CertInfo {
+    pub exists: bool,
+    pub not_after: Option<i64>,
+    pub names: Vec<String>,
 }
 
 impl AgentCommand {
@@ -76,7 +101,8 @@ impl AgentCommand {
     pub fn timeout_secs(&self) -> u64 {
         match self {
             AgentCommand::Ping | AgentCommand::ServiceStatus { .. } | AgentCommand::WebStackStatus
-            | AgentCommand::ListBackups { .. } | AgentCommand::DeleteBackup { .. } => 15,
+            | AgentCommand::ListBackups { .. } | AgentCommand::DeleteBackup { .. } | AgentCommand::CertStatus { .. } => 15,
+            AgentCommand::IssueCert { .. } => 300,
             AgentCommand::ApplySite { .. } => 120,
             AgentCommand::RemoveSite { .. } | AgentCommand::CreateBackup { .. } | AgentCommand::RestoreBackup { .. } => 3600,
         }
@@ -118,6 +144,7 @@ pub enum AgentResponse {
     Done { message: String },
     Backup { backup: BackupInfo },
     Backups { backups: Vec<BackupInfo> },
+    Cert { cert: CertInfo },
     Error { message: String },
 }
 

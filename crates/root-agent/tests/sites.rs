@@ -13,7 +13,8 @@ type Fake = FakeHost;
 fn setup(ols: bool) -> (tempfile::TempDir, Paths, Fake) {
     let d = tempfile::tempdir().unwrap();
     let paths = temp_paths(d.path(), ols);
-    (d, paths, FakeHost::new(ols))
+    let h = FakeHost::with_paths(ols, &paths);
+    (d, paths, h)
 }
 
 fn spec(name: &str, kind: SiteKind, domain: &str) -> SiteSpec {
@@ -25,6 +26,7 @@ fn spec(name: &str, kind: SiteKind, domain: &str) -> SiteSpec {
         php: kind.is_php().then_some(PhpVersion::Php83),
         upload_mb: 64,
         max_exec_secs: 60,
+        ssl: false,
     }
 }
 
@@ -161,6 +163,81 @@ fn generated_nginx_config_passes_real_nginx_test() {
     }
     let main = format!(
         "pid {dir}/nginx.pid;\nerror_log {dir}/error.log;\nevents {{}}\nhttp {{\naccess_log off;\n{includes}}}\n",
+        dir = d.path().display()
+    );
+    std::fs::write(d.path().join("nginx.conf"), main).unwrap();
+    let out = std::process::Command::new("/usr/sbin/nginx")
+        .args(["-t", "-p", d.path().to_str().unwrap(), "-c", d.path().join("nginx.conf").to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[test]
+fn issue_cert_switches_site_to_https() {
+    use nanopanel_core::protocol::CertMethod;
+    let (_d, paths, h) = setup(false);
+    sites::apply_site(&h, &paths, &spec("blog", SiteKind::Static, "example.com")).unwrap();
+
+    *h.certbot_fails.lock().unwrap() = true;
+    let err = sites::issue_cert(&h, &paths, "blog", CertMethod::Http, None, None).unwrap_err();
+    assert!(err.contains("did not issue") && err.contains("acme-challenge"), "{err}");
+    assert!(!std::fs::read_to_string(paths.nginx_conf_dir.join("np-blog.conf")).unwrap().contains("443"), "still HTTP");
+    *h.certbot_fails.lock().unwrap() = false;
+
+    sites::issue_cert(&h, &paths, "blog", CertMethod::Http, Some("me@example.com"), None).unwrap();
+    let conf = std::fs::read_to_string(paths.nginx_conf_dir.join("np-blog.conf")).unwrap();
+    assert!(conf.contains("listen 443 ssl http2;"));
+    let call = h.calls.lock().unwrap().iter().rev().find(|c| c.starts_with("Certbot certonly")).cloned().unwrap();
+    assert!(call.contains("-d example.com -d www.example.com"), "{call}");
+    assert!(call.contains("--webroot"), "{call}");
+    assert!(call.contains("--email me@example.com"));
+
+    let info = sites::cert_status(&h, &paths, "blog").unwrap();
+    assert!(info.exists);
+    assert_eq!(info.names, vec!["example.com", "www.example.com"]);
+    assert!(info.not_after.unwrap() > 0);
+
+    // bad email / token never reach certbot
+    assert!(sites::issue_cert(&h, &paths, "blog", CertMethod::Http, Some("x\n--foo"), None).is_err());
+    let err = sites::issue_cert(&h, &paths, "blog", CertMethod::Cloudflare, None, Some("bad token\ndns_cloudflare_email = x")).unwrap_err();
+    assert!(err.contains("Cloudflare"), "{err}");
+    sites::issue_cert(&h, &paths, "blog", CertMethod::Cloudflare, None, Some("abcdefghijklmnopqrstuvwxyz0123456789")).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(std::fs::metadata(&paths.cloudflare_ini).unwrap().permissions().mode() & 0o777, 0o600);
+
+    // removing the site deletes the certificate
+    sites::remove_site(&h, &paths, "blog").unwrap();
+    assert!(h.calls.lock().unwrap().iter().any(|c| c.starts_with("Certbot delete --non-interactive --cert-name np-blog")));
+}
+
+#[test]
+fn ssl_nginx_config_passes_real_nginx_test() {
+    if !Path::new("/usr/sbin/nginx").exists() {
+        eprintln!("skipped: nginx not installed");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let mut s = spec("site", SiteKind::Wordpress, "example.com");
+    s.ssl = true;
+    let live = d.path().join("live/np-site");
+    std::fs::create_dir_all(&live).unwrap();
+    let ok = std::process::Command::new("openssl")
+        .args(["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1", "-subj", "/CN=example.com", "-keyout"])
+        .arg(live.join("privkey.pem"))
+        .arg("-out")
+        .arg(live.join("fullchain.pem"))
+        .status()
+        .unwrap();
+    assert!(ok.success());
+    let conf = render_nginx(&s)
+        .replace("/etc/letsencrypt/live/", &format!("{}/live/", d.path().display()))
+        .replace("/var/log/nginx/", &format!("{}/", d.path().display()))
+        .replace("    listen [::]:80;\n", "")
+        .replace("    listen [::]:443 ssl http2;\n", "");
+    std::fs::write(d.path().join("site.conf"), conf).unwrap();
+    let main = format!(
+        "pid {dir}/nginx.pid;\nerror_log {dir}/error.log;\nevents {{}}\nhttp {{\naccess_log off;\ninclude {dir}/site.conf;\n}}\n",
         dir = d.path().display()
     );
     std::fs::write(d.path().join("nginx.conf"), main).unwrap();

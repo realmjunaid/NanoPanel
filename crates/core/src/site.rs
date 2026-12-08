@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use crate::validate::{self, ValidationError};
 
 pub const HOME_ROOT: &str = "/home";
+pub const ACME_WEBROOT: &str = "/var/lib/nanopanel-acme";
+pub const LETSENCRYPT_LIVE: &str = "/etc/letsencrypt/live";
 pub const OLS_PORT: u16 = 8088;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,9 +95,15 @@ pub struct SiteSpec {
     pub upload_mb: u32,
     /// PHP max_execution_time in seconds (Nginx proxy timeout follows it).
     pub max_exec_secs: u32,
+    /// Serve HTTPS with the Let's Encrypt certificate `np-<name>`; HTTP redirects.
+    #[serde(default)]
+    pub ssl: bool,
 }
 
 impl SiteSpec {
+    pub fn cert_name(&self) -> String {
+        format!("np-{}", self.name)
+    }
     pub fn linux_user(&self) -> String {
         linux_user_for(&self.name)
     }
@@ -216,20 +224,51 @@ impl BackupReason {
 
 // ---------------- templates ----------------
 
-/// Nginx server blocks for one site. HTTP only; SSL is added in Phase 3.
+fn acme_location() -> String {
+    format!("    # Let's Encrypt HTTP-01 challenges\n    location ^~ /.well-known/acme-challenge/ {{\n        root {ACME_WEBROOT};\n        default_type text/plain;\n    }}\n")
+}
+
+fn ssl_lines(spec: &SiteSpec) -> String {
+    let live = format!("{LETSENCRYPT_LIVE}/{}", spec.cert_name());
+    format!(
+        "    ssl_certificate {live}/fullchain.pem;\n    ssl_certificate_key {live}/privkey.pem;\n    ssl_protocols TLSv1.2 TLSv1.3;\n    ssl_prefer_server_ciphers off;\n    ssl_session_cache shared:np_ssl:10m;\n    ssl_session_timeout 1d;\n    ssl_session_tickets off;\n"
+    )
+}
+
+/// Nginx server blocks for one site.
 pub fn render_nginx(spec: &SiteSpec) -> String {
     let name = &spec.name;
     let home = spec.home();
     let hosts = spec.domains.join(" ");
+    let primary = spec.primary();
     let mut out = format!("# Managed by NanoPanel. Do not edit: changes are overwritten.\n# site: {name}\n");
-    if let Some(www) = spec.www_domain() {
+    if spec.ssl {
+        // all HTTP goes to HTTPS (except ACME challenges)
         out += &format!(
-            "server {{\n    listen 80;\n    listen [::]:80;\n    server_name {www};\n    return 301 $scheme://{primary}$request_uri;\n}}\n\n",
-            primary = spec.primary()
+            "server {{\n    listen 80;\n    listen [::]:80;\n    server_name {all};\n\n{acme}\n    location / {{\n        return 301 https://{target}$request_uri;\n    }}\n}}\n\n",
+            all = spec.all_hosts().join(" "),
+            acme = acme_location(),
+            target = if spec.www_domain().is_some() { primary.to_string() } else { "$host".to_string() },
+        );
+        if let Some(www) = spec.www_domain() {
+            out += &format!(
+                "server {{\n    listen 443 ssl http2;\n    listen [::]:443 ssl http2;\n    server_name {www};\n{ssl}    return 301 https://{primary}$request_uri;\n}}\n\n",
+                ssl = ssl_lines(spec)
+            );
+        }
+    } else if let Some(www) = spec.www_domain() {
+        out += &format!(
+            "server {{\n    listen 80;\n    listen [::]:80;\n    server_name {www};\n\n{acme}\n    location / {{\n        return 301 $scheme://{primary}$request_uri;\n    }}\n}}\n\n",
+            acme = acme_location()
         );
     }
+    let listen = if spec.ssl {
+        format!("    listen 443 ssl http2;\n    listen [::]:443 ssl http2;\n{}", ssl_lines(spec))
+    } else {
+        format!("    listen 80;\n    listen [::]:80;\n{}", acme_location())
+    };
     out += &format!(
-        "server {{\n    listen 80;\n    listen [::]:80;\n    server_name {hosts};\n\n    access_log /var/log/nginx/np-{name}.access.log;\n    error_log /var/log/nginx/np-{name}.error.log warn;\n    client_max_body_size {up}m;\n\n    # never serve hidden files (.env, .git, .htaccess)\n    location ~ /\\.(?!well-known/) {{\n        deny all;\n    }}\n",
+        "server {{\n{listen}    server_name {hosts};\n\n    access_log /var/log/nginx/np-{name}.access.log;\n    error_log /var/log/nginx/np-{name}.error.log warn;\n    client_max_body_size {up}m;\n\n    # never serve hidden files (.env, .git, .htaccess)\n    location ~ /\\.(?!well-known/) {{\n        deny all;\n    }}\n",
         up = spec.upload_mb
     );
     match spec.kind {
@@ -397,6 +436,7 @@ mod tests {
             php: kind.is_php().then_some(PhpVersion::Php83),
             upload_mb: 64,
             max_exec_secs: 120,
+            ssl: false,
         }
     }
 
@@ -443,7 +483,7 @@ mod tests {
         assert!(c.contains("proxy_pass http://127.0.0.1:8088;"));
         assert!(c.contains("proxy_set_header X-Forwarded-For $remote_addr;"), "must not trust client XFF");
         assert!(c.contains("proxy_read_timeout 150s;"));
-        assert!(!c.contains("root "));
+        assert!(!c.contains("root /home"));
     }
 
     #[test]
@@ -484,5 +524,49 @@ mod tests {
         ] {
             assert!(backup_file_name(bad, "blog").is_err(), "{bad}");
         }
+    }
+}
+
+#[cfg(test)]
+mod ssl_tests {
+    use super::*;
+
+    fn spec(ssl: bool, www: bool) -> SiteSpec {
+        SiteSpec {
+            name: "blog".into(),
+            kind: SiteKind::Static,
+            domains: vec!["example.com".into()],
+            www_redirect: www,
+            php: None,
+            upload_mb: 64,
+            max_exec_secs: 60,
+            ssl,
+        }
+    }
+
+    #[test]
+    fn http_site_has_acme_location() {
+        let c = render_nginx(&spec(false, true));
+        assert_eq!(c.matches("/.well-known/acme-challenge/").count(), 2, "main and www blocks");
+        assert!(!c.contains("443"));
+    }
+
+    #[test]
+    fn ssl_site_redirects_and_uses_cert() {
+        let c = render_nginx(&spec(true, true));
+        assert!(c.contains("server_name example.com www.example.com;"));
+        assert!(c.contains("return 301 https://example.com$request_uri;"));
+        assert!(c.contains("ssl_certificate /etc/letsencrypt/live/np-blog/fullchain.pem;"));
+        assert_eq!(c.matches("listen 443 ssl http2;").count(), 2);
+        assert!(c.contains("ssl_protocols TLSv1.2 TLSv1.3;"));
+        let c = render_nginx(&spec(true, false));
+        assert!(c.contains("return 301 https://$host$request_uri;"));
+    }
+
+    #[test]
+    fn old_specs_without_ssl_field_still_parse() {
+        let j = r#"{"name":"blog","kind":"static","domains":["example.com"],"www_redirect":true,"php":null,"upload_mb":64,"max_exec_secs":60}"#;
+        let s: SiteSpec = serde_json::from_str(j).unwrap();
+        assert!(!s.ssl);
     }
 }

@@ -68,3 +68,11 @@ inline styles (needed for progress bars).
 - Backups are root-only (`0700` folders, `0600` files). Backup file names are
   validated against a strict pattern before any file operation.
 - Unknown host names get HTTP 444 (connection closed) from Nginx.
+
+## SSL (Phase 3)
+- certbot arguments are built from validated values only (site name, domain
+  list, email pattern, Cloudflare token pattern), passed as separate args.
+- The Cloudflare token is encrypted in the panel database and written to a
+  root-only `0600` file for certbot; it is never logged (the agent logs
+  only the site and method for `issue_cert`) and never returned by the API.
+- TLS: 1.2 and 1.3 only, session tickets off.

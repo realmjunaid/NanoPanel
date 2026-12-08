@@ -2,7 +2,8 @@
 # NanoPanel smoke test. Run on the TEST server after install:
 #   sudo ./scripts/smoke.sh
 # It only checks features that exist so far (PLAN.md section 24).
-# Phase 1: services, HTTPS, privilege split, file permissions, headers.
+# Phases 1-3: services, HTTPS, privilege split, permissions, headers,
+# web server, SSL tooling.
 set -uo pipefail
 
 PORT="$(grep -oP '^listen\s*=\s*"[^"]*:\K[0-9]+' /etc/nanopanel/config.toml 2>/dev/null || echo 8443)"
@@ -42,6 +43,20 @@ check "TLS key is 640 root:nanopanel" "[ \"\$(mode /etc/nanopanel/tls/key.pem)\"
 check "other users cannot use the agent socket" "! sudo -u nobody python3 -c 'import socket;s=socket.socket(socket.AF_UNIX);s.connect(\"/run/nanopanel/agent.sock\")'"
 check "panel user can reach the agent" "sudo -u nanopanel python3 -c 'import socket,struct,json;s=socket.socket(socket.AF_UNIX);s.connect(\"/run/nanopanel/agent.sock\");b=json.dumps({\"cmd\":\"ping\"}).encode();s.sendall(struct.pack(\">I\",len(b))+b);n=struct.unpack(\">I\",s.recv(4))[0];assert b\"pong\" in s.recv(n)'"
 check "agent rejects unknown commands" "sudo -u nanopanel python3 -c 'import socket,struct,json;s=socket.socket(socket.AF_UNIX);s.connect(\"/run/nanopanel/agent.sock\");b=json.dumps({\"cmd\":\"exec\",\"line\":\"id\"}).encode();s.sendall(struct.pack(\">I\",len(b))+b);n=struct.unpack(\">I\",s.recv(4))[0];assert b\"error\" in s.recv(n)'"
+
+echo "Web server and SSL"
+check "nginx is running" "systemctl is-active --quiet nginx"
+check "nginx config is valid" "nginx -t -q"
+check "unknown hosts get no site (444)" "[ \"\$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: not-a-site.invalid' http://127.0.0.1/)\" = 000 ]"
+check "certbot installed" "command -v certbot"
+check "certbot renewal timer active" "systemctl is-active --quiet certbot.timer"
+check "renewal hook reloads nginx" "[ -x /etc/letsencrypt/renewal-hooks/deploy/nanopanel-reload-nginx ]"
+check "ACME webroot exists" "[ -d /var/lib/nanopanel-acme/.well-known/acme-challenge ]"
+check "backups folder is root-only" "[ \"\$(mode /var/backups/nanopanel)\" = '700 root:root' ]"
+if [ -x /usr/local/lsws/bin/lswsctrl ]; then
+  check "OpenLiteSpeed listens on 127.0.0.1:8088 only" "ss -ltn | grep -q '127.0.0.1:8088' && ! ss -ltn | grep -qE '(\\*|0.0.0.0):8088'"
+  check "OLS WebAdmin not public" "! ss -ltn | grep -qE '(\\*|0.0.0.0):7080'"
+fi
 
 echo "Recovery"
 check "reset-admin command exists" "/usr/local/bin/nanopanel --help | grep -q reset-admin"

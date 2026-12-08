@@ -64,8 +64,11 @@ export interface DomainView { domain: string; primary: boolean }
 export interface Site {
   name: string; kind: SiteKind; kind_label: string; php: PhpVersion | null; www_redirect: boolean;
   upload_mb: number; max_exec_secs: number; primary_domain: string; domains: DomainView[];
-  linux_user: string; home: string; created_at: number;
+  linux_user: string; home: string; created_at: number; ssl: boolean; cert_expires_at: number | null;
 }
+export interface CertInfo { exists: boolean; not_after: number | null; names: string[] }
+export interface SslView { ssl: boolean; cert: CertInfo; missing: string[]; cloudflare_available: boolean }
+export interface AcmeView { email: string | null; cloudflare_token_set: boolean }
 export interface WebStackResp { agent_ok: boolean; stack: { nginx: boolean; openlitespeed: boolean; php: PhpVersion[] } | null; server_ips: string[] }
 export interface DnsHost { host: string; addresses: string[]; points_here: boolean }
 export interface DnsResp { server_ips: string[]; hosts: DnsHost[] }

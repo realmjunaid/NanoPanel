@@ -329,7 +329,7 @@ async fn services_go_through_root_agent() {
     let cfg = nanopanel_root_agent::AgentConfig { socket: t.st.cfg.agent_socket.clone(), allowed_uids: vec![me], socket_gid: None };
     let l = nanopanel_root_agent::bind(&cfg).unwrap();
     let d = t.st.cfg.data_dir.clone();
-    let paths = nanopanel_root_agent::sites::Paths { nginx_conf_dir: d.join("n"), ols_root: d.join("o"), home_root: d.join("h"), backups: d.join("b"), state: d.join("s") };
+    let paths = nanopanel_root_agent::testing::temp_paths(&d.join("sys"), false);
     tokio::spawn(nanopanel_root_agent::run(l, vec![me], nanopanel_root_agent::Agent::new(Arc::new(Fake), Arc::new(nanopanel_root_agent::host::RealHost), paths)));
     let (s, v) = t.get("/api/server/services", Some(&c)).await;
     assert_eq!(s, StatusCode::OK);

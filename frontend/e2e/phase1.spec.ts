@@ -115,7 +115,7 @@ test("security page, telegram validation, theme, mobile layout", async ({ page }
   await nav.getByRole("link", { name: "Settings" }).click();
   await page.getByLabel("Bot token").fill("not a token");
   await page.getByLabel("Chat id").fill("12345");
-  await page.getByRole("button", { name: "Save" }).click();
+  await page.locator("form").filter({ has: page.getByLabel("Chat id") }).getByRole("button", { name: "Save" }).click();
   await expect(page.getByRole("alert")).toContainText("bot token");
 
   await page.getByRole("radio", { name: "Dark" }).click();

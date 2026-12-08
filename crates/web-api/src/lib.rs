@@ -19,7 +19,7 @@ use axum::routing::{delete, get, post};
 use axum::Router;
 use tower_http::limit::RequestBodyLimitLayer;
 
-use crate::routes::{auth as a, server as s, settings as cfg, setup, sites};
+use crate::routes::{auth as a, server as s, settings as cfg, setup, sites, ssl};
 use crate::state::AppState;
 
 pub fn router(st: AppState) -> Router {
@@ -52,6 +52,8 @@ pub fn router(st: AppState) -> Router {
         .route("/sites/{name}/backups", get(sites::backups).post(sites::create_backup))
         .route("/sites/{name}/backups/{file}", delete(sites::delete_backup))
         .route("/sites/{name}/backups/{file}/restore", post(sites::restore_backup))
+        .route("/sites/{name}/ssl", get(ssl::status).post(ssl::issue_cert).delete(ssl::disable))
+        .route("/settings/acme", get(ssl::get_acme).put(ssl::put_acme))
         .fallback(|| async { error::ApiError::not_found() });
 
     Router::new()
@@ -72,6 +74,16 @@ pub fn spawn_background(st: AppState) {
         loop {
             iv.tick().await;
             s1.stats.sample_cpu();
+        }
+    });
+    let s2 = st.clone();
+    tokio::spawn(async move {
+        // first run a minute after start, then daily
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        let mut iv = tokio::time::interval(std::time::Duration::from_secs(86_400));
+        loop {
+            iv.tick().await;
+            routes::ssl::check_expiry(&s2).await;
         }
     });
     tokio::spawn(async move {

@@ -17,6 +17,8 @@ pub enum Prog {
     Tar,
     Lswsctrl,
     Openlitespeed,
+    Certbot,
+    Openssl,
 }
 
 impl Prog {
@@ -30,6 +32,8 @@ impl Prog {
             Prog::Tar => "/usr/bin/tar",
             Prog::Lswsctrl => "/usr/local/lsws/bin/lswsctrl",
             Prog::Openlitespeed => "/usr/local/lsws/bin/openlitespeed",
+            Prog::Certbot => "/usr/bin/certbot",
+            Prog::Openssl => "/usr/bin/openssl",
         }
     }
 }

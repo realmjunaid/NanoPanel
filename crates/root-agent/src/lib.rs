@@ -104,6 +104,10 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
             state: agent.ops.service_state(service).await,
         },
         AgentCommand::WebStackStatus => AgentResponse::WebStack { stack: sites::web_stack(agent.host.as_ref(), &agent.paths) },
+        AgentCommand::CertStatus { name } => match sites::cert_status(agent.host.as_ref(), &agent.paths, &name) {
+            Ok(cert) => AgentResponse::Cert { cert },
+            Err(message) => AgentResponse::Error { message },
+        },
         AgentCommand::ListBackups { name } => match sites::list_backups(&agent.paths, &name) {
             Ok(backups) => AgentResponse::Backups { backups },
             Err(message) => AgentResponse::Error { message },
@@ -122,6 +126,9 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
                     },
                     AgentCommand::RestoreBackup { name, file } => done(sites::restore_backup(h, p, &name, &file)),
                     AgentCommand::DeleteBackup { name, file } => done(sites::delete_backup(p, &name, &file)),
+                    AgentCommand::IssueCert { name, method, email, cloudflare_token } => {
+                        done(sites::issue_cert(h, p, &name, method, email.as_deref(), cloudflare_token.as_deref()))
+                    }
                     _ => AgentResponse::Error { message: "unsupported".into() },
                 }
             })
@@ -136,7 +143,10 @@ async fn serve_conn(mut stream: UnixStream, agent: Arc<Agent>) {
     let req = tokio::time::timeout(Duration::from_secs(10), read_frame::<_, AgentCommand>(&mut stream)).await;
     let resp = match req {
         Ok(Ok(cmd)) => {
-            tracing::info!(?cmd, "agent command");
+            match &cmd {
+                AgentCommand::IssueCert { name, method, .. } => tracing::info!(name, ?method, "agent command: issue_cert"),
+                other => tracing::info!(cmd = ?other, "agent command"),
+            }
             handle(cmd, &agent).await
         }
         Ok(Err(e)) => AgentResponse::Error { message: format!("bad request: {e}") },

@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use nanopanel_core::protocol::{read_frame, write_frame, AgentCommand, AgentResponse, ManagedService, ServiceState};
 use nanopanel_root_agent::host::RealHost;
-use nanopanel_root_agent::sites::Paths;
 use nanopanel_root_agent::{bind, parse_systemctl_show, run, Agent, AgentConfig, SystemOps};
 use tokio::io::AsyncWriteExt;
 use tokio::net::UnixStream;
@@ -24,7 +23,7 @@ async fn start(allowed: Vec<u32>) -> (tempfile::TempDir, std::path::PathBuf) {
     let sock = dir.path().join("agent.sock");
     let cfg = AgentConfig { socket: sock.clone(), allowed_uids: allowed.clone(), socket_gid: None };
     let l = bind(&cfg).unwrap();
-    let paths = Paths { nginx_conf_dir: dir.path().join("n"), ols_root: dir.path().join("o"), home_root: dir.path().join("h"), backups: dir.path().join("b"), state: dir.path().join("s") };
+    let paths = nanopanel_root_agent::testing::temp_paths(&dir.path().join("sys"), false);
     tokio::spawn(run(l, allowed, Agent::new(Arc::new(Fake), Arc::new(RealHost), paths)));
     (dir, sock)
 }

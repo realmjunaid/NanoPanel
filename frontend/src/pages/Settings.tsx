@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bell, KeyRound, Lock, Palette, ShieldCheck } from "lucide-react";
-import { api, type Me, type TelegramView, type TotpSetup } from "../lib/api";
+import { Bell, KeyRound, Lock, Palette, ShieldCheck, Award } from "lucide-react";
+import { api, type AcmeView, type Me, type TelegramView, type TotpSetup } from "../lib/api";
 import { Badge, Button, Card, CardTitle, ErrorBox, Field, Input, Skeleton, useToast } from "../components/ui";
 import { PageHeader } from "../components/Layout";
 import { getTheme, setTheme, type Theme } from "../lib/theme";
@@ -129,6 +129,39 @@ function Telegram() {
   );
 }
 
+function Certificates() {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const q = useQuery({ queryKey: ["acme"], queryFn: () => api.get<AcmeView>("/settings/acme") });
+  const [email, setEmail] = useState("");
+  const [token, setToken] = useState("");
+  useEffect(() => { if (q.data?.email) setEmail(q.data.email); }, [q.data?.email]);
+  const save = useMutation({
+    mutationFn: (removeToken?: boolean) => api.put<AcmeView>("/settings/acme", { email: email || null, cloudflare_token: removeToken ? "" : token || null }),
+    onSuccess: (d) => { qc.setQueryData(["acme"], d); setToken(""); toast("ok", "Certificate settings saved."); },
+  });
+  return (
+    <Card>
+      <CardTitle icon={<Award className="size-4" />}>SSL certificates</CardTitle>
+      {q.error ? <ErrorBox error={q.error} /> : !q.data ? <Skeleton className="h-32" /> : (
+        <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); save.mutate(false); }}>
+          <Field label="Email for Let's Encrypt" htmlFor="acme-email" help="Optional. Let's Encrypt writes here if a certificate has a problem.">
+            <Input id="acme-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" />
+          </Field>
+          <Field label="Cloudflare API token" htmlFor="cf-token" help={q.data.cloudflare_token_set ? "A token is saved (hidden). Leave empty to keep it." : "Optional. For DNS checks through Cloudflare. Permission: Zone > DNS > Edit."}>
+            <Input id="cf-token" type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} placeholder={q.data.cloudflare_token_set ? "••••••••" : ""} />
+          </Field>
+          {save.error && <ErrorBox error={save.error} />}
+          <div className="flex flex-wrap gap-2">
+            <Button type="submit" loading={save.isPending}>Save</Button>
+            {q.data.cloudflare_token_set && <Button type="button" variant="ghost" onClick={() => save.mutate(true)}>Remove token</Button>}
+          </div>
+        </form>
+      )}
+    </Card>
+  );
+}
+
 function Appearance() {
   const [t, setT] = useState<Theme>(getTheme());
   return (
@@ -153,6 +186,7 @@ export function SettingsPage({ me }: { me: Me }) {
         <TwoFactor me={me} />
         <Password />
         <Telegram />
+        <Certificates />
         <Appearance />
       </div>
     </>

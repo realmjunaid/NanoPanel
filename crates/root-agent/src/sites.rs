@@ -6,7 +6,7 @@ use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use nanopanel_core::protocol::{BackupInfo, WebStack};
+use nanopanel_core::protocol::{BackupInfo, CertInfo, CertMethod, WebStack};
 use nanopanel_core::site::{self, BackupReason, PhpVersion, SiteKind, SiteSpec};
 
 use crate::host::{Host, Prog};
@@ -19,6 +19,9 @@ pub struct Paths {
     pub home_root: PathBuf,
     pub backups: PathBuf,
     pub state: PathBuf,
+    pub letsencrypt_live: PathBuf,
+    pub acme_webroot: PathBuf,
+    pub cloudflare_ini: PathBuf,
 }
 
 impl Paths {
@@ -29,6 +32,9 @@ impl Paths {
             home_root: site::HOME_ROOT.into(),
             backups: "/var/backups/nanopanel".into(),
             state: "/etc/nanopanel/sites".into(),
+            letsencrypt_live: site::LETSENCRYPT_LIVE.into(),
+            acme_webroot: site::ACME_WEBROOT.into(),
+            cloudflare_ini: "/etc/nanopanel/cloudflare.ini".into(),
         }
     }
     fn nginx_conf(&self, name: &str) -> PathBuf {
@@ -330,6 +336,9 @@ pub fn remove_site(host: &dyn Host, paths: &Paths, name: &str) -> R<String> {
         }
     }
     let _ = fs::remove_file(paths.state_file(name));
+    if spec.ssl || paths.letsencrypt_live.join(spec.cert_name()).exists() {
+        let _ = host.run(Prog::Certbot, &["delete", "--non-interactive", "--cert-name", &spec.cert_name()]);
+    }
     Ok(format!("Site {name} was removed. Its backups were kept."))
 }
 
@@ -496,9 +505,132 @@ pub fn restore_backup(host: &dyn Host, paths: &Paths, name: &str, file: &str) ->
     Ok(format!("Restored {file}. The state before the restore was saved as a backup."))
 }
 
+// ---------------- SSL ----------------
+
+pub fn issue_cert(
+    host: &dyn Host,
+    paths: &Paths,
+    name: &str,
+    method: CertMethod,
+    email: Option<&str>,
+    cloudflare_token: Option<&str>,
+) -> R<String> {
+    site::site_name(name).map_err(|e| e.to_string())?;
+    let mut spec = load_specs(paths).into_iter().find(|s| s.name == name).ok_or("site not found")?;
+    if !host.exists(Prog::Certbot) {
+        return Err("certbot is not installed. Run: sudo ./scripts/install.sh".into());
+    }
+    if let Some(e) = email {
+        nanopanel_core::validate::email(e).map_err(|e| e.to_string())?;
+    }
+    let cert = spec.cert_name();
+    let mut args: Vec<String> = vec![
+        "certonly".into(), "--non-interactive".into(), "--agree-tos".into(),
+        "--cert-name".into(), cert.clone(), "--keep-until-expiring".into(),
+    ];
+    match email {
+        Some(e) => args.extend(["--email".into(), e.to_string()]),
+        None => args.push("--register-unsafely-without-email".into()),
+    }
+    match method {
+        CertMethod::Http => {
+            fs::create_dir_all(paths.acme_webroot.join(".well-known/acme-challenge")).map_err(io("acme webroot"))?;
+            let _ = fs::set_permissions(&paths.acme_webroot, fs::Permissions::from_mode(0o755));
+            // make sure Nginx serves the challenge folder for every host first
+            apply_site(host, paths, &spec)?;
+            args.extend(["--webroot".into(), "-w".into(), paths.acme_webroot.to_string_lossy().into_owned()]);
+        }
+        CertMethod::Cloudflare => {
+            let token = cloudflare_token.ok_or("Save a Cloudflare API token in Settings first.")?;
+            nanopanel_core::validate::cloudflare_token(token).map_err(|e| e.to_string())?;
+            if let Some(dir) = paths.cloudflare_ini.parent() {
+                fs::create_dir_all(dir).map_err(io("config dir"))?;
+            }
+            // kept on disk (root only) because `certbot renew` needs it later
+            write_atomic(&paths.cloudflare_ini, &format!("dns_cloudflare_api_token = {token}\n"), 0o600)?;
+            args.extend([
+                "--dns-cloudflare".into(),
+                "--dns-cloudflare-credentials".into(),
+                paths.cloudflare_ini.to_string_lossy().into_owned(),
+                "--dns-cloudflare-propagation-seconds".into(),
+                "30".into(),
+            ]);
+        }
+    }
+    for h in spec.all_hosts() {
+        args.extend(["-d".into(), h]);
+    }
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = host.run(Prog::Certbot, &refs).map_err(io("certbot"))?;
+    if !out.ok {
+        let msg = format!("{}\n{}", out.stderr, out.stdout);
+        let detail: Vec<&str> = msg
+            .lines()
+            .filter(|l| l.contains("Detail:") || l.contains("Error") || l.contains("Type:") || l.contains("Domain:"))
+            .take(3)
+            .collect();
+        return Err(format!(
+            "Let's Encrypt did not issue the certificate: {}",
+            if detail.is_empty() { first_lines(&msg, 3) } else { detail.join(" | ") }
+        ));
+    }
+    spec.ssl = true;
+    apply_site(host, paths, &spec)?;
+    Ok(format!("HTTPS is on for {}.", spec.all_hosts().join(", ")))
+}
+
+pub fn cert_status(host: &dyn Host, paths: &Paths, name: &str) -> R<CertInfo> {
+    site::site_name(name).map_err(|e| e.to_string())?;
+    let pem = paths.letsencrypt_live.join(format!("np-{name}")).join("fullchain.pem");
+    if !pem.exists() {
+        return Ok(CertInfo { exists: false, not_after: None, names: vec![] });
+    }
+    let p = pem.to_string_lossy().into_owned();
+    let out = host
+        .run(Prog::Openssl, &["x509", "-in", &p, "-noout", "-enddate", "-dateopt", "iso_8601", "-ext", "subjectAltName"])
+        .map_err(io("openssl"))?;
+    if !out.ok {
+        return Err(format!("could not read certificate: {}", first_lines(&out.stderr, 2)));
+    }
+    Ok(parse_cert_text(&out.stdout))
+}
+
+/// Parse `openssl x509 -enddate -dateopt iso_8601 -ext subjectAltName` output.
+pub fn parse_cert_text(s: &str) -> CertInfo {
+    let mut not_after = None;
+    let mut names = Vec::new();
+    for line in s.lines() {
+        let l = line.trim();
+        if let Some(d) = l.strip_prefix("notAfter=") {
+            // 2027-03-09 12:00:00Z
+            let d = d.trim().trim_end_matches('Z');
+            if let Some((date, time)) = d.split_once(' ') {
+                let date: String = date.chars().filter(|c| c.is_ascii_digit()).collect();
+                let time: String = time.chars().filter(|c| c.is_ascii_digit()).collect();
+                if date.len() == 8 && time.len() == 6 {
+                    not_after = Some(parse_stamp(&date, &time));
+                }
+            }
+        }
+        for part in l.split(',') {
+            if let Some(n) = part.trim().strip_prefix("DNS:") {
+                names.push(n.trim().to_string());
+            }
+        }
+    }
+    CertInfo { exists: true, not_after, names }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cert_text() {
+        let c = parse_cert_text("notAfter=2027-03-09 12:00:00Z\nX509v3 Subject Alternative Name: \n    DNS:example.com, DNS:www.example.com\n");
+        assert_eq!(c.names, vec!["example.com", "www.example.com"]);
+        assert_eq!(stamp(c.not_after.unwrap()), "20270309-120000");
+    }
 
     #[test]
     fn stamps_roundtrip() {

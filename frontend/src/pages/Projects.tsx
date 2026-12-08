@@ -40,6 +40,7 @@ export function ProjectsPage() {
                   <div className="mt-4 flex flex-wrap items-center gap-2">
                     <Badge>{s.kind_label}</Badge>
                     {s.php && <Badge>PHP {s.php}</Badge>}
+                    {s.ssl ? <Badge tone="green">HTTPS</Badge> : <Badge tone="amber">HTTP</Badge>}
                     <span className="ml-auto text-xs text-[var(--muted)]">created {timeAgo(s.created_at)}</span>
                   </div>
                 </Card>

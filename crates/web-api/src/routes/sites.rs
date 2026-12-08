@@ -29,6 +29,8 @@ pub struct SiteView {
     pub linux_user: String,
     pub home: String,
     pub created_at: i64,
+    pub ssl: bool,
+    pub cert_expires_at: Option<i64>,
 }
 
 #[derive(Serialize, Clone)]
@@ -47,6 +49,8 @@ struct SiteRow {
     upload_mb: i64,
     max_exec_secs: i64,
     created_at: i64,
+    ssl: bool,
+    cert_expires_at: Option<i64>,
 }
 
 fn parse_kind(s: &str) -> Result<SiteKind, ApiError> {
@@ -64,9 +68,17 @@ fn php_str(p: Option<PhpVersion>) -> Option<String> {
     p.map(|v| v.label().to_string())
 }
 
+pub(crate) async fn load_pub(st: &AppState, name: &str) -> ApiResult<(i64, SiteView)> {
+    load(st, name).await
+}
+
+pub(crate) fn spec_pub(v: &SiteView) -> SiteSpec {
+    spec_of(v)
+}
+
 async fn load(st: &AppState, name: &str) -> ApiResult<(i64, SiteView)> {
     site::site_name(name).map_err(|_| ApiError::not_found())?;
-    let row: SiteRow = sqlx::query_as("SELECT id, name, kind, php_version, www_redirect, upload_mb, max_exec_secs, created_at FROM sites WHERE name = ?")
+    let row: SiteRow = sqlx::query_as("SELECT id, name, kind, php_version, www_redirect, upload_mb, max_exec_secs, created_at, ssl, cert_expires_at FROM sites WHERE name = ?")
         .bind(name)
         .fetch_optional(&st.db)
         .await?
@@ -89,6 +101,8 @@ async fn load(st: &AppState, name: &str) -> ApiResult<(i64, SiteView)> {
         primary_domain: doms.first().map(|d| d.0.clone()).unwrap_or_default(),
         domains: doms.into_iter().map(|(domain, primary)| DomainView { domain, primary }).collect(),
         created_at: row.created_at,
+        ssl: row.ssl,
+        cert_expires_at: row.cert_expires_at,
     };
     Ok((row.id, view))
 }
@@ -102,6 +116,7 @@ fn spec_of(v: &SiteView) -> SiteSpec {
         php: v.php,
         upload_mb: v.upload_mb,
         max_exec_secs: v.max_exec_secs,
+        ssl: v.ssl,
     }
 }
 
@@ -159,6 +174,7 @@ pub async fn create(State(st): State<AppState>, user: AuthUser, Json(req): Json<
         php: if req.kind.is_php() { Some(req.php.unwrap_or(PhpVersion::Php83)) } else { None },
         upload_mb: 64,
         max_exec_secs: if req.kind.is_php() { 120 } else { 60 },
+        ssl: false,
     };
     spec.validate()?;
     let exists: Option<(i64,)> = sqlx::query_as("SELECT id FROM sites WHERE name = ?").bind(&spec.name).fetch_optional(&st.db).await?;
@@ -225,6 +241,9 @@ pub async fn update_settings(State(st): State<AppState>, user: AuthUser, Path(na
         .execute(&st.db)
         .await?;
     audit::record(&st.db, Entry { actor: &user.username, action: "site.settings", target: &name, ip: &user.ip, ok: true, detail: &format!("www_redirect={} php={:?}", spec.www_redirect, php_str(spec.php)) }).await;
+    if spec.ssl {
+        crate::routes::ssl::refresh_cert_in_background(&st, &name, &user.username);
+    }
     Ok(Json(load(&st, &name).await?.1))
 }
 
@@ -253,6 +272,9 @@ pub async fn add_domain(State(st): State<AppState>, user: AuthUser, Path(name): 
         .execute(&st.db)
         .await?;
     audit::record(&st.db, Entry { actor: &user.username, action: "domain.add", target: &d, ip: &user.ip, ok: true, detail: &name }).await;
+    if spec.ssl {
+        crate::routes::ssl::refresh_cert_in_background(&st, &name, &user.username);
+    }
     Ok(Json(load(&st, &name).await?.1))
 }
 
@@ -285,6 +307,9 @@ pub async fn make_primary(State(st): State<AppState>, user: AuthUser, Path((name
     sqlx::query("UPDATE domains SET is_primary = (domain = ?) WHERE site_id = ?").bind(&domain).bind(id).execute(&mut *tx).await?;
     tx.commit().await?;
     audit::record(&st.db, Entry { actor: &user.username, action: "domain.primary", target: &domain, ip: &user.ip, ok: true, detail: &name }).await;
+    if spec.ssl {
+        crate::routes::ssl::refresh_cert_in_background(&st, &name, &user.username);
+    }
     Ok(Json(load(&st, &name).await?.1))
 }
 

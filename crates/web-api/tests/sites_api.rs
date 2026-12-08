@@ -35,7 +35,7 @@ impl T {
         let cfg = Config::for_tests(dir.path().join("data"));
         let st = AppState::new(cfg).await.unwrap();
         let paths = temp_paths(&dir.path().join("sys"), ols);
-        let host = Arc::new(FakeHost::new(ols));
+        let host = Arc::new(FakeHost::with_paths(ols, &paths));
         let me = unsafe { libc::getuid() };
         let acfg = nanopanel_root_agent::AgentConfig { socket: st.cfg.agent_socket.clone(), allowed_uids: vec![me], socket_gid: None };
         let l = nanopanel_root_agent::bind(&acfg).unwrap();
@@ -210,4 +210,47 @@ async fn agent_down_gives_clear_error() {
     let (s, v) = t.call("POST", "/api/sites", Some(json!({"name": "blog", "kind": "static", "domain": "a.com"}))).await;
     assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
     assert!(v["hint"].as_str().unwrap().contains("nanopanel-agent"));
+}
+
+#[tokio::test]
+async fn ssl_issue_status_disable_and_settings() {
+    let t = T::new(false).await;
+    t.call("POST", "/api/sites", Some(json!({"name": "blog", "kind": "static", "domain": "example.invalid"}))).await;
+    let (s, v) = t.call("GET", "/api/sites/blog/ssl", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["cert"]["exists"], false);
+
+    // DNS check blocks HTTP-01 when the domain does not point here
+    let (s, v) = t.call("POST", "/api/sites/blog/ssl", Some(json!({"method": "http"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert!(v["message"].as_str().unwrap().contains("DNS does not point"), "{v}");
+
+    let (s, v) = t.call("POST", "/api/sites/blog/ssl", Some(json!({"method": "http", "skip_dns_check": true}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["ssl"], true);
+    assert!(v["cert_expires_at"].as_i64().unwrap() > 0);
+    let (_, v) = t.call("GET", "/api/sites/blog/ssl", None).await;
+    assert_eq!(v["cert"]["exists"], true);
+    assert_eq!(v["missing"], json!([]));
+
+    // cloudflare without token
+    let (s, v) = t.call("POST", "/api/sites/blog/ssl", Some(json!({"method": "cloudflare"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert!(v["message"].as_str().unwrap().contains("Cloudflare"));
+
+    // acme settings: validation and secrecy
+    let (s, _) = t.call("PUT", "/api/settings/acme", Some(json!({"email": "not an email"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, v) = t.call("PUT", "/api/settings/acme", Some(json!({"email": "me@example.com", "cloudflare_token": "abcdefghijklmnopqrstuvwxyz0123456789"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["cloudflare_token_set"], true);
+    assert!(!v.to_string().contains("abcdefghij"));
+    let (s, v) = t.call("POST", "/api/sites/blog/ssl", Some(json!({"method": "cloudflare"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    let (s, v) = t.call("DELETE", "/api/sites/blog/ssl", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["ssl"], false);
+    let conf = std::fs::read_to_string(t.paths.nginx_conf_dir.join("np-blog.conf")).unwrap();
+    assert!(!conf.contains("443"));
 }

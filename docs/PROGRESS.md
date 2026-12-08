@@ -48,3 +48,28 @@ so run them on your test server.
 
 Not verified yet (needs a real VPS): OpenLiteSpeed configs and the
 `--with-ols` installer steps, real `useradd`/`systemctl reload`.
+
+## Phase 3: done (2026-12-09)
+- Let's Encrypt via certbot, certificate `np-<site>` covering every host of
+  the site (domains, aliases, www).
+- Two ways to prove ownership: HTTP-01 (Nginx serves
+  `/.well-known/acme-challenge/` from `/var/lib/nanopanel-acme` on every site)
+  and DNS-01 through Cloudflare (API token stored encrypted in the panel,
+  written root-only to `/etc/nanopanel/cloudflare.ini` for renewals).
+- The panel checks DNS points at the server before an HTTP-01 request
+  (can be skipped on purpose).
+- With HTTPS on, Nginx serves TLS 1.2/1.3 with HTTP/2 and redirects all HTTP
+  (and www) to `https://<primary>`. Turning HTTPS off is one click.
+- Adding a domain or changing www on an HTTPS site updates the certificate
+  automatically in the background; the UI shows any host the certificate
+  does not cover.
+- Renewal: `certbot.timer` + a deploy hook that reloads Nginx. The panel
+  checks expiry daily and sends a Telegram alert if a certificate is missing
+  or expires within 14 days.
+- Settings: Let's Encrypt email, Cloudflare token.
+- Tests: generated HTTPS config checked with the real `nginx -t`, fake
+  certbot issuing real self-signed certificates, real `openssl` parsing,
+  API and Playwright flows.
+
+Not included: wildcard certificates (domain names with `*` are rejected).
+Needs a real VPS: real Let's Encrypt issuance and renewal.

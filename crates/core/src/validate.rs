@@ -107,6 +107,28 @@ pub fn telegram_bot_token(s: &str) -> Result<(), ValidationError> {
     Ok(())
 }
 
+/// Email for Let's Encrypt notices: simple, strict shape.
+pub fn email(s: &str) -> Result<(), ValidationError> {
+    length("email", s, 6, 254)?;
+    let (local, dom) = s.split_once('@').ok_or(ValidationError::Charset { field: "email" })?;
+    if local.is_empty()
+        || !local.chars().all(|c| c.is_ascii_alphanumeric() || "._%+-".contains(c))
+        || domain(&dom.to_ascii_lowercase()).is_err()
+    {
+        return Err(ValidationError::Charset { field: "email" });
+    }
+    Ok(())
+}
+
+/// Cloudflare API token: 20-100 URL-safe characters.
+pub fn cloudflare_token(s: &str) -> Result<(), ValidationError> {
+    length("Cloudflare token", s, 20, 100)?;
+    if !s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        return Err(ValidationError::Charset { field: "Cloudflare token" });
+    }
+    Ok(())
+}
+
 fn length(field: &'static str, s: &str, min: usize, max: usize) -> Result<(), ValidationError> {
     let n = s.chars().count();
     if n < min || n > max {
@@ -150,6 +172,17 @@ mod tests {
             assert!(domain(bad).is_err(), "{bad:?} should fail");
         }
         assert!(domain(&format!("{}.com", "a".repeat(64))).is_err());
+    }
+
+    #[test]
+    fn emails_and_tokens() {
+        assert!(email("me@example.com").is_ok());
+        for bad in ["me", "@example.com", "me@", "a b@example.com", "me@example.com\n", "me@ex;ample.com"] {
+            assert!(email(bad).is_err(), "{bad:?}");
+        }
+        assert!(cloudflare_token("abcdefghijklmnopqrstuvwxyz_1234-ABCD").is_ok());
+        assert!(cloudflare_token("short").is_err());
+        assert!(cloudflare_token("abcdefghijklmnopqrstuvwxyz\ndns_cloudflare_email=x").is_err());
     }
 
     #[test]
