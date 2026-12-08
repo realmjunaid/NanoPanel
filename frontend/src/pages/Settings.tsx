@@ -1,0 +1,160 @@
+import { useEffect, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Bell, KeyRound, Lock, Palette, ShieldCheck } from "lucide-react";
+import { api, type Me, type TelegramView, type TotpSetup } from "../lib/api";
+import { Badge, Button, Card, CardTitle, ErrorBox, Field, Input, Skeleton, useToast } from "../components/ui";
+import { PageHeader } from "../components/Layout";
+import { getTheme, setTheme, type Theme } from "../lib/theme";
+
+function TwoFactor({ me }: { me: Me }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [setup, setSetup] = useState<TotpSetup | null>(null);
+  const [code, setCode] = useState("");
+  const [pw, setPw] = useState("");
+  const start = useMutation({ mutationFn: () => api.post<TotpSetup>("/auth/2fa/setup"), onSuccess: setSetup });
+  const enable = useMutation({
+    mutationFn: () => api.post("/auth/2fa/enable", { code }),
+    onSuccess: () => { toast("ok", "Two-factor sign-in is on."); setSetup(null); setCode(""); qc.invalidateQueries({ queryKey: ["me"] }); },
+  });
+  const disable = useMutation({
+    mutationFn: () => api.post("/auth/2fa/disable", { password: pw, code }),
+    onSuccess: () => { toast("ok", "Two-factor sign-in is off."); setPw(""); setCode(""); qc.invalidateQueries({ queryKey: ["me"] }); },
+  });
+
+  return (
+    <Card>
+      <CardTitle icon={<ShieldCheck className="size-4" />} action={me.two_factor_enabled ? <Badge tone="green">On</Badge> : <Badge tone="amber">Off</Badge>}>
+        Two-factor sign-in
+      </CardTitle>
+      {me.two_factor_enabled ? (
+        <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); disable.mutate(); }}>
+          <p className="text-sm text-[var(--muted)]">To turn it off, confirm with your password and a current code.</p>
+          <Field label="Password" htmlFor="dis-pw"><Input id="dis-pw" type="password" value={pw} onChange={(e) => setPw(e.target.value)} required /></Field>
+          <Field label="6-digit code" htmlFor="dis-code"><Input id="dis-code" inputMode="numeric" maxLength={6} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))} required /></Field>
+          {disable.error && <ErrorBox error={disable.error} />}
+          <Button type="submit" variant="danger" loading={disable.isPending}>Turn off 2FA</Button>
+        </form>
+      ) : !setup ? (
+        <div className="space-y-4">
+          <p className="text-sm text-[var(--muted)]">Use an authenticator app (Google Authenticator, Aegis, 1Password, Authy) to get a 6-digit code at every sign-in.</p>
+          {start.error && <ErrorBox error={start.error} />}
+          <Button onClick={() => start.mutate()} loading={start.isPending}><KeyRound className="size-4" /> Set up 2FA</Button>
+        </div>
+      ) : (
+        <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); enable.mutate(); }}>
+          <p className="text-sm">1. Scan this QR code with your authenticator app.</p>
+          <img
+            src={`data:image/svg+xml;base64,${btoa(setup.qr_svg)}`}
+            alt="2FA QR code"
+            className="size-48 rounded-xl border border-[var(--border)] bg-white p-2"
+          />
+          <p className="text-xs text-[var(--muted)]">Can't scan? Enter this key: <code className="break-all font-mono" data-testid="totp-secret">{setup.secret}</code></p>
+          <Field label="2. Enter the 6-digit code" htmlFor="en-code">
+            <Input id="en-code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))} required />
+          </Field>
+          {enable.error && <ErrorBox error={enable.error} />}
+          <div className="flex gap-2">
+            <Button type="submit" loading={enable.isPending} disabled={code.length !== 6}>Turn on 2FA</Button>
+            <Button type="button" variant="ghost" onClick={() => setSetup(null)}>Cancel</Button>
+          </div>
+        </form>
+      )}
+    </Card>
+  );
+}
+
+function Password() {
+  const toast = useToast();
+  const [cur, setCur] = useState("");
+  const [nw, setNw] = useState("");
+  const m = useMutation({
+    mutationFn: () => api.post("/auth/password", { current_password: cur, new_password: nw }),
+    onSuccess: () => { toast("ok", "Password changed. Other devices were signed out."); setCur(""); setNw(""); },
+  });
+  return (
+    <Card>
+      <CardTitle icon={<Lock className="size-4" />}>Password</CardTitle>
+      <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
+        <Field label="Current password" htmlFor="cur-pw"><Input id="cur-pw" type="password" autoComplete="current-password" value={cur} onChange={(e) => setCur(e.target.value)} required /></Field>
+        <Field label="New password" htmlFor="new-pw" help="At least 12 characters."><Input id="new-pw" type="password" autoComplete="new-password" minLength={12} value={nw} onChange={(e) => setNw(e.target.value)} required /></Field>
+        {m.error && <ErrorBox error={m.error} />}
+        <Button type="submit" loading={m.isPending}>Change password</Button>
+      </form>
+    </Card>
+  );
+}
+
+function Telegram() {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const q = useQuery({ queryKey: ["telegram"], queryFn: () => api.get<TelegramView>("/settings/telegram") });
+  const [token, setToken] = useState("");
+  const [chat, setChat] = useState("");
+  useEffect(() => { if (q.data?.chat_id) setChat(q.data.chat_id); }, [q.data?.chat_id]);
+  const save = useMutation({
+    mutationFn: () => api.put<TelegramView>("/settings/telegram", { bot_token: token || null, chat_id: chat }),
+    onSuccess: (d) => { qc.setQueryData(["telegram"], d); setToken(""); toast("ok", "Telegram settings saved."); },
+  });
+  const test = useMutation({
+    mutationFn: () => api.post("/settings/telegram/test"),
+    onSuccess: () => toast("ok", "Test message sent. Check Telegram."),
+  });
+  const remove = useMutation({
+    mutationFn: () => api.del<TelegramView>("/settings/telegram"),
+    onSuccess: (d) => { qc.setQueryData(["telegram"], d); setChat(""); toast("ok", "Telegram alerts removed."); },
+  });
+
+  return (
+    <Card>
+      <CardTitle icon={<Bell className="size-4" />} action={q.data?.configured ? <Badge tone="green">Connected</Badge> : <Badge>Not set</Badge>}>
+        Telegram alerts
+      </CardTitle>
+      {q.error ? <ErrorBox error={q.error} /> : !q.data ? <Skeleton className="h-32" /> : (
+        <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
+          <p className="text-sm text-[var(--muted)]">Create a bot with @BotFather, send /start to it, then paste the token and your chat id.</p>
+          <Field label="Bot token" htmlFor="tg-token" help={q.data.token_set ? "A token is saved (hidden). Leave empty to keep it." : undefined}>
+            <Input id="tg-token" type="password" autoComplete="off" placeholder={q.data.token_set ? "••••••••" : "123456:ABC..."} value={token} onChange={(e) => setToken(e.target.value)} required={!q.data.token_set} />
+          </Field>
+          <Field label="Chat id" htmlFor="tg-chat"><Input id="tg-chat" inputMode="numeric" value={chat} onChange={(e) => setChat(e.target.value)} required /></Field>
+          {(save.error || test.error || remove.error) && <ErrorBox error={save.error || test.error || remove.error} />}
+          <div className="flex flex-wrap gap-2">
+            <Button type="submit" loading={save.isPending}>Save</Button>
+            {q.data.configured && <Button type="button" variant="secondary" loading={test.isPending} onClick={() => test.mutate()}>Send test</Button>}
+            {q.data.configured && <Button type="button" variant="ghost" loading={remove.isPending} onClick={() => remove.mutate()}>Remove</Button>}
+          </div>
+        </form>
+      )}
+    </Card>
+  );
+}
+
+function Appearance() {
+  const [t, setT] = useState<Theme>(getTheme());
+  return (
+    <Card>
+      <CardTitle icon={<Palette className="size-4" />}>Appearance</CardTitle>
+      <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Theme">
+        {(["system", "light", "dark"] as Theme[]).map((x) => (
+          <Button key={x} role="radio" aria-checked={t === x} variant={t === x ? "primary" : "secondary"} onClick={() => { setTheme(x); setT(x); }}>
+            {x[0].toUpperCase() + x.slice(1)}
+          </Button>
+        ))}
+      </div>
+    </Card>
+  );
+}
+
+export function SettingsPage({ me }: { me: Me }) {
+  return (
+    <>
+      <PageHeader title="Settings" subtitle="Your account, alerts and appearance." />
+      <div className="grid gap-6 lg:grid-cols-2">
+        <TwoFactor me={me} />
+        <Password />
+        <Telegram />
+        <Appearance />
+      </div>
+    </>
+  );
+}

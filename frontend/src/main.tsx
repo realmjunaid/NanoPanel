@@ -1,0 +1,86 @@
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from "@tanstack/react-router";
+import "@fontsource-variable/inter";
+import "./index.css";
+import { api, ApiError, type Me, type SetupStatus } from "./lib/api";
+import { applyTheme } from "./lib/theme";
+import { Layout } from "./components/Layout";
+import { Skeleton, ToastProvider } from "./components/ui";
+import { LoginPage, SetupPage } from "./pages/Auth";
+import { HomePage } from "./pages/Home";
+import { SecurityPage } from "./pages/Security";
+import { SettingsPage } from "./pages/Settings";
+
+applyTheme();
+
+const qc = new QueryClient({
+  defaultOptions: {
+    queries: {
+      retry: (n, e) => !(e instanceof ApiError && e.status > 0 && e.status < 500) && n < 2,
+      refetchOnWindowFocus: true,
+      staleTime: 2000,
+    },
+  },
+});
+
+function useMe() {
+  return useQuery({
+    queryKey: ["me"],
+    queryFn: async () => {
+      try {
+        return await api.get<Me>("/auth/me");
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 401) return null;
+        throw e;
+      }
+    },
+  });
+}
+
+function Gate() {
+  const me = useMe();
+  const setup = useQuery({ queryKey: ["setup"], queryFn: () => api.get<SetupStatus>("/setup/status"), enabled: me.data === null });
+  if (me.isPending || (me.data === null && setup.isPending)) {
+    return <div className="flex h-full items-center justify-center"><Skeleton className="h-64 w-80" /></div>;
+  }
+  if (me.error) return <div className="p-8 text-center">Cannot reach the panel. <button className="underline" onClick={() => me.refetch()}>Retry</button></div>;
+  if (!me.data) {
+    const product = setup.data?.product ?? "NanoPanel";
+    return setup.data?.needs_setup ? <SetupPage product={product} /> : <LoginPage product={product} />;
+  }
+  document.title = me.data.product;
+  return <Layout me={me.data} />;
+}
+
+function MePage({ page: Page }: { page: React.ComponentType<{ me: Me }> }) {
+  const me = useMe();
+  return me.data ? <Page me={me.data} /> : null;
+}
+
+const rootRoute = createRootRoute({ component: () => <Outlet /> });
+const appRoute = createRoute({ getParentRoute: () => rootRoute, id: "app", component: Gate });
+const routes = [
+  createRoute({ getParentRoute: () => appRoute, path: "/", component: () => <MePage page={HomePage} /> }),
+  createRoute({ getParentRoute: () => appRoute, path: "/security", component: SecurityPage }),
+  createRoute({ getParentRoute: () => appRoute, path: "/settings", component: () => <MePage page={SettingsPage} /> }),
+];
+const router = createRouter({
+  routeTree: rootRoute.addChildren([appRoute.addChildren(routes)]),
+  defaultNotFoundComponent: () => <div className="p-8 text-center text-[var(--muted)]">Page not found.</div>,
+});
+
+declare module "@tanstack/react-router" {
+  interface Register { router: typeof router }
+}
+
+createRoot(document.getElementById("root")!).render(
+  <StrictMode>
+    <QueryClientProvider client={qc}>
+      <ToastProvider>
+        <RouterProvider router={router} />
+      </ToastProvider>
+    </QueryClientProvider>
+  </StrictMode>,
+);

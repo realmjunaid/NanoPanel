@@ -1,0 +1,54 @@
+# NanoPanel security model
+
+## Processes
+| Process | User | Can do |
+| --- | --- | --- |
+| `nanopanel` (web panel) | `nanopanel` | HTTP API, SQLite, read its own secrets. No root, no capabilities, systemd sandbox (`ProtectSystem=strict`, `NoNewPrivileges`, `MemoryDenyWriteExecute`, ...). Refuses to start as root. |
+| `nanopanel-agent` | root | Only the commands in `crates/core/src/protocol.rs` (`AgentCommand`). |
+
+The agent socket is `/run/nanopanel/agent.sock`, mode `0660 root:nanopanel`,
+inside a `0750 root:nanopanel` directory. The agent also checks the caller's
+UID with `SO_PEERCRED` and drops anyone who is not root or `nanopanel`.
+Requests are one length-prefixed JSON frame (max 64 KiB) with a 10 s deadline.
+Unknown commands or fields are rejected (`deny_unknown_fields`). Commands run
+with `Command::new(..).arg(..)`, a cleared environment and a fixed `PATH`.
+
+## Sign-in
+- Argon2id (19 MiB, t=2) password hashes. Minimum 12 characters.
+- TOTP 2FA (SHA-1, 6 digits, ±30 s), codes cannot be reused (last step stored).
+- After the password step, a 2FA token is valid 5 minutes for 5 tries.
+- Rate limit: 10 failures per IP and per username in 15 minutes; Telegram alert when hit.
+- Unknown usernames cost the same time as known ones.
+- Sessions: 256-bit random token, only its SHA-256 is stored. Cookie
+  `HttpOnly; Secure; SameSite=Strict`. 7-day lifetime, 24-hour idle timeout.
+  Password change signs out other sessions.
+- First-run setup needs a one-time token from `/var/lib/nanopanel/setup-token`.
+
+## Web
+- Every state-changing API call needs the `X-NanoPanel: 1` header (CSRF guard,
+  together with SameSite=Strict).
+- Headers: strict CSP (`script-src 'self'`), `X-Frame-Options: DENY`,
+  `nosniff`, `Referrer-Policy: no-referrer`, HSTS, `Cache-Control: no-store` on API.
+- Request bodies are capped at 1 MiB. JSON with unknown fields is rejected.
+- Optional IP allowlist (CIDR) in `config.toml`, checked before any route.
+- Errors show a plain message and a hint; details only go to the journal.
+
+## Secrets at rest
+- `/var/lib/nanopanel/master.key`: 32 random bytes, `0600 nanopanel`. The panel
+  refuses to start if it is readable by group/others.
+- Secrets (TOTP seeds, Telegram token) are sealed with XChaCha20-Poly1305.
+- The API never returns a stored secret.
+
+## Audit log
+Every sign-in, failure, 2FA change, password change, session revoke and
+settings change is written to `audit_log` (kept one year). Values from users
+are clipped and stripped of control characters.
+
+## Phase 1 security review (2026-12-09)
+Checked: privilege split, socket permissions, malformed/unknown agent frames,
+SQL injection in sign-in (all queries are parameterized), forged cookies,
+CSRF, rate limiting, 2FA replay, setup race (atomic `INSERT ... WHERE NOT
+EXISTS`), secret leaks in API responses and errors, file modes.
+Known limits: the rate limiter is in memory (resets on restart); the panel
+uses a self-signed certificate until a domain is assigned; the CSP allows
+inline styles (needed for progress bars).

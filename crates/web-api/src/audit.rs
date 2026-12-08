@@ -12,7 +12,14 @@ pub struct Entry<'a> {
     pub detail: &'a str,
 }
 
+fn clip(s: &str, n: usize) -> String {
+    s.chars().take(n).filter(|c| !c.is_control()).collect()
+}
+
 pub async fn record(db: &SqlitePool, e: Entry<'_>) {
+    // values may come from an attacker (e.g. a login username): clip and strip control chars
+    let (actor, target, detail) = (clip(e.actor, 64), clip(e.target, 200), clip(e.detail, 500));
+    let e = Entry { actor: &actor, target: &target, detail: &detail, ..e };
     let r = sqlx::query("INSERT INTO audit_log (ts, actor, action, target, ip, ok, detail) VALUES (?, ?, ?, ?, ?, ?, ?)")
         .bind(now())
         .bind(e.actor)

@@ -103,6 +103,11 @@ pub fn bind(cfg: &AgentConfig) -> anyhow::Result<UnixListener> {
     std::fs::set_permissions(&cfg.socket, std::fs::Permissions::from_mode(0o660))?;
     if let Some(gid) = cfg.socket_gid {
         chown(&cfg.socket, 0, gid)?;
+        // the panel group must be able to traverse the socket directory
+        if let Some(dir) = cfg.socket.parent() {
+            chown(dir, 0, gid)?;
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o750))?;
+        }
     }
     Ok(listener)
 }
