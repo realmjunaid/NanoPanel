@@ -15,9 +15,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use nanopanel_core::app::{self, AppSpec, Limits, NodeVersion, Slot, UnitCtx};
+use nanopanel_core::app::{self, AppSpec, NodeVersion, Slot, UnitCtx};
 use nanopanel_core::protocol::{AppAction, AppRunState, DeployProgress, ReleaseInfo, ReleaseState, ServiceState};
-use nanopanel_core::site::{self, SiteKind, SiteSpec};
+use nanopanel_core::site::{self, SiteSpec};
 
 use crate::host::{Host, Prog, RunSpec};
 use crate::sites::{self, Paths, R};
@@ -28,7 +28,6 @@ const MAX_UPLOAD: u64 = 500 * 1024 * 1024;
 const MAX_UNPACKED: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_ENTRIES: usize = 50_000;
 const LOG_TAIL: usize = 32 * 1024;
-const STEP_TIMEOUT: u64 = 900;
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(60);
 
 fn io<E: std::fmt::Display>(ctx: &str) -> impl FnOnce(E) -> String + '_ {
@@ -437,7 +436,7 @@ impl Ctx<'_> {
         let search = self.search_path(rel);
         let argv = resolve(&words, rel, &search)?;
         log.line(&format!("$ {cmd}"));
-        let limits = Limits::for_kind(SiteKind::Node);
+        let limits = self.spec.limits();
         let spec = RunSpec {
             uid: self.uid,
             gid: self.gid,
@@ -451,10 +450,9 @@ impl Ctx<'_> {
                 ("CI".into(), "true".into()),
             ],
             env_file: Some(env_file(self.paths, &self.spec.name)),
-            // builds get more room than the running app
-            memory_mb: limits.memory_max_mb.max(1024),
-            cpu_percent: 100,
-            timeout_secs: STEP_TIMEOUT,
+            memory_mb: limits.build_memory_mb,
+            cpu_percent: limits.build_cpu_percent,
+            timeout_secs: limits.build_timeout_secs as u64,
             read_only: vec![self.paths.runtimes.clone()],
         };
         let ok = self.host.run_as(&spec, &log.0).map_err(io("run"))?;
@@ -476,10 +474,10 @@ impl Ctx<'_> {
             self.app,
             slot,
             &argv,
-            &Limits::for_kind(self.spec.kind),
             &UnitCtx { home: &home, runtimes: &runtimes, workdir: &workdir },
         );
         fs::create_dir_all(&self.paths.systemd_dir).map_err(io("systemd dir"))?;
+        write_dropins(self.paths, self.spec)?;
         sites::write_atomic(&unit_path(self.paths, &self.spec.name, slot), &unit, 0o644)?;
         let o = self.host.run(Prog::Systemctl, &["daemon-reload"]).map_err(io("systemctl"))?;
         if !o.ok {
@@ -916,12 +914,44 @@ pub fn recover_interrupted(paths: &Paths) {
     }
 }
 
+fn write_dropins(paths: &Paths, spec: &SiteSpec) -> R<()> {
+    let text = spec.limits().render_dropin();
+    for slot in [Slot::A, Slot::B] {
+        let f = paths.systemd_dir.join(format!("{}.d/50-limits.conf", app::unit_name(&spec.name, slot)));
+        sites::write_atomic(&f, &text, 0o644)?;
+    }
+    Ok(())
+}
+
+/// Write the limits drop-ins and apply them to the running app at once.
+pub fn apply_limits(host: &dyn Host, paths: &Paths, spec: &SiteSpec) -> R<()> {
+    write_dropins(paths, spec)?;
+    let o = host.run(Prog::Systemctl, &["daemon-reload"]).map_err(io("systemctl"))?;
+    if !o.ok {
+        return Err(format!("systemctl daemon-reload failed: {}", o.stderr.trim()));
+    }
+    if live_release(paths, &spec.name).is_some() {
+        let unit = app::unit_name(&spec.name, spec.app.as_ref().map(|a| a.active).unwrap_or_default());
+        if unit_active(host, &unit) {
+            let props = spec.limits().systemd_properties();
+            let mut args = vec!["set-property", "--runtime", unit.as_str()];
+            args.extend(props.iter().map(String::as_str));
+            let o = host.run(Prog::Systemctl, &args).map_err(io("systemctl"))?;
+            if !o.ok {
+                return Err(format!("could not apply the limits: {}", o.stderr.trim()));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Stop and remove the units of an app site (when the site is removed).
 pub fn remove_units(host: &dyn Host, paths: &Paths, name: &str) {
     for slot in [Slot::A, Slot::B] {
         let unit = app::unit_name(name, slot);
         let _ = host.run(Prog::Systemctl, &["disable", "--now", "--quiet", &unit]);
         let _ = fs::remove_file(unit_path(paths, name, slot));
+        let _ = fs::remove_dir_all(paths.systemd_dir.join(format!("{unit}.d")));
     }
     let _ = host.run(Prog::Systemctl, &["daemon-reload"]);
     let _ = fs::remove_file(releases_file(paths, name));

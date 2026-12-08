@@ -32,11 +32,16 @@ struct T {
 
 impl T {
     async fn new() -> T {
+        T::new_with(|_| {}).await
+    }
+
+    async fn new_with(f: impl FnOnce(&mut Config)) -> T {
         let dir = tempfile::tempdir().unwrap();
         let paths = temp_paths(&dir.path().join("sys"), false);
         link_system_node(&paths);
         let mut cfg = Config::for_tests(dir.path().join("data"));
         cfg.uploads_dir = Some(paths.uploads.clone());
+        f(&mut cfg);
         let st = AppState::new(cfg).await.unwrap();
         let host = Arc::new(FakeHost::with_paths(false, &paths));
         let me = unsafe { libc::getuid() };
@@ -183,4 +188,50 @@ async fn bots_have_no_domains() {
     t.call("POST", "/api/sites", Some(json!({"name": "blog", "kind": "static", "domain": "blog.example.com"}))).await;
     let (s, _) = t.call("GET", "/api/sites/blog/releases", None).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ram_guard_and_limits() {
+    // pretend a 1 GB server: 256 MB reserve, 768 MB for apps
+    let t = T::new_with(|c| c.ram_mb_override = Some(1024)).await;
+    let mk = |n: &str| json!({"name": n, "kind": "node", "domain": format!("{n}.example.com"), "app": {"node": "22", "start_cmd": "node a.js"}});
+    let (s, v) = t.call("POST", "/api/sites", Some(mk("one"))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["limits"]["preset"], "small");
+    assert_eq!(v["limits"]["memory_mb"], 512);
+    let (s, v) = t.call("POST", "/api/sites", Some(mk("two"))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert!(v["message"].as_str().unwrap().contains("Not enough RAM"), "{v}");
+
+    let (s, v) = t.call("GET", "/api/sites/one/limits", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["capacity"]["available_mb"], 768);
+    assert_eq!(v["presets"].as_array().unwrap().len(), 5);
+
+    let mut tiny = v["presets"][0].clone();
+    assert_eq!(tiny["preset"], "tiny");
+    let (s, v) = t.call("PUT", "/api/sites/one/limits", Some(tiny.clone())).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["limits"]["memory_mb"], 256);
+    let d = std::fs::read_to_string(t.paths.systemd_dir.join("np-one-a.service.d/50-limits.conf")).unwrap();
+    assert!(d.contains("MemoryMax=256M"));
+    let (s, v) = t.call("POST", "/api/sites", Some(mk("two"))).await;
+    assert_eq!(s, StatusCode::OK, "now it fits: {v}");
+
+    tiny["memory_mb"] = json!(10);
+    let (s, _) = t.call("PUT", "/api/sites/one/limits", Some(tiny.clone())).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    tiny["memory_mb"] = json!(600);
+    let (s, v) = t.call("PUT", "/api/sites/one/limits", Some(tiny)).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "256 + 512 already used: {v}");
+
+    let (s, v) = t.call("GET", "/api/sites/one/usage?refresh_disk=true", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(v["disk_bytes"].as_u64().is_some());
+
+    // PHP and static sites are not counted against app RAM
+    let (s, v) = t.call("POST", "/api/sites", Some(json!({"name": "blog", "kind": "static", "domain": "blog.example.com"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, v) = t.call("GET", "/api/sites/blog/limits", None).await;
+    assert_eq!(v["capacity"]["other_apps_mb"], 768);
 }

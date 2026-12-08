@@ -4,6 +4,7 @@ use axum::extract::{Path, State};
 use axum::Json;
 use nanopanel_core::protocol::{AgentCommand, AgentResponse, BackupInfo, WebStack};
 use nanopanel_core::app::{AppSpec, NodeVersion, Slot};
+use nanopanel_core::limits::ResourceLimits;
 use nanopanel_core::site::{self, BackupReason, PhpVersion, SiteKind, SiteSpec};
 use serde::{Deserialize, Serialize};
 
@@ -33,6 +34,7 @@ pub struct SiteView {
     pub ssl: bool,
     pub cert_expires_at: Option<i64>,
     pub app: Option<AppSpec>,
+    pub limits: ResourceLimits,
 }
 
 #[derive(Serialize, Clone)]
@@ -54,6 +56,7 @@ struct SiteRow {
     ssl: bool,
     cert_expires_at: Option<i64>,
     app_json: Option<String>,
+    limits_json: Option<String>,
 }
 
 fn parse_kind(s: &str) -> Result<SiteKind, ApiError> {
@@ -81,7 +84,7 @@ pub(crate) fn spec_pub(v: &SiteView) -> SiteSpec {
 
 async fn load(st: &AppState, name: &str) -> ApiResult<(i64, SiteView)> {
     site::site_name(name).map_err(|_| ApiError::not_found())?;
-    let row: SiteRow = sqlx::query_as("SELECT id, name, kind, php_version, www_redirect, upload_mb, max_exec_secs, created_at, ssl, cert_expires_at, app_json FROM sites WHERE name = ?")
+    let row: SiteRow = sqlx::query_as("SELECT id, name, kind, php_version, www_redirect, upload_mb, max_exec_secs, created_at, ssl, cert_expires_at, app_json, limits_json FROM sites WHERE name = ?")
         .bind(name)
         .fetch_optional(&st.db)
         .await?
@@ -107,6 +110,10 @@ async fn load(st: &AppState, name: &str) -> ApiResult<(i64, SiteView)> {
         ssl: row.ssl,
         cert_expires_at: row.cert_expires_at,
         app: row.app_json.as_deref().map(serde_json::from_str).transpose().map_err(|_| ApiError::internal("bad app in db"))?,
+        limits: match row.limits_json.as_deref() {
+            Some(j) => serde_json::from_str(j).map_err(|_| ApiError::internal("bad limits in db"))?,
+            None => ResourceLimits::default_for(kind),
+        },
     };
     Ok((row.id, view))
 }
@@ -122,6 +129,7 @@ fn spec_of(v: &SiteView) -> SiteSpec {
         max_exec_secs: v.max_exec_secs,
         ssl: v.ssl,
         app: v.app.clone(),
+        limits: Some(v.limits.clone()),
     }
 }
 
@@ -251,8 +259,12 @@ pub async fn create(State(st): State<AppState>, user: AuthUser, Json(req): Json<
         max_exec_secs: if req.kind.is_php() { 120 } else { 60 },
         ssl: false,
         app,
+        limits: Some(ResourceLimits::default_for(req.kind)),
     };
     spec.validate()?;
+    if spec.kind.is_app() {
+        crate::routes::limits::check_capacity(&st, &spec.name, spec.limits.as_ref().unwrap()).await?;
+    }
     let exists: Option<(i64,)> = sqlx::query_as("SELECT id FROM sites WHERE name = ?").bind(&spec.name).fetch_optional(&st.db).await?;
     if exists.is_some() {
         return Err(ApiError::bad_request("A project with this name already exists.").hint("Pick another name."));
@@ -269,7 +281,7 @@ pub async fn create(State(st): State<AppState>, user: AuthUser, Json(req): Json<
 
     let t = now();
     let mut tx = st.db.begin().await?;
-    let id = sqlx::query("INSERT INTO sites (name, kind, php_version, www_redirect, upload_mb, max_exec_secs, created_at, updated_at, app_json) VALUES (?,?,?,?,?,?,?,?,?)")
+    let id = sqlx::query("INSERT INTO sites (name, kind, php_version, www_redirect, upload_mb, max_exec_secs, created_at, updated_at, app_json, limits_json) VALUES (?,?,?,?,?,?,?,?,?,?)")
         .bind(&spec.name)
         .bind(kind_str(spec.kind))
         .bind(php_str(spec.php))
@@ -279,6 +291,7 @@ pub async fn create(State(st): State<AppState>, user: AuthUser, Json(req): Json<
         .bind(t)
         .bind(t)
         .bind(spec.app.as_ref().map(|a| serde_json::to_string(a).unwrap()))
+        .bind(spec.limits.as_ref().map(|l| serde_json::to_string(l).unwrap()))
         .execute(&mut *tx)
         .await?
         .last_insert_rowid();

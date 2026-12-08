@@ -28,6 +28,7 @@ fn spec(name: &str, kind: SiteKind, domain: &str) -> SiteSpec {
         max_exec_secs: 60,
         ssl: false,
         app: None,
+        limits: None,
     }
 }
 

@@ -94,6 +94,24 @@ pub enum AgentCommand {
     SetEnv { name: String, vars: Vec<(String, String)> },
     /// Download and verify a Node.js runtime from nodejs.org.
     InstallNode { version: NodeVersion },
+    /// Live use of RAM, CPU, processes and disk. The disk size is cached
+    /// for 10 minutes unless `refresh_disk`.
+    ResourceUsage { name: String, refresh_disk: bool },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ResourceUsage {
+    /// "cgroup" (systemd unit of an app) or "processes" (sum over the site user's processes).
+    pub source: String,
+    pub memory_bytes: u64,
+    pub cpu_percent: f64,
+    pub tasks: u64,
+    pub disk_bytes: Option<u64>,
+    pub disk_checked_at: Option<i64>,
+    /// Times the kernel killed the app for hitting the RAM limit (since start).
+    pub oom_kills: u64,
+    /// Time the app was held back by the CPU limit (since start).
+    pub cpu_throttled_usec: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,6 +185,7 @@ impl AgentCommand {
             AgentCommand::DeployStatus { .. } | AgentCommand::ListReleases { .. } | AgentCommand::AppStatus { .. }
             | AgentCommand::AppLogs { .. } | AgentCommand::GetEnv { .. } | AgentCommand::Deploy { .. } => 30,
             AgentCommand::AppControl { .. } | AgentCommand::SetEnv { .. } | AgentCommand::Rollback { .. } => 180,
+            AgentCommand::ResourceUsage { .. } => 120,
             AgentCommand::IssueCert { .. } | AgentCommand::InstallNode { .. } => 300,
             AgentCommand::ApplySite { .. } => 120,
             AgentCommand::RemoveSite { .. } | AgentCommand::CreateBackup { .. } | AgentCommand::RestoreBackup { .. } => 3600,
@@ -204,7 +223,7 @@ pub enum ServiceState {
     Unknown,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum AgentResponse {
     Pong { version: String },
@@ -220,6 +239,7 @@ pub enum AgentResponse {
     App { app: AppRunState },
     Logs { text: String },
     Env { vars: Vec<(String, String)> },
+    Usage { usage: ResourceUsage },
     Error { message: String },
 }
 

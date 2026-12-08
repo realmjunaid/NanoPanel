@@ -221,24 +221,6 @@ pub fn app_path(app: &AppSpec, release_dir: &str, runtimes: &str) -> String {
     p.join(":")
 }
 
-/// Limits used until Phase 5 makes them editable.
-pub struct Limits {
-    pub memory_max_mb: u32,
-    pub cpu_percent: u32,
-    pub tasks_max: u32,
-}
-
-impl Limits {
-    pub fn for_kind(kind: SiteKind) -> Limits {
-        match kind {
-            SiteKind::Bot => Limits { memory_max_mb: 256, cpu_percent: 25, tasks_max: 64 },
-            _ => Limits { memory_max_mb: 512, cpu_percent: 50, tasks_max: 256 },
-        }
-    }
-}
-
-/// The systemd unit for one slot of an app. `exec` is the resolved
-/// absolute program followed by its arguments.
 pub struct UnitCtx<'a> {
     /// Site home; empty means /home/np_<name>.
     pub home: &'a str,
@@ -253,7 +235,8 @@ impl Default for UnitCtx<'_> {
     }
 }
 
-pub fn render_unit(name: &str, kind: SiteKind, app: &AppSpec, slot: Slot, exec: &[String], limits: &Limits, ctx: &UnitCtx) -> String {
+/// Limits live in a drop-in (see `limits::ResourceLimits::render_dropin`).
+pub fn render_unit(name: &str, kind: SiteKind, app: &AppSpec, slot: Slot, exec: &[String], ctx: &UnitCtx) -> String {
     let user = crate::site::linux_user_for(name);
     let home = if ctx.home.is_empty() { format!("{}/{}", crate::site::HOME_ROOT, user) } else { ctx.home.to_string() };
     let workdir = if ctx.workdir.is_empty() { format!("{home}/current") } else { ctx.workdir.to_string() };
@@ -290,12 +273,8 @@ StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=np-{name}
 
-# limits (editable from Phase 5)
-MemoryMax={mem}M
+# limits: np-{name}-{slot}.service.d/50-limits.conf (Resources tab)
 MemorySwapMax=0
-CPUQuota={cpu}%
-TasksMax={tasks}
-LimitNOFILE=65536
 
 # sandbox
 NoNewPrivileges=yes
@@ -317,9 +296,6 @@ WantedBy=multi-user.target
 ",
         label = kind.label(),
         slot = slot.tag(),
-        mem = limits.memory_max_mb,
-        cpu = limits.cpu_percent,
-        tasks = limits.tasks_max,
         runtimes = ctx.runtimes,
     )
 }
@@ -409,16 +385,14 @@ mod tests {
     #[test]
     fn unit_is_escaped_and_sandboxed() {
         let exec = vec!["/opt/nanopanel/runtimes/node-22/bin/node".to_string(), "a \"b\" $HOME 100%".to_string(), "--port={port}".to_string()];
-        let u = render_unit("shop", SiteKind::Node, &app(), Slot::B, &exec, &Limits::for_kind(SiteKind::Node), &UnitCtx::default());
+        let u = render_unit("shop", SiteKind::Node, &app(), Slot::B, &exec, &UnitCtx::default());
         assert!(u.contains("ExecStart=\"/opt/nanopanel/runtimes/node-22/bin/node\" \"a \\\"b\\\" $$HOME 100%%\" \"--port=20002\""), "{u}");
         assert!(u.contains("User=np_shop"));
         assert!(u.contains("WorkingDirectory=/home/np_shop/current"));
         assert!(u.contains("Environment=PORT=20002"));
         assert!(u.contains("NoNewPrivileges=yes"));
-        assert!(u.contains("MemoryMax=512M"));
-        let bot = render_unit("bot1", SiteKind::Bot, &AppSpec { node: None, ..app() }, Slot::A, &exec, &Limits::for_kind(SiteKind::Bot), &UnitCtx::default());
+        let bot = render_unit("bot1", SiteKind::Bot, &AppSpec { node: None, ..app() }, Slot::A, &exec, &UnitCtx::default());
         assert!(!bot.contains("PORT="));
-        assert!(bot.contains("MemoryMax=256M"));
         assert!(bot.contains("/home/np_bot1/current/.venv/bin"));
     }
 

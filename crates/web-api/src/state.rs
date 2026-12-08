@@ -32,6 +32,8 @@ pub struct Inner {
     pub http: reqwest::Client,
     /// Base URL of the Telegram Bot API (overridable in tests).
     pub telegram_api: String,
+    /// Last alert time per key, so the same alert is not sent over and over.
+    pub alerts_sent: Mutex<HashMap<String, i64>>,
 }
 
 impl std::ops::Deref for AppState {
@@ -59,6 +61,7 @@ impl AppState {
                 allowlist,
                 http,
                 telegram_api: "https://api.telegram.org".into(),
+            alerts_sent: Mutex::new(HashMap::new()),
             }),
         })
     }

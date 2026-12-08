@@ -8,12 +8,13 @@ import { KindIcon } from "../components/KindIcon";
 import { DnsRecordsButton } from "../components/DnsRecords";
 import { cn, formatBytes, formatTime, timeAgo } from "../lib/utils";
 import { AppOverview, AppSettings, Deploy, Environment, Logs } from "./AppTabs";
+import { Resources } from "./Resources";
 
-type Tab = "Overview" | "Deploy" | "Environment" | "Logs" | "Domains" | "Backups" | "Settings";
+type Tab = "Overview" | "Deploy" | "Environment" | "Logs" | "Domains" | "Resources" | "Backups" | "Settings";
 function tabsFor(site: Site): Tab[] {
-  if (site.kind === "bot") return ["Overview", "Deploy", "Environment", "Logs", "Backups", "Settings"];
-  if (isApp(site.kind)) return ["Overview", "Deploy", "Environment", "Logs", "Domains", "Backups", "Settings"];
-  return ["Overview", "Domains", "Backups", "Settings"];
+  if (site.kind === "bot") return ["Overview", "Deploy", "Environment", "Logs", "Resources", "Backups", "Settings"];
+  if (isApp(site.kind)) return ["Overview", "Deploy", "Environment", "Logs", "Domains", "Resources", "Backups", "Settings"];
+  return ["Overview", "Domains", "Resources", "Backups", "Settings"];
 }
 
 function Dns({ site }: { site: Site }) {
@@ -293,6 +294,7 @@ export function ProjectPage({ name }: { name: string }) {
       {tab === "Environment" && site.app && <Environment site={site} />}
       {tab === "Logs" && site.app && <Logs site={site} />}
       {tab === "Domains" && <Domains site={site} />}
+      {tab === "Resources" && <Resources site={site} />}
       {tab === "Backups" && <Backups site={site} />}
       {tab === "Settings" && <Settings key={site.name + site.www_redirect + site.php + JSON.stringify(site.app)} site={site} />}
     </>

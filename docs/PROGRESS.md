@@ -102,3 +102,28 @@ Needs a real VPS: real Let's Encrypt issuance and renewal.
 Fixed on the way: the agent unit had `ProtectHome=read-only`, which would
 have blocked creating sites on a real server.
 Needs a real VPS: `systemd-run` builds, real units, nodejs.org download.
+
+## Phase 5: done (2026-12-09)
+- Resources tab on every project: presets Tiny / Small / Medium / Large /
+  Unlimited plus Custom; defaults bots Tiny, Node/Python/static Small,
+  WordPress/Laravel Medium.
+- Apps (Node, Python, bots): limits in a systemd drop-in
+  `np-<name>-{a,b}.service.d/50-limits.conf` (MemoryMax, MemoryHigh = 90%,
+  MemorySwapMax=0, CPUQuota, TasksMax, IOWeight, LimitNOFILE) and applied to
+  the running unit at once with `systemctl set-property --runtime`.
+  Separate build limits (RAM, CPU, timeout) for install/build steps.
+- PHP sites: OLS per-site PHP process limits (memSoft/HardLimit,
+  procSoft/HardLimit, PHP_LSAPI_CHILDREN). The UI explains that these are per
+  PHP process because all sites share one OLS.
+- RAM guard: app RAM limits added up may not exceed server RAM minus a
+  reserve (25%, 256 MB-2 GB) for the system; a warning when CPU limits add up
+  to more than the cores.
+- Live usage next to each limit (RAM, CPU, processes, disk), from the app's
+  cgroup or summed over the site user's processes; disk walk cached 10 min.
+  OOM kills and CPU throttling are shown.
+- Alerts every 5 minutes (Telegram, repeated at most every 6 hours): OOM
+  kill, RAM at 80% of the limit, disk at 80% and 100% of the quota.
+- Tests: presets/ranges/drop-in rendering, OLS values, agent applies
+  drop-ins and set-property, usage, RAM guard through the API, Playwright.
+
+Needs a real VPS: cgroup numbers from real units, OLS limits.

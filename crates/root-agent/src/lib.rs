@@ -8,6 +8,7 @@ pub mod apps;
 pub mod host;
 pub mod sites;
 pub mod testing;
+pub mod usage;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -84,11 +85,12 @@ pub struct Agent {
     pub lock: tokio::sync::Mutex<()>,
     /// Sites with a deploy running in the background.
     pub deploys: std::sync::Mutex<std::collections::HashSet<String>>,
+    pub disk_cache: usage::DiskCache,
 }
 
 impl Agent {
     pub fn new(ops: Arc<dyn SystemOps>, host: Arc<dyn host::Host>, paths: sites::Paths) -> Arc<Agent> {
-        Arc::new(Agent { ops, host, paths, lock: tokio::sync::Mutex::new(()), deploys: Default::default() })
+        Arc::new(Agent { ops, host, paths, lock: tokio::sync::Mutex::new(()), deploys: Default::default(), disk_cache: Default::default() })
     }
 }
 
@@ -131,6 +133,14 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
             let a = agent.clone();
             blocking(move || match apps::status(a.host.as_ref(), &a.paths, &name) {
                 Ok(app) => AgentResponse::App { app },
+                Err(message) => AgentResponse::Error { message },
+            })
+            .await
+        }
+        AgentCommand::ResourceUsage { name, refresh_disk } => {
+            let a = agent.clone();
+            blocking(move || match usage::usage(a.host.as_ref(), &a.paths, &a.disk_cache, &name, refresh_disk) {
+                Ok(usage) => AgentResponse::Usage { usage },
                 Err(message) => AgentResponse::Error { message },
             })
             .await

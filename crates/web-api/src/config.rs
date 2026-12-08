@@ -28,6 +28,9 @@ pub struct Config {
     /// Where deploy zips are stored for the agent. Default: <data_dir>/uploads.
     #[serde(default)]
     pub uploads_dir: Option<PathBuf>,
+    /// Pretend the server has this much RAM (tests only).
+    #[serde(default)]
+    pub ram_mb_override: Option<u64>,
 }
 
 fn default_listen() -> SocketAddr { "0.0.0.0:8443".parse().unwrap() }
@@ -56,6 +59,7 @@ impl Config {
             allowed_ips: vec![],
             public_ips: vec![],
             uploads_dir: None,
+            ram_mb_override: None,
         }
     }
 

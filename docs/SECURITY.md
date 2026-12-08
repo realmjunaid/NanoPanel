@@ -97,3 +97,14 @@ inline styles (needed for progress bars).
 - `.env` is 0600 owned by the site user; the audit log records variable
   names only, never values.
 - Node.js downloads are HTTPS-only and checked against SHASUMS256.txt.
+
+## Resource limits (Phase 5)
+- Limits are typed numbers with ranges, checked in the panel and again in
+  the agent; they reach systemd only as `Key=Value` properties written by
+  the agent (no shell).
+- App RAM limits cannot add up to more than the server RAM minus the system
+  reserve, so one app cannot starve MariaDB, Nginx or the panel.
+- Swap is off for apps (`MemorySwapMax=0`) so a leak hits the limit instead
+  of slowing the whole server.
+- PHP under one shared OLS has no per-site cgroup: limits are per PHP
+  process and per number of processes (documented in the UI).

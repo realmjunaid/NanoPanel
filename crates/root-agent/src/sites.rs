@@ -27,6 +27,8 @@ pub struct Paths {
     /// Zip uploads written by the web panel.
     pub uploads: PathBuf,
     pub deploy_logs: PathBuf,
+    /// cgroup v2 folder of system services.
+    pub cgroup_root: PathBuf,
 }
 
 impl Paths {
@@ -44,6 +46,7 @@ impl Paths {
             runtimes: nanopanel_core::app::RUNTIMES_DIR.into(),
             uploads: "/var/lib/nanopanel/uploads".into(),
             deploy_logs: "/var/log/nanopanel/deploys".into(),
+            cgroup_root: "/sys/fs/cgroup/system.slice".into(),
         }
     }
     fn nginx_conf(&self, name: &str) -> PathBuf {
@@ -365,6 +368,9 @@ pub fn apply_site(host: &dyn Host, paths: &Paths, spec: &SiteSpec) -> R<String> 
             let _ = apply_nginx(host, paths, &paths.nginx_conf(&spec.name), previous.as_ref().map(site::render_nginx).as_deref());
             return Err(e);
         }
+    }
+    if spec.kind.is_app() {
+        crate::apps::apply_limits(host, paths, spec)?;
     }
     save_spec(paths, spec)?;
     Ok(format!("Site {} is configured.", spec.name))

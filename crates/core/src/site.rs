@@ -117,6 +117,9 @@ pub struct SiteSpec {
     /// Runtime, commands and ports for Node/Python/bot sites.
     #[serde(default)]
     pub app: Option<crate::app::AppSpec>,
+    /// None means the defaults for the kind.
+    #[serde(default)]
+    pub limits: Option<crate::limits::ResourceLimits>,
 }
 
 impl SiteSpec {
@@ -129,6 +132,10 @@ impl SiteSpec {
     pub fn home(&self) -> String {
         format!("{HOME_ROOT}/{}", self.linux_user())
     }
+    pub fn limits(&self) -> crate::limits::ResourceLimits {
+        self.limits.clone().unwrap_or_else(|| crate::limits::ResourceLimits::default_for(self.kind))
+    }
+
     pub fn primary(&self) -> &str {
         self.domains.first().map(String::as_str).unwrap_or("")
     }
@@ -161,6 +168,9 @@ impl SiteSpec {
             (false, Some(_)) => return Err(ValidationError::Other("this site type has no app settings".into())),
             (true, Some(a)) => a.validate(self.kind)?,
             _ => {}
+        }
+        if let Some(l) = &self.limits {
+            l.validate()?;
         }
         for d in &self.domains {
             validate::domain(d)?;
@@ -331,6 +341,7 @@ pub fn render_nginx(spec: &SiteSpec) -> String {
 /// OpenLiteSpeed per-site vhost config (vhconf.conf).
 pub fn render_ols_vhost(spec: &SiteSpec) -> String {
     let user = spec.linux_user();
+    let lim = spec.limits();
     let php = spec.php.unwrap_or(PhpVersion::Php83);
     let mut aliases = spec.domains[1..].to_vec();
     if let Some(w) = spec.www_domain() {
@@ -363,8 +374,8 @@ accesslog $VH_ROOT/logs/ols-access.log {{
 extprocessor np_{name} {{
   type                    lsapi
   address                 UDS://tmp/lshttpd/np_{name}.sock
-  maxConns                10
-  env                     PHP_LSAPI_CHILDREN=10
+  maxConns                {children}
+  env                     PHP_LSAPI_CHILDREN={children}
   env                     LSAPI_AVOID_FORK=200M
   initTimeout             60
   retryTimeout            0
@@ -376,10 +387,10 @@ extprocessor np_{name} {{
   instances               1
   extUser                 {user}
   extGroup                {user}
-  memSoftLimit            512M
-  memHardLimit            768M
-  procSoftLimit           400
-  procHardLimit           500
+  memSoftLimit            {mem_soft}
+  memHardLimit            {mem_hard}
+  procSoftLimit           {proc_soft}
+  procHardLimit           {proc_hard}
 }}
 
 scripthandler  {{
@@ -398,6 +409,11 @@ rewrite  {{
 }}
 ",
         docroot = spec.kind.docroot(),
+        children = lim.php_children(),
+        mem_soft = if lim.memory_mb == 0 { "2047M".to_string() } else { format!("{}M", lim.memory_high_mb()) },
+        mem_hard = if lim.memory_mb == 0 { "2047M".to_string() } else { format!("{}M", lim.memory_mb) },
+        proc_soft = if lim.tasks == 0 { 1000 } else { lim.tasks * 9 / 10 },
+        proc_hard = if lim.tasks == 0 { 1000 } else { lim.tasks },
         primary = spec.primary(),
         name = spec.name,
         lsphp = php.lsphp(),
@@ -476,6 +492,7 @@ mod tests {
             max_exec_secs: 120,
             ssl: false,
             app: None,
+            limits: None,
         }
     }
 
@@ -533,6 +550,14 @@ mod tests {
         assert!(c.contains("/usr/local/lsws/lsphp83/bin/lsphp"));
         assert!(c.contains("vhAliases                 alias.example.org, www.example.com"));
         assert!(c.contains("upload_max_filesize 64M"));
+        // Medium by default for PHP; limits follow the Resources tab
+        assert!(c.contains("memHardLimit            1024M"), "{c}");
+        let mut s = spec(SiteKind::Wordpress);
+        s.limits = Some(crate::limits::ResourceLimits::preset(crate::limits::Preset::Tiny));
+        let c = render_ols_vhost(&s);
+        assert!(c.contains("memHardLimit            256M"));
+        assert!(c.contains("PHP_LSAPI_CHILDREN=2"));
+        assert!(c.contains("procHardLimit           64"));
     }
 
     #[test]
@@ -581,6 +606,7 @@ mod ssl_tests {
             max_exec_secs: 60,
             ssl,
             app: None,
+            limits: None,
         }
     }
 

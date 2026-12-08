@@ -19,7 +19,7 @@ use axum::routing::{delete, get, post};
 use axum::Router;
 use tower_http::limit::RequestBodyLimitLayer;
 
-use crate::routes::{apps, auth as a, server as s, settings as cfg, setup, sites, ssl};
+use crate::routes::{apps, auth as a, limits, server as s, settings as cfg, setup, sites, ssl};
 use crate::state::AppState;
 
 pub fn router(st: AppState) -> Router {
@@ -62,6 +62,8 @@ pub fn router(st: AppState) -> Router {
         .route("/sites/{name}/logs", get(apps::logs))
         .route("/sites/{name}/env", get(apps::get_env).put(apps::put_env))
         .route("/runtimes/node", post(apps::install_node))
+        .route("/sites/{name}/limits", get(limits::get).put(limits::put))
+        .route("/sites/{name}/usage", get(limits::usage))
         .layer(RequestBodyLimitLayer::new(1024 * 1024))
         // zip uploads: streamed to disk, checked against the limit while reading
         .merge(
@@ -99,6 +101,15 @@ pub fn spawn_background(st: AppState) {
         loop {
             iv.tick().await;
             routes::ssl::check_expiry(&s2).await;
+        }
+    });
+    let s3 = st.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(120)).await;
+        let mut iv = tokio::time::interval(std::time::Duration::from_secs(300));
+        loop {
+            iv.tick().await;
+            routes::limits::check_all(&s3).await;
         }
     });
     tokio::spawn(async move {

@@ -17,12 +17,12 @@ fn port_base() -> u16 {
     20000 + (std::process::id() % 400) as u16 * 20
 }
 
-fn setup() -> (tempfile::TempDir, Arc<Agent>) {
+fn setup() -> (tempfile::TempDir, Arc<Agent>, Arc<FakeHost>) {
     let d = tempfile::tempdir().unwrap();
     let paths = temp_paths(d.path(), false);
     link_system_node(&paths);
-    let h = FakeHost::with_paths(false, &paths);
-    (d, Agent::new(Arc::new(Systemd), Arc::new(h), paths))
+    let h = Arc::new(FakeHost::with_paths(false, &paths));
+    (d, Agent::new(Arc::new(Systemd), h.clone(), paths), h)
 }
 
 fn node_spec(name: &str, port: u16, start: &str) -> SiteSpec {
@@ -45,6 +45,7 @@ fn node_spec(name: &str, port: u16, start: &str) -> SiteSpec {
             health_path: "/health".into(),
             active: Slot::A,
         }),
+        limits: None,
     }
 }
 
@@ -106,7 +107,7 @@ fn get(port: u16) -> String {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn node_deploy_switch_rollback_env_remove() {
-    let (_d, agent) = setup();
+    let (_d, agent, host) = setup();
     let p = port_base();
     let spec = node_spec("shop", p, "node server.js");
     sites::apply_site(agent.host.as_ref(), &agent.paths, &spec).unwrap();
@@ -171,6 +172,21 @@ async fn node_deploy_switch_rollback_env_remove() {
     assert!(get(p).contains("v1"));
     let AgentResponse::Logs { .. } = handle(AgentCommand::AppLogs { name: "shop".into(), lines: 50 }, &agent).await else { panic!() };
 
+    // limits: drop-in rewritten and applied to the running unit without a restart
+    let mut s2 = sites::load_specs(&agent.paths).into_iter().find(|s| s.name == "shop").unwrap();
+    let mut l = nanopanel_core::limits::ResourceLimits::preset(nanopanel_core::limits::Preset::Tiny);
+    l.memory_mb = 128;
+    s2.limits = Some(l);
+    sites::apply_site(agent.host.as_ref(), &agent.paths, &s2).unwrap();
+    let d = std::fs::read_to_string(agent.paths.systemd_dir.join("np-shop-a.service.d/50-limits.conf")).unwrap();
+    assert!(d.contains("MemoryMax=128M"), "{d}");
+    let calls = host.calls.lock().unwrap().clone();
+    assert!(calls.iter().any(|c| c.starts_with("Systemctl set-property --runtime np-shop-a.service MemoryMax=128M")), "{calls:?}");
+    let AgentResponse::Usage { usage } = handle(AgentCommand::ResourceUsage { name: "shop".into(), refresh_disk: true }, &agent).await else { panic!() };
+    assert_eq!(usage.source, "processes");
+    assert!(usage.disk_bytes.unwrap() > 0);
+    assert!(usage.memory_bytes > 0);
+
     // env change restarts the app
     let r = handle(AgentCommand::SetEnv { name: "shop".into(), vars: vec![("GREETING".into(), "hello".into())] }, &agent).await;
     assert!(matches!(&r, AgentResponse::Done { message } if message.contains("restarted")), "{r:?}");
@@ -200,7 +216,7 @@ async fn python_bot_runs_in_venv() {
     if !std::path::Path::new("/usr/bin/python3").exists() {
         return;
     }
-    let (_d, agent) = setup();
+    let (_d, agent, _host) = setup();
     let spec = SiteSpec {
         name: "bot1".into(),
         kind: SiteKind::Bot,
@@ -220,8 +236,11 @@ async fn python_bot_runs_in_venv() {
             health_path: "/".into(),
             active: Slot::A,
         }),
+        limits: None,
     };
     sites::apply_site(agent.host.as_ref(), &agent.paths, &spec).unwrap();
+    let dropin = std::fs::read_to_string(agent.paths.systemd_dir.join("np-bot1-a.service.d/50-limits.conf")).unwrap();
+    assert!(dropin.contains("MemoryMax=256M"), "bots default to Tiny: {dropin}");
     assert!(!agent.paths.nginx_conf_dir.join("np-bot1.conf").exists(), "bots have no web config");
     let bot = "import sys, time\nprint('bot started from', sys.prefix, flush=True)\nwhile True:\n    time.sleep(1)\n";
     let up = make_zip(&agent.paths, &[("bot.py", bot)], None);

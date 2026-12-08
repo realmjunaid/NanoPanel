@@ -96,6 +96,18 @@ export interface Site {
   upload_mb: number; max_exec_secs: number; primary_domain: string; domains: DomainView[];
   linux_user: string; home: string; created_at: number; ssl: boolean; cert_expires_at: number | null;
   app: AppSpec | null;
+  limits: ResourceLimits;
+}
+export type Preset = "tiny" | "small" | "medium" | "large" | "unlimited" | "custom";
+export interface ResourceLimits {
+  preset: Preset; memory_mb: number; cpu_percent: number; tasks: number; nofile: number; io_weight: number; disk_mb: number;
+  build_memory_mb: number; build_cpu_percent: number; build_timeout_secs: number;
+}
+export interface Capacity { ram_total_mb: number; reserve_mb: number; other_apps_mb: number; available_mb: number; cpu_cores: number; other_apps_cpu_percent: number }
+export interface LimitsView { limits: ResourceLimits; defaults: ResourceLimits; presets: ResourceLimits[]; capacity: Capacity; per_process: boolean }
+export interface ResourceUsage {
+  source: string; memory_bytes: number; cpu_percent: number; tasks: number; disk_bytes: number | null; disk_checked_at: number | null;
+  oom_kills: number; cpu_throttled_usec: number;
 }
 export interface CertInfo { exists: boolean; not_after: number | null; names: string[] }
 export interface SslView { ssl: boolean; cert: CertInfo; missing: string[]; cloudflare_available: boolean }

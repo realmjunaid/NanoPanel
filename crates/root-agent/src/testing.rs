@@ -352,6 +352,7 @@ pub fn temp_paths(root: &Path, ols: bool) -> Paths {
         runtimes: p("runtimes"),
         uploads: p("uploads"),
         deploy_logs: p("log/deploys"),
+        cgroup_root: p("cgroup"),
     };
     std::fs::create_dir_all(&paths.uploads).unwrap();
     std::fs::create_dir_all(&paths.home_root).unwrap();
