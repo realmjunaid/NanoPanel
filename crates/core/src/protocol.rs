@@ -109,6 +109,9 @@ pub enum AgentCommand {
     /// Live use of RAM, CPU, processes and disk. The disk size is cached
     /// for 10 minutes unless `refresh_disk`.
     ResourceUsage { name: String, refresh_disk: bool },
+    /// One monitoring sample of every project: cumulative CPU time, RAM,
+    /// app state and the Nginx traffic since the previous sample.
+    MetricsSample,
     DbServerStatus,
     /// apt-get install mariadb-server, tuned to the server's RAM.
     InstallMariadb,
@@ -248,7 +251,7 @@ impl AgentCommand {
             AgentCommand::DeployStatus { .. } | AgentCommand::ListReleases { .. } | AgentCommand::AppStatus { .. }
             | AgentCommand::AppLogs { .. } | AgentCommand::GetEnv { .. } | AgentCommand::Deploy { .. } => 30,
             AgentCommand::AppControl { .. } | AgentCommand::SetEnv { .. } | AgentCommand::Rollback { .. } => 180,
-            AgentCommand::ResourceUsage { .. } => 120,
+            AgentCommand::ResourceUsage { .. } | AgentCommand::MetricsSample => 120,
             AgentCommand::DbServerStatus | AgentCommand::ListDatabases { .. } | AgentCommand::DbTables { .. } => 30,
             AgentCommand::CreateDatabase { .. } | AgentCommand::SetDbPassword { .. } => 60,
             AgentCommand::InstallMariadb | AgentCommand::InstallWordPress { .. } | AgentCommand::WpCli { .. } => 900,
@@ -281,6 +284,26 @@ pub struct WebStack {
     pub python: bool,
 }
 
+/// Monitoring sample of one project. Counters (`cpu_usec`, `restarts`) are
+/// cumulative; traffic counts cover the time since the agent's previous sample.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SiteSample {
+    pub name: String,
+    pub cpu_usec: u64,
+    pub memory_bytes: u64,
+    pub tasks: u64,
+    pub disk_bytes: Option<u64>,
+    /// Apps with a live release only.
+    pub app_state: Option<ServiceState>,
+    /// Times systemd restarted the app unit after a crash.
+    pub restarts: u64,
+    /// When the app unit last started (unix time).
+    pub since: Option<i64>,
+    pub requests: u64,
+    pub bytes_out: u64,
+    pub errors_5xx: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ServiceState {
@@ -309,6 +332,7 @@ pub enum AgentResponse {
     Logs { text: String },
     Env { vars: Vec<(String, String)> },
     Usage { usage: ResourceUsage },
+    Samples { samples: Vec<SiteSample> },
     DbServer { server: DbServer },
     Databases { dbs: Vec<DbInfo> },
     Tables { tables: Vec<TableInfo> },

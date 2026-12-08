@@ -9,6 +9,7 @@ pub mod databases;
 pub mod files;
 pub mod fsops;
 pub mod host;
+pub mod metrics;
 pub mod sites;
 pub mod testing;
 pub mod usage;
@@ -90,11 +91,12 @@ pub struct Agent {
     /// Sites with a deploy running in the background.
     pub deploys: std::sync::Mutex<std::collections::HashSet<String>>,
     pub disk_cache: usage::DiskCache,
+    pub log_cursors: metrics::LogCursors,
 }
 
 impl Agent {
     pub fn new(ops: Arc<dyn SystemOps>, host: Arc<dyn host::Host>, paths: sites::Paths) -> Arc<Agent> {
-        Arc::new(Agent { ops, host, paths, lock: tokio::sync::Mutex::new(()), deploys: Default::default(), disk_cache: Default::default() })
+        Arc::new(Agent { ops, host, paths, lock: tokio::sync::Mutex::new(()), deploys: Default::default(), disk_cache: Default::default(), log_cursors: Default::default() })
     }
 }
 
@@ -148,6 +150,10 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
                 Err(message) => AgentResponse::Error { message },
             })
             .await
+        }
+        AgentCommand::MetricsSample => {
+            let a = agent.clone();
+            blocking(move || AgentResponse::Samples { samples: metrics::sample_all(a.host.as_ref(), &a.paths, &a.disk_cache, &a.log_cursors) }).await
         }
         AgentCommand::DbServerStatus => {
             let a = agent.clone();

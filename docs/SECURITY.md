@@ -162,3 +162,11 @@ inline styles (needed for progress bars).
 - A requested commit is looked up in the chosen repository before anything
   is downloaded. Downloads are capped at 500 MB and go through the normal
   zip deploy (Zip Slip and symlink checks, build as the site user).
+
+## Monitoring (Phase 9)
+- One new agent command, `MetricsSample`, with no arguments: it reads
+  cgroup files, /proc, `systemctl show` of the site's own unit and the
+  site's Nginx access log (opened with O_NOFOLLOW, regular files only, at
+  most 32 MB per sample). It changes nothing.
+- History lives in the panel database; deleting a project deletes its
+  history. Charts and tables only show numbers, no log lines or IPs.

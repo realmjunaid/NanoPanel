@@ -30,7 +30,7 @@ fn read_u64(p: &Path) -> Option<u64> {
     fs::read_to_string(p).ok()?.trim().parse().ok()
 }
 
-fn keyed(p: &Path, key: &str) -> Option<u64> {
+pub(crate) fn keyed(p: &Path, key: &str) -> Option<u64> {
     fs::read_to_string(p).ok()?.lines().find_map(|l| {
         let (k, v) = l.split_once(' ')?;
         (k == key).then(|| v.trim().parse().ok()).flatten()
@@ -55,7 +55,7 @@ pub fn disk_bytes(dir: &Path) -> u64 {
 }
 
 /// Sum over processes owned by `uid`: (rss bytes, threads, cpu ticks).
-fn proc_sample(uid: u32) -> (u64, u64, u64) {
+pub(crate) fn proc_sample(uid: u32) -> (u64, u64, u64) {
     let (mut rss, mut threads, mut ticks) = (0, 0, 0);
     let Ok(rd) = fs::read_dir("/proc") else { return (0, 0, 0) };
     for e in rd.flatten() {
@@ -115,20 +115,24 @@ pub fn usage(host: &dyn Host, paths: &Paths, cache: &DiskCache, name: &str, refr
     }
     u.cpu_percent = (u.cpu_percent * 10.0).round() / 10.0;
 
-    let home = paths.home_root.join(spec.linux_user());
+    let (bytes, at) = cached_disk(paths, cache, name, &spec.linux_user(), refresh_disk);
+    u.disk_bytes = Some(bytes);
+    u.disk_checked_at = Some(at);
+    Ok(u)
+}
+
+/// Disk use of the site's home folder, measured at most every 10 minutes.
+pub(crate) fn cached_disk(paths: &Paths, cache: &DiskCache, name: &str, user: &str, refresh: bool) -> (u64, i64) {
     let cached = cache.0.lock().unwrap().get(name).copied();
-    let (bytes, at) = match cached {
-        Some((b, t)) if !refresh_disk && now() - t < DISK_CACHE_SECS => (b, t),
+    match cached {
+        Some((b, t)) if !refresh && now() - t < DISK_CACHE_SECS => (b, t),
         _ => {
-            let b = disk_bytes(&home);
+            let b = disk_bytes(&paths.home_root.join(user));
             let t = now();
             cache.0.lock().unwrap().insert(name.to_string(), (b, t));
             (b, t)
         }
-    };
-    u.disk_bytes = Some(bytes);
-    u.disk_checked_at = Some(at);
-    Ok(u)
+    }
 }
 
 #[cfg(test)]

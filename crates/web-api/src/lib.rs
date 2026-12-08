@@ -7,6 +7,7 @@ pub mod config;
 pub mod crypto;
 pub mod db;
 pub mod error;
+pub mod monitoring;
 pub mod netinfo;
 pub mod ratelimit;
 pub mod routes;
@@ -19,7 +20,7 @@ use axum::routing::{delete, get, post};
 use axum::Router;
 use tower_http::limit::RequestBodyLimitLayer;
 
-use crate::routes::{apps, auth as a, cron, databases as dbs, files, github as gh, limits, server as s, settings as cfg, setup, sites, ssl};
+use crate::routes::{apps, auth as a, cron, databases as dbs, files, github as gh, limits, monitoring as mon, server as s, settings as cfg, setup, sites, ssl};
 use crate::state::AppState;
 
 pub fn router(st: AppState) -> Router {
@@ -64,6 +65,9 @@ pub fn router(st: AppState) -> Router {
         .route("/runtimes/node", post(apps::install_node))
         .route("/sites/{name}/limits", get(limits::get).put(limits::put))
         .route("/sites/{name}/usage", get(limits::usage))
+        .route("/sites/{name}/metrics", get(mon::site))
+        .route("/monitoring/server", get(mon::server))
+        .route("/monitoring/sites", get(mon::sites))
         .route("/databases", get(dbs::all))
         .route("/databases/server", get(dbs::server).post(dbs::install_server))
         .route("/sites/{name}/databases", get(dbs::list).post(dbs::create))
@@ -132,6 +136,15 @@ pub fn spawn_background(st: AppState) {
         loop {
             iv.tick().await;
             routes::ssl::check_expiry(&s2).await;
+        }
+    });
+    let s4 = st.clone();
+    tokio::spawn(async move {
+        let mut iv = tokio::time::interval(std::time::Duration::from_secs(monitoring::interval_secs(&s4)));
+        iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            iv.tick().await;
+            monitoring::tick(&s4).await;
         }
     });
     let s3 = st.clone();

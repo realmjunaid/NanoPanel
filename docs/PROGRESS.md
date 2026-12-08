@@ -197,3 +197,26 @@ OLS log paths.
   Playwright (connect, pick, deploy two commits).
 
 Needs a real VPS: real GitHub tokens and codeload downloads.
+
+## Phase 9: done (2026-12-09)
+- Monitoring page: server CPU, RAM, network in/out, disk and load charts
+  for the last 1h, 6h, 24h, 7d or 30d. Each chart has a crosshair tooltip
+  and a table view. Projects table: status, uptime, CPU, RAM, disk,
+  requests, 5xx errors and traffic over 24h, crash restarts.
+- Project Resources tab: History charts (CPU, RAM, requests and 5xx,
+  bandwidth, disk) with the project's limit or quota drawn as a dashed line.
+- How: every 30 seconds the panel samples /proc (server) and asks the
+  agent for one `MetricsSample` of all projects: cgroup or per-user CPU
+  time and RAM, the app unit's state and NRestarts, and new lines of the
+  site's Nginx access log (read from where the last sample stopped,
+  rotation-safe). Samples are kept 24 hours, hourly averages 30 days.
+- Telegram alerts (in addition to Phase 5 limit alerts): app crashed and
+  was restarted, app down (service failed) and running again, a system
+  service failed, server disk 90% full. Stopping an app on purpose does
+  not alert.
+- Tests: access log counting (escaped quotes, half lines, rotation), alert
+  rules, API ranges and rollup, Playwright (charts, tooltip, table view,
+  per-project history).
+
+Needs a real VPS: NRestarts and cgroup CPU counters of real units, the
+Nginx log format of the installed config (default `combined`).

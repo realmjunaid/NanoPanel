@@ -443,6 +443,8 @@ pub async fn delete(State(st): State<AppState>, user: AuthUser, Path(name): Path
     audit::record(&st.db, Entry { actor: &user.username, action: "site.delete", target: &name, ip: &user.ip, ok: r.is_ok(), detail: r.as_ref().err().map(|e| e.message.as_str()).unwrap_or("backup taken first") }).await;
     r?;
     sqlx::query("DELETE FROM sites WHERE id = ?").bind(id).execute(&st.db).await?;
+    sqlx::query("DELETE FROM metrics WHERE site_id = ?").bind(id).execute(&st.db).await?;
+    sqlx::query("DELETE FROM metrics_hourly WHERE site_id = ?").bind(id).execute(&st.db).await?;
     telegram::alert(&st, format!("Project {name} was deleted by {}. A backup was taken first.", user.username));
     Ok(Json(serde_json::json!({ "ok": true })))
 }

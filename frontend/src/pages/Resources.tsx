@@ -5,6 +5,7 @@ import { Cpu, Gauge, HardDrive, Info, MemoryStick, RefreshCw, Workflow } from "l
 import { api, isApp, type LimitsView, type Preset, type ResourceLimits, type ResourceUsage, type Site } from "../lib/api";
 import { Badge, Button, Card, CardTitle, ErrorBox, Field, Input, Meter, Skeleton, useToast } from "../components/ui";
 import { cn, formatBytes, timeAgo } from "../lib/utils";
+import { SiteCharts } from "./Monitoring";
 
 const PRESET_LABEL: Record<Preset, string> = { tiny: "Tiny", small: "Small", medium: "Medium", large: "Large", unlimited: "Unlimited", custom: "Custom" };
 
@@ -81,6 +82,7 @@ export function Resources({ site }: { site: Site }) {
   const app = isApp(site.kind);
   return (
     <div className="grid gap-6 lg:grid-cols-2">
+      <SiteCharts site={site} />
       <Usage site={site} />
       <Card>
         <CardTitle>Limits</CardTitle>

@@ -31,6 +31,9 @@ pub struct Config {
     /// GitHub REST API base URL (tests point it at a stand-in).
     #[serde(default)]
     pub github_api: Option<String>,
+    /// Seconds between monitoring samples (default 30).
+    #[serde(default)]
+    pub metrics_interval_secs: Option<u64>,
     /// Pretend the server has this much RAM (tests only).
     #[serde(default)]
     pub ram_mb_override: Option<u64>,
@@ -64,6 +67,7 @@ impl Config {
             uploads_dir: None,
             ram_mb_override: None,
             github_api: None,
+            metrics_interval_secs: None,
         }
     }
 

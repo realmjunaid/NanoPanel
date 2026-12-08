@@ -14,6 +14,9 @@
   --border: #e6e6ea;
   --muted: #6b6b76;
   --fg: #111114;
+  /* chart series, validated categorical slots 1 and 2 */
+  --series-1: #257de0;
+  --series-2: #f47230;
 }
 .dark {
   --bg: #0b0b0d;
@@ -21,6 +24,8 @@
   --border: #26262c;
   --muted: #9a9aa5;
   --fg: #f2f2f4;
+  --series-1: #338ced;
+  --series-2: #e76624;
 }
 
 html, body, #root { height: 100%; }

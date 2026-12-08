@@ -131,3 +131,13 @@ export type WpAction =
   | { action: "plugin_update_all" }
   | { action: "reset_password"; user: string; password: string };
 export interface OkMsg { ok: boolean; message: string }
+
+// Phase 9: monitoring
+export interface MetricSeries {
+  range: string; step: number; ts: number[];
+  cpu: number[]; mem: number[]; disk: (number | null)[]; net_rx: number[]; net_tx: number[]; load1: number[]; tasks: number[];
+  requests: number[]; bandwidth: number[]; errors: number[]; up: (number | null)[];
+}
+export interface SiteLatest { name: string; cpu: number; memory_bytes: number; disk_bytes: number | null; tasks: number; app_state: ServiceState | null; restarts: number; since: number | null; at: number }
+export interface SiteOverview { name: string; kind: SiteKind; latest: SiteLatest | null; requests_24h: number; errors_24h: number; bytes_24h: number; uptime_24h: number | null }
+export interface MonitoringOverview { interval_secs: number; sites: SiteOverview[] }

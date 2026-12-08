@@ -5,6 +5,7 @@ pub mod cron;
 pub mod files;
 pub mod github;
 pub mod limits;
+pub mod monitoring;
 pub mod server;
 pub mod settings;
 pub mod setup;

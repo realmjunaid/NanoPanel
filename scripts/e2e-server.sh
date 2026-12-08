@@ -17,6 +17,7 @@ agent_socket = "$DIR/run/agent.sock"
 insecure_http = true
 uploads_dir = "$DIR/sys/uploads"
 github_api = "http://127.0.0.1:18555"
+metrics_interval_secs = 2
 CFG
 cd "$ROOT"
 cargo build -q -p nanopanel-web-api -p nanopanel-root-agent

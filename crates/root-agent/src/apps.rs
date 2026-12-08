@@ -382,7 +382,7 @@ pub fn set_env(host: &dyn Host, paths: &Paths, name: &str, vars: &[(String, Stri
 
 // ---------------------------------------------------------------- deploy
 
-fn live_release(paths: &Paths, name: &str) -> Option<ReleaseInfo> {
+pub(crate) fn live_release(paths: &Paths, name: &str) -> Option<ReleaseInfo> {
     load_releases(paths, name).into_iter().find(|r| r.live)
 }
 

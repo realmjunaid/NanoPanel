@@ -36,6 +36,7 @@ pub struct Inner {
     pub github_api: String,
     /// Last alert time per key, so the same alert is not sent over and over.
     pub alerts_sent: Mutex<HashMap<String, i64>>,
+    pub monitor: crate::monitoring::Monitor,
 }
 
 impl std::ops::Deref for AppState {
@@ -65,7 +66,8 @@ impl AppState {
                 http,
                 telegram_api: "https://api.telegram.org".into(),
                 github_api: cfg_github,
-            alerts_sent: Mutex::new(HashMap::new()),
+                alerts_sent: Mutex::new(HashMap::new()),
+                monitor: Default::default(),
             }),
         })
     }

@@ -92,7 +92,7 @@ fn os_name() -> String {
         .unwrap_or_else(|| "Linux".into())
 }
 
-fn read_cpu_times() -> Option<(u64, u64)> {
+pub fn read_cpu_times() -> Option<(u64, u64)> {
     let s = std::fs::read_to_string("/proc/stat").ok()?;
     parse_cpu_line(s.lines().next()?)
 }
@@ -128,7 +128,7 @@ pub fn parse_loadavg(s: &str) -> [f64; 3] {
     [v.first().copied().unwrap_or(0.0), v.get(1).copied().unwrap_or(0.0), v.get(2).copied().unwrap_or(0.0)]
 }
 
-fn disk_usage(path: &str) -> Option<(u64, u64)> {
+pub fn disk_usage(path: &str) -> Option<(u64, u64)> {
     let c = std::ffi::CString::new(path).ok()?;
     // SAFETY: zeroed statvfs is valid; c is a valid C string.
     let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
@@ -162,5 +162,35 @@ mod tests {
         assert!(snap.mem_total > 0);
         assert!(snap.disk_total > 0);
         assert!(snap.cpu_cores >= 1);
+    }
+}
+
+/// Bytes received and sent by all interfaces except loopback.
+pub fn read_net_bytes() -> Option<(u64, u64)> {
+    Some(parse_net_dev(&std::fs::read_to_string("/proc/net/dev").ok()?))
+}
+
+pub fn parse_net_dev(s: &str) -> (u64, u64) {
+    let (mut rx, mut tx) = (0, 0);
+    for l in s.lines().skip(2) {
+        let Some((iface, rest)) = l.split_once(':') else { continue };
+        if iface.trim() == "lo" {
+            continue;
+        }
+        let f: Vec<u64> = rest.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+        if f.len() >= 9 {
+            rx += f[0];
+            tx += f[8];
+        }
+    }
+    (rx, tx)
+}
+
+#[cfg(test)]
+mod net_tests {
+    #[test]
+    fn net_dev() {
+        let s = "Inter-|   Receive |  Transmit\n face |bytes packets errs drop fifo frame compressed multicast|bytes\n    lo: 500 5 0 0 0 0 0 0 500 5 0 0 0 0 0 0\n  eth0: 1000 10 0 0 0 0 0 0 2000 20 0 0 0 0 0 0\n";
+        assert_eq!(super::parse_net_dev(s), (1000, 2000));
     }
 }
