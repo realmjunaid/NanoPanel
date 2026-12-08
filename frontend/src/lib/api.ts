@@ -36,12 +36,12 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 }
 
 /** Upload a file as the raw request body, reporting progress (0-1). */
-export function upload<T>(path: string, file: Blob, onProgress?: (f: number) => void): Promise<T> {
+export function upload<T>(path: string, file: Blob, onProgress?: (f: number) => void, contentType = "application/zip"): Promise<T> {
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest();
     x.open("POST", `/api${path}`);
     x.setRequestHeader("X-NanoPanel", "1");
-    x.setRequestHeader("Content-Type", "application/zip");
+    x.setRequestHeader("Content-Type", contentType);
     x.upload.onprogress = (e) => { if (e.lengthComputable) onProgress?.(e.loaded / e.total); };
     x.onerror = () => reject(new ApiError(0, "network", "The upload failed.", "Check your connection and try again."));
     x.onload = () => {
@@ -117,3 +117,16 @@ export interface DnsHost { host: string; addresses: string[]; points_here: boole
 export interface DnsResp { server_ips: string[]; hosts: DnsHost[] }
 export type BackupReason = "manual" | "pre_delete" | "pre_restore" | "pre_change";
 export interface Backup { file: string; size: number; created_at: number; reason: BackupReason }
+
+// Phase 6: MariaDB and WordPress
+export interface DbServer { installed: boolean; running: boolean; version: string | null }
+export interface DbView { site: string; name: string; user: string; size_bytes: number; tables: number; created_at: number }
+export interface DbCreated { name: string; user: string; password: string; host: string }
+export interface TableInfo { name: string; rows: number; size_bytes: number; engine: string }
+export type WpAction =
+  | { action: "info" }
+  | { action: "search_replace"; from: string; to: string; dry_run: boolean }
+  | { action: "core_update" }
+  | { action: "plugin_update_all" }
+  | { action: "reset_password"; user: string; password: string };
+export interface OkMsg { ok: boolean; message: string }

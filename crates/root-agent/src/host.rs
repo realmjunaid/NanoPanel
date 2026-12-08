@@ -24,6 +24,11 @@ pub enum Prog {
     Curl,
     Sha256sum,
     Python3,
+    Mariadb,
+    MariadbDump,
+    Gzip,
+    AptGet,
+    Sha512sum,
 }
 
 impl Prog {
@@ -44,6 +49,11 @@ impl Prog {
             Prog::Curl => "/usr/bin/curl",
             Prog::Sha256sum => "/usr/bin/sha256sum",
             Prog::Python3 => "/usr/bin/python3",
+            Prog::Mariadb => "/usr/bin/mariadb",
+            Prog::MariadbDump => "/usr/bin/mariadb-dump",
+            Prog::Gzip => "/usr/bin/gzip",
+            Prog::AptGet => "/usr/bin/apt-get",
+            Prog::Sha512sum => "/usr/bin/sha512sum",
         }
     }
 }
@@ -73,9 +83,21 @@ pub struct RunSpec {
     pub timeout_secs: u64,
     /// Read-only paths the command may use (runtimes).
     pub read_only: Vec<PathBuf>,
+    /// Text fed to the command's stdin (e.g. a password for `--prompt`).
+    pub stdin: Option<String>,
+}
+
+/// Where a command's stdin comes from.
+pub enum Input<'a> {
+    None,
+    Text(&'a str),
+    File(&'a Path),
 }
 
 pub trait Host: Send + Sync + 'static {
+    /// Like `run`, with stdin from text or a file and stdout optionally
+    /// written to a file (for dumps and imports that do not fit in memory).
+    fn run_io(&self, prog: Prog, args: &[&str], input: Input, stdout: Option<&Path>) -> std::io::Result<CmdOut>;
     /// Run `spec` as the site user, appending stdout and stderr to `log`.
     /// Returns whether it exited with success.
     fn run_as(&self, spec: &RunSpec, log: &Path) -> std::io::Result<bool>;
@@ -93,10 +115,57 @@ pub struct RealHost;
 
 fn open_log(log: &Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
-    std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(log)
+    std::fs::OpenOptions::new().create(true).append(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(log)
 }
 
+/// Shared by RealHost and FakeHost: spawn with stdin/stdout plumbing.
+pub fn spawn_io(path: &str, args: &[&str], input: Input, stdout: Option<&Path>, env: &[(&str, &str)]) -> std::io::Result<CmdOut> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut c = Command::new(path);
+    c.args(args).env_clear();
+    for (k, v) in env {
+        c.env(k, v);
+    }
+    c.stdin(match input {
+        Input::None => Stdio::null(),
+        Input::Text(_) => Stdio::piped(),
+        Input::File(f) => Stdio::from(std::fs::File::open(f)?),
+    });
+    match stdout {
+        Some(p) => {
+            use std::os::unix::fs::OpenOptionsExt;
+            let f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(p)?;
+            c.stdout(Stdio::from(f));
+        }
+        None => {
+            c.stdout(Stdio::piped());
+        }
+    }
+    c.stderr(Stdio::piped());
+    let mut child = c.spawn()?;
+    if let Input::Text(t) = input {
+        let mut si = child.stdin.take().unwrap();
+        let t = t.to_string();
+        // write from a thread so a full stdout pipe cannot deadlock us
+        std::thread::spawn(move || {
+            let _ = si.write_all(t.as_bytes());
+        });
+    }
+    let out = child.wait_with_output()?;
+    Ok(CmdOut {
+        ok: out.status.success(),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    })
+}
+
+const SYS_ENV: [(&str, &str); 3] = [("PATH", "/usr/sbin:/usr/bin:/sbin:/bin"), ("LANG", "C.UTF-8"), ("DEBIAN_FRONTEND", "noninteractive")];
+
 impl Host for RealHost {
+    fn run_io(&self, prog: Prog, args: &[&str], input: Input, stdout: Option<&Path>) -> std::io::Result<CmdOut> {
+        spawn_io(prog.path(), args, input, stdout, &SYS_ENV)
+    }
     fn run_as(&self, spec: &RunSpec, log: &Path) -> std::io::Result<bool> {
         let f = open_log(log)?;
         let mut c = Command::new(Prog::SystemdRun.path());
@@ -127,22 +196,27 @@ impl Host for RealHost {
             c.arg(format!("--setenv={k}={v}"));
         }
         c.arg("--").args(&spec.argv);
-        let status = c
+        let mut child = c
             .env_clear()
             .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
-            .stdin(std::process::Stdio::null())
+            .stdin(if spec.stdin.is_some() { std::process::Stdio::piped() } else { std::process::Stdio::null() })
             .stdout(f.try_clone()?)
             .stderr(f)
-            .status()?;
-        Ok(status.success())
+            .spawn()?;
+        if let (Some(t), Some(mut si)) = (spec.stdin.clone(), child.stdin.take()) {
+            use std::io::Write;
+            std::thread::spawn(move || {
+                let _ = si.write_all(t.as_bytes());
+            });
+        }
+        Ok(child.wait()?.success())
     }
 
     fn run(&self, prog: Prog, args: &[&str]) -> std::io::Result<CmdOut> {
         let out = Command::new(prog.path())
             .args(args)
             .env_clear()
-            .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
-            .env("LANG", "C.UTF-8")
+            .envs(SYS_ENV)
             .output()?;
         Ok(CmdOut {
             ok: out.status.success(),

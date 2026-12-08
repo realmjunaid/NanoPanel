@@ -65,6 +65,16 @@ if [ -x /usr/local/lsws/bin/lswsctrl ]; then
   check "OLS WebAdmin not public" "! ss -ltn | grep -qE '(\\*|0.0.0.0):7080'"
 fi
 
+if command -v mariadb >/dev/null; then
+  echo "MariaDB"
+  check "MariaDB is running" "systemctl is-active --quiet mariadb"
+  check "MariaDB listens on 127.0.0.1 only" "! ss -ltn | grep -qE '(\\*|0.0.0.0|\\[::\\]):3306'"
+  check "root uses socket auth (no password login)" "mariadb -uroot -N -e 'SELECT 1' >/dev/null"
+  check "anonymous users removed" "[ \"\$(mariadb -uroot -N -e \"SELECT COUNT(*) FROM mysql.user WHERE User=''\")\" = 0 ]"
+  check "NanoPanel tuning file present" "[ -f /etc/mysql/mariadb.conf.d/90-nanopanel.cnf ]"
+  check "WP-CLI is owned by root" "[ ! -e /opt/nanopanel/runtimes/wp-cli.phar ] || [ \"\$(stat -c %U /opt/nanopanel/runtimes/wp-cli.phar)\" = root ]"
+fi
+
 echo "Recovery"
 check "reset-admin command exists" "/usr/local/bin/nanopanel --help | grep -q reset-admin"
 

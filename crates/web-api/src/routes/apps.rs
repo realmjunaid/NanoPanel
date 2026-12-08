@@ -45,8 +45,8 @@ pub async fn update_app(State(st): State<AppState>, user: AuthUser, Path(name): 
     Ok(Json(sites::load_pub(&st, &name).await?.1))
 }
 
-/// Remove an upload file when a deploy could not take it.
-struct UploadGuard(Option<std::path::PathBuf>);
+/// Remove an upload file when the agent could not take it.
+pub(crate) struct UploadGuard(pub Option<std::path::PathBuf>);
 impl Drop for UploadGuard {
     fn drop(&mut self) {
         if let Some(p) = self.0.take() {
@@ -55,14 +55,14 @@ impl Drop for UploadGuard {
     }
 }
 
-/// Upload a zip (raw request body) and start a deploy.
-pub async fn deploy(State(st): State<AppState>, user: AuthUser, Path(name): Path<String>, body: Body) -> ApiResult<Json<ReleaseInfo>> {
-    app_site(&st, &name).await?;
+/// Stream a raw request body into `<uploads>/<id>.<ext>` (0600). Returns the id, a guard
+/// that removes the file unless disarmed, and the size.
+pub(crate) async fn save_upload(st: &AppState, body: Body, ext: &str, max: u64, too_big: &str) -> ApiResult<(String, UploadGuard, u64)> {
     let dir = st.cfg.uploads();
     tokio::fs::create_dir_all(&dir).await.map_err(ApiError::internal)?;
     let id = crate::crypto::random_token(32);
-    let path = dir.join(format!("{id}.zip"));
-    let mut guard = UploadGuard(Some(path.clone()));
+    let path = dir.join(format!("{id}.{ext}"));
+    let guard = UploadGuard(Some(path.clone()));
     let mut f = tokio::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path).await.map_err(ApiError::internal)?;
     let mut body = body;
     let mut size: u64 = 0;
@@ -70,14 +70,20 @@ pub async fn deploy(State(st): State<AppState>, user: AuthUser, Path(name): Path
         let frame = frame.map_err(|_| ApiError::bad_request("The upload was interrupted."))?;
         if let Ok(data) = frame.into_data() {
             size += data.len() as u64;
-            if size > MAX_UPLOAD {
-                return Err(ApiError::bad_request("The zip is larger than 500 MB."));
+            if size > max {
+                return Err(ApiError::bad_request(too_big));
             }
             f.write_all(&data).await.map_err(ApiError::internal)?;
         }
     }
     f.flush().await.map_err(ApiError::internal)?;
-    drop(f);
+    Ok((id, guard, size))
+}
+
+/// Upload a zip (raw request body) and start a deploy.
+pub async fn deploy(State(st): State<AppState>, user: AuthUser, Path(name): Path<String>, body: Body) -> ApiResult<Json<ReleaseInfo>> {
+    app_site(&st, &name).await?;
+    let (id, mut guard, size) = save_upload(&st, body, "zip", MAX_UPLOAD, "The zip is larger than 500 MB.").await?;
     if size < 22 {
         return Err(ApiError::bad_request("Upload a .zip file of your project."));
     }

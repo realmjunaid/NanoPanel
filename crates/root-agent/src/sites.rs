@@ -29,6 +29,7 @@ pub struct Paths {
     pub deploy_logs: PathBuf,
     /// cgroup v2 folder of system services.
     pub cgroup_root: PathBuf,
+    pub mariadb_conf: PathBuf,
 }
 
 impl Paths {
@@ -47,6 +48,7 @@ impl Paths {
             uploads: "/var/lib/nanopanel/uploads".into(),
             deploy_logs: "/var/log/nanopanel/deploys".into(),
             cgroup_root: "/sys/fs/cgroup/system.slice".into(),
+            mariadb_conf: "/etc/mysql/mariadb.conf.d".into(),
         }
     }
     fn nginx_conf(&self, name: &str) -> PathBuf {
@@ -391,6 +393,7 @@ pub fn remove_site(host: &dyn Host, paths: &Paths, name: &str) -> R<String> {
     if spec.kind.is_app() {
         crate::apps::remove_units(host, paths, name);
     }
+    crate::databases::drop_all(host, name);
     let user = spec.linux_user();
     let _ = host.run(Prog::Pkill, &["-KILL", "-u", &user]);
     if host.user_ids(&user).is_some() {
@@ -488,18 +491,29 @@ pub fn create_backup(host: &dyn Host, paths: &Paths, name: &str, reason: BackupR
     let user = site::linux_user_for(name);
     let home_root = paths.home_root.to_string_lossy().into_owned();
     let tmp_s = tmp.to_string_lossy().into_owned();
-    let out = host
-        .run(
-            Prog::Tar,
-            &[
-                "--create", "--gzip", "--file", &tmp_s, "--directory", &home_root,
-                "--exclude=node_modules", "--exclude=.cache", "--exclude=*/tmp/*",
-                "--exclude=*/wp-content/cache/*", "--exclude=*/storage/framework/cache/*",
-                "--warning=no-file-changed",
-                &user,
-            ],
-        )
-        .map_err(io("tar"))?;
+    // database dumps go in as np-db/<db>.sql.gz next to the files
+    let dbdir = dir.join(format!(".db-{}", stamp(ts)));
+    let _ = fs::remove_dir_all(&dbdir);
+    fs::create_dir(&dbdir).map_err(io("dump dir"))?;
+    let dumped = crate::databases::dump_for_backup(host, name, &dbdir);
+    let dbdir_s = dbdir.to_string_lossy().into_owned();
+    let mut args = vec![
+        "--create", "--gzip", "--file", &tmp_s, "--directory", &home_root,
+        "--exclude=node_modules", "--exclude=.cache", "--exclude=*/tmp/*",
+        "--exclude=*/wp-content/cache/*", "--exclude=*/storage/framework/cache/*",
+        "--warning=no-file-changed",
+        &user,
+    ];
+    if matches!(dumped, Ok(n) if n > 0) {
+        args.extend(["--directory", &dbdir_s, "np-db"]);
+    }
+    let out = host.run(Prog::Tar, &args).map_err(io("tar"));
+    let _ = fs::remove_dir_all(&dbdir);
+    if let Err(e) = dumped {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("backup failed: {e}"));
+    }
+    let out = out?;
     if !out.ok {
         let _ = fs::remove_file(&tmp);
         return Err(format!("backup failed: {}", first_lines(&out.stderr, 2)));
@@ -562,6 +576,8 @@ pub fn restore_backup(host: &dyn Host, paths: &Paths, name: &str, file: &str) ->
         let _ = fs::remove_dir_all(&staging);
         return Err(format!("restore failed, nothing was changed: {}", first_lines(&out.stderr, 2)));
     }
+    // databases, when the backup has them (older backups do not)
+    let _ = host.run(Prog::Tar, &["--extract", "--gzip", "--file", &a, "--directory", &s, "--wildcards", "np-db/*"]);
     let home = paths.home(name);
     let old = paths.home_root.join(format!(".np-old-{name}-{}", now()));
     fs::rename(&home, &old).map_err(io("move current files"))?;
@@ -571,8 +587,11 @@ pub fn restore_backup(host: &dyn Host, paths: &Paths, name: &str, file: &str) ->
         return Err(format!("restore failed, nothing was changed: {e}"));
     }
     let _ = fs::remove_dir_all(&old);
+    let dbs = crate::databases::restore_from_backup(host, name, &staging);
     let _ = fs::remove_dir_all(&staging);
-    Ok(format!("Restored {file}. The state before the restore was saved as a backup."))
+    let dbs = dbs.map_err(|e| format!("files were restored, but: {e}"))?;
+    let extra = if dbs > 0 { format!(" and {dbs} database(s)") } else { String::new() };
+    Ok(format!("Restored {file}{extra}. The state before the restore was saved as a backup."))
 }
 
 // ---------------- SSL ----------------

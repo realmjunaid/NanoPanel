@@ -127,3 +127,29 @@ Needs a real VPS: `systemd-run` builds, real units, nodejs.org download.
   drop-ins and set-property, usage, RAM guard through the API, Playwright.
 
 Needs a real VPS: cgroup numbers from real units, OLS limits.
+
+## Phase 6: done (2026-12-09)
+- MariaDB: install from the panel (Databases page) or `install.sh
+  --with-mariadb`; listens on 127.0.0.1, root only over the Unix socket,
+  buffer pool sized to the server RAM.
+- Database tab on WordPress, Laravel and app projects: databases are named
+  `<project>_<name>` and each has its own user with rights on that database
+  only. Generated 24-character passwords, stored encrypted in the panel,
+  can be shown again or replaced. Tables list with rows and size.
+- Export streams a `.sql.gz`; import takes `.sql` or `.sql.gz` (up to 2 GB)
+  and runs as the database's own user, after a safety dump to the
+  project's backup folder. Delete also keeps a final dump.
+- Site backups include a dump of every project database; restore imports
+  them again. Deleting a project drops its databases.
+- WordPress tab: one-click install (latest WordPress, `<project>_wp`
+  database, wp-config.php with fresh salts, admin account) through WP-CLI
+  2.12 (SHA-512 checked), run as the site user. Tools: search and replace
+  with dry run, core update, update all plugins, reset a user's password.
+- Databases page lists every database with size and project.
+- Tests: SQL quoting and name rules, agent against a real MariaDB (create,
+  rights, export/import, backup/restore, drop), WordPress flow with a fake
+  PHP, API test, Playwright (create, import, tables, export download,
+  password, delete, WordPress form).
+
+Needs a real VPS: apt install of MariaDB from the panel, the real WordPress
+download and install, WP-CLI updates.

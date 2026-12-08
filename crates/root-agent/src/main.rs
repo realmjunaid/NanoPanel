@@ -49,7 +49,9 @@ async fn main() -> anyhow::Result<()> {
             tracing::warn!(dir = %dir.display(), "TEST SANDBOX: system commands are faked");
             let paths = nanopanel_root_agent::testing::temp_paths(dir, false);
             nanopanel_root_agent::testing::link_system_node(&paths);
-            let host = nanopanel_root_agent::testing::FakeHost::with_paths(false, &paths);
+            let mut host = nanopanel_root_agent::testing::FakeHost::with_paths(false, &paths);
+            // e2e tests turn PHP on by writing this file
+            host.ols_marker = Some(paths.ols_root.join("conf/httpd_config.conf"));
             Agent::new(Arc::new(Systemd), Arc::new(host), paths)
         }
         None => Agent::new(Arc::new(Systemd), Arc::new(RealHost), Paths::system()),

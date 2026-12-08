@@ -1,0 +1,324 @@
+// MariaDB: server card, all-databases page, per-project Database tab, WordPress tab.
+import { useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import { Copy, Database, Download, Eye, KeyRound, Plus, RefreshCw, Table2, Trash2, Upload, Wrench } from "lucide-react";
+import { api, upload, type DbCreated, type DbServer, type DbView, type OkMsg, type Site, type TableInfo, type WpAction } from "../lib/api";
+import { Badge, Button, Card, CardTitle, ConfirmDialog, EmptyState, ErrorBox, Field, Input, Meter, Skeleton, Toggle, useToast } from "../components/ui";
+import { formatBytes, formatTime } from "../lib/utils";
+
+function useDbServer() {
+  return useQuery({ queryKey: ["db-server"], queryFn: () => api.get<DbServer>("/databases/server") });
+}
+
+function copy(text: string) {
+  void navigator.clipboard?.writeText(text);
+}
+
+export function DbServerCard() {
+  const toast = useToast();
+  const q = useDbServer();
+  const install = useMutation({
+    mutationFn: () => api.post<OkMsg>("/databases/server"),
+    onSuccess: (r) => { q.refetch(); toast("ok", r.message || "MariaDB installed."); },
+  });
+  const s = q.data;
+  return (
+    <Card>
+      <CardTitle icon={<Database className="size-4" />}>MariaDB server</CardTitle>
+      {q.error ? <ErrorBox error={q.error} onRetry={() => q.refetch()} /> : !s ? <Skeleton className="h-12" /> : (
+        <div className="space-y-3" data-testid="db-server">
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            {!s.installed ? <Badge tone="amber">Not installed</Badge> : s.running ? <Badge tone="green">Running</Badge> : <Badge tone="red">Stopped</Badge>}
+            {s.version && <span className="text-[var(--muted)]">{s.version}</span>}
+          </div>
+          {!s.installed && (
+            <>
+              <p className="text-sm text-[var(--muted)]">
+                MariaDB is needed for WordPress, Laravel and apps that use MySQL. It listens on 127.0.0.1 only and is tuned to this server's RAM. Installing takes a minute or two.
+              </p>
+              {install.error ? <ErrorBox error={install.error} /> : null}
+              <Button onClick={() => install.mutate()} loading={install.isPending}>Install MariaDB</Button>
+            </>
+          )}
+        </div>
+      )}
+    </Card>
+  );
+}
+
+export function DatabasesPage() {
+  const q = useQuery({ queryKey: ["databases"], queryFn: () => api.get<DbView[]>("/databases") });
+  return (
+    <div className="space-y-4">
+      <h1 className="text-2xl font-semibold">Databases</h1>
+      <DbServerCard />
+      <Card>
+        <CardTitle icon={<Table2 className="size-4" />}>All databases</CardTitle>
+        {q.error ? <ErrorBox error={q.error} onRetry={() => q.refetch()} /> : !q.data ? <Skeleton className="h-16" /> : q.data.length === 0 ? (
+          <EmptyState icon={<Database className="size-6" />} title="No databases yet" text="Open a project and use its Database tab to create one." />
+        ) : (
+          <ul className="divide-y divide-[var(--border)]" data-testid="all-dbs">
+            {q.data.map((d) => (
+              <li key={d.name} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-3 text-sm">
+                <span className="font-mono font-medium">{d.name}</span>
+                <span className="text-[var(--muted)]">{formatBytes(d.size_bytes)} · {d.tables} tables</span>
+                <Link to="/projects/$name" params={{ name: d.site }} className="ml-auto text-accent">{d.site}</Link>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+    </div>
+  );
+}
+
+function Tables({ site, db }: { site: string; db: string }) {
+  const q = useQuery({ queryKey: ["tables", site, db], queryFn: () => api.get<TableInfo[]>(`/sites/${site}/databases/${db}/tables`) });
+  if (q.error) return <ErrorBox error={q.error} />;
+  if (!q.data) return <Skeleton className="h-10" />;
+  if (q.data.length === 0) return <p className="text-sm text-[var(--muted)]">No tables yet.</p>;
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-left text-sm" data-testid={`tables-${db}`}>
+        <thead className="text-[var(--muted)]"><tr><th className="py-1 font-medium">Table</th><th className="font-medium">Rows (approx.)</th><th className="font-medium">Size</th><th className="font-medium">Engine</th></tr></thead>
+        <tbody>
+          {q.data.map((t) => (
+            <tr key={t.name} className="border-t border-[var(--border)]"><td className="py-1 font-mono">{t.name}</td><td>{t.rows}</td><td>{formatBytes(t.size_bytes)}</td><td>{t.engine}</td></tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function DbRow({ site, d, onChanged }: { site: string; d: DbView; onChanged: () => void }) {
+  const toast = useToast();
+  const qc = useQueryClient();
+  const [password, setPassword] = useState<string | null>(null);
+  const [showTables, setShowTables] = useState(false);
+  const [del, setDel] = useState(false);
+  const [progress, setProgress] = useState<number | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const base = `/sites/${site}/databases/${d.name}`;
+  const reveal = useMutation({ mutationFn: () => api.get<{ password: string }>(`${base}/password`), onSuccess: (r) => setPassword(r.password) });
+  const reset = useMutation({
+    mutationFn: () => api.post<{ password: string }>(`${base}/password`),
+    onSuccess: (r) => { setPassword(r.password); toast("ok", "New password set. Update your app's config."); },
+  });
+  const remove = useMutation({ mutationFn: () => api.del<OkMsg>(base, { confirm: d.name }), onSuccess: () => { setDel(false); onChanged(); toast("ok", "Database deleted. A dump was kept in the project's backups."); } });
+  const imp = useMutation({
+    mutationFn: (f: File) => upload<OkMsg>(`${base}/import`, f, setProgress, f.name.endsWith(".gz") ? "application/gzip" : "application/sql"),
+    onSuccess: () => { onChanged(); qc.invalidateQueries({ queryKey: ["tables", site, d.name] }); toast("ok", "Import finished. The old data was dumped to backups first."); },
+    onSettled: () => setProgress(null),
+  });
+  return (
+    <li className="space-y-3 py-4" data-testid={`db-${d.name}`}>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <span className="font-mono font-medium">{d.name}</span>
+        <span className="text-sm text-[var(--muted)]">{formatBytes(d.size_bytes)} · {d.tables} tables · created {formatTime(d.created_at)}</span>
+      </div>
+      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+        <dt className="text-[var(--muted)]">Host</dt><dd className="font-mono">localhost</dd>
+        <dt className="text-[var(--muted)]">Database</dt><dd className="font-mono">{d.name}</dd>
+        <dt className="text-[var(--muted)]">User</dt><dd className="font-mono">{d.user}</dd>
+        <dt className="text-[var(--muted)]">Password</dt>
+        <dd className="flex items-center gap-2">
+          {password ? (
+            <>
+              <code className="font-mono" data-testid="db-password">{password}</code>
+              <Button variant="ghost" aria-label="Copy password" onClick={() => { copy(password); toast("ok", "Copied."); }}><Copy className="size-4" /></Button>
+            </>
+          ) : (
+            <Button variant="ghost" onClick={() => reveal.mutate()} loading={reveal.isPending}><Eye className="size-4" /> Show</Button>
+          )}
+        </dd>
+      </dl>
+      {reveal.error || reset.error || imp.error ? <ErrorBox error={reveal.error || reset.error || imp.error} /> : null}
+      {progress !== null && <Meter value={progress * 100} label="Upload" />}
+      <div className="flex flex-wrap gap-2">
+        <Button variant="ghost" onClick={() => setShowTables((v) => !v)}><Table2 className="size-4" /> {showTables ? "Hide tables" : "Tables"}</Button>
+        <a href={`/api${base}/export`} download className="inline-flex min-h-11 items-center gap-2 rounded-xl px-3 text-sm font-medium hover:bg-black/5 dark:hover:bg-white/10">
+          <Download className="size-4" /> Export
+        </a>
+        <Button variant="ghost" onClick={() => fileRef.current?.click()} loading={imp.isPending}><Upload className="size-4" /> Import</Button>
+        <input ref={fileRef} type="file" accept=".sql,.gz" className="hidden" data-testid={`import-${d.name}`}
+          onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) imp.mutate(f); }} />
+        <Button variant="ghost" onClick={() => reset.mutate()} loading={reset.isPending}><KeyRound className="size-4" /> New password</Button>
+        <Button variant="ghost" className="text-red-600" onClick={() => setDel(true)}><Trash2 className="size-4" /> Delete</Button>
+      </div>
+      {showTables && <Tables site={site} db={d.name} />}
+      <ConfirmDialog open={del} onClose={() => setDel(false)} title="Delete database" word={d.name} action="Delete database"
+        text="The database and its user are removed. A final dump is saved in this project's backup folder."
+        onConfirm={() => remove.mutate()} loading={remove.isPending} error={remove.error} />
+    </li>
+  );
+}
+
+export function DatabaseTab({ site }: { site: Site }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const server = useDbServer();
+  const q = useQuery({ queryKey: ["dbs", site.name], queryFn: () => api.get<DbView[]>(`/sites/${site.name}/databases`) });
+  const [suffix, setSuffix] = useState("main");
+  const [created, setCreated] = useState<DbCreated | null>(null);
+  const create = useMutation({
+    mutationFn: () => api.post<DbCreated>(`/sites/${site.name}/databases`, { suffix }),
+    onSuccess: (r) => { setCreated(r); q.refetch(); qc.invalidateQueries({ queryKey: ["databases"] }); toast("ok", "Database created."); },
+  });
+  if (server.data && !server.data.running) {
+    return (
+      <Card>
+        <CardTitle icon={<Database className="size-4" />}>Database</CardTitle>
+        <p className="text-sm text-[var(--muted)]">
+          {server.data.installed ? "MariaDB is not running." : "MariaDB is not installed yet."} <Link to="/databases" className="text-accent">Open Databases</Link>
+        </p>
+      </Card>
+    );
+  }
+  return (
+    <div className="space-y-4">
+      <Card>
+        <CardTitle icon={<Plus className="size-4" />}>New database</CardTitle>
+        <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); create.mutate(); }}>
+          <Field label="Name" htmlFor="db-suffix" help="Lowercase letters, digits and _. The user gets the same name and only this database.">
+            <div className="flex items-center gap-1">
+              <span className="font-mono text-sm text-[var(--muted)]">{site.name}_</span>
+              <Input id="db-suffix" value={suffix} onChange={(e) => setSuffix(e.target.value.toLowerCase())} className="font-mono" />
+            </div>
+          </Field>
+          {create.error ? <ErrorBox error={create.error} /> : null}
+          <Button type="submit" loading={create.isPending} disabled={!suffix}>Create database</Button>
+        </form>
+        {created && (
+          <div className="mt-4 space-y-1 rounded-xl border border-[var(--border)] p-3 text-sm" data-testid="db-created">
+            <p className="font-medium">Save these details. The password can be shown again later.</p>
+            <p>Database and user: <code className="font-mono">{created.name}</code></p>
+            <p>Password: <code className="font-mono">{created.password}</code></p>
+            <p>Host: <code className="font-mono">{created.host}</code></p>
+          </div>
+        )}
+      </Card>
+      <Card>
+        <CardTitle icon={<Database className="size-4" />} action={<Button variant="ghost" aria-label="Refresh databases" onClick={() => q.refetch()} loading={q.isFetching}><RefreshCw className="size-4" /></Button>}>
+          Databases
+        </CardTitle>
+        {q.error ? <ErrorBox error={q.error} onRetry={() => q.refetch()} /> : !q.data ? <Skeleton className="h-16" /> : q.data.length === 0 ? (
+          <EmptyState icon={<Database className="size-6" />} title="No databases" text="Create one above." />
+        ) : (
+          <ul className="divide-y divide-[var(--border)]">
+            {q.data.map((d) => <DbRow key={d.name} site={site.name} d={d} onChanged={() => { q.refetch(); qc.invalidateQueries({ queryKey: ["databases"] }); }} />)}
+          </ul>
+        )}
+      </Card>
+    </div>
+  );
+}
+
+interface WpStatus { installed: boolean; version: string | null; db: string | null }
+
+function genPassword() {
+  const set = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#%^*-_";
+  const a = new Uint32Array(20);
+  crypto.getRandomValues(a);
+  return Array.from(a, (n) => set[n % set.length]).join("");
+}
+
+function WpInstall({ site, onDone }: { site: Site; onDone: () => void }) {
+  const toast = useToast();
+  const [f, setF] = useState({ title: site.name, admin_user: "admin_" + site.name, admin_email: "", admin_password: genPassword() });
+  const m = useMutation({
+    mutationFn: () => api.post<OkMsg & { url: string; admin_url: string }>(`/sites/${site.name}/wordpress/install`, f),
+    onSuccess: () => { onDone(); toast("ok", "WordPress installed."); },
+  });
+  const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: e.target.value });
+  return (
+    <Card>
+      <CardTitle icon={<Wrench className="size-4" />}>Install WordPress</CardTitle>
+      <p className="mb-3 text-sm text-[var(--muted)]">
+        Downloads the latest WordPress, creates the database <code className="font-mono">{site.name}_wp</code>, writes wp-config.php with fresh keys and sets up the admin account at {site.ssl ? "https" : "http"}://{site.primary_domain}.
+      </p>
+      <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
+        <Field label="Site title" htmlFor="wp-title"><Input id="wp-title" value={f.title} onChange={set("title")} /></Field>
+        <Field label="Admin user" htmlFor="wp-user"><Input id="wp-user" value={f.admin_user} onChange={set("admin_user")} autoComplete="off" /></Field>
+        <Field label="Admin email" htmlFor="wp-email"><Input id="wp-email" type="email" value={f.admin_email} onChange={set("admin_email")} required /></Field>
+        <Field label="Admin password" htmlFor="wp-pass" help="Copy it now. At least 12 characters.">
+          <Input id="wp-pass" value={f.admin_password} onChange={set("admin_password")} className="font-mono" autoComplete="new-password" />
+        </Field>
+        {m.error ? <ErrorBox error={m.error} /> : null}
+        <Button type="submit" loading={m.isPending}>Install WordPress</Button>
+      </form>
+    </Card>
+  );
+}
+
+function WpTools({ site, st }: { site: Site; st: WpStatus }) {
+  const [out, setOut] = useState<string | null>(null);
+  const [sr, setSr] = useState({ from: "", to: "", dry_run: true });
+  const [pw, setPw] = useState({ user: "", password: "" });
+  const m = useMutation({
+    mutationFn: (a: WpAction) => api.post<OkMsg>(`/sites/${site.name}/wordpress/cli`, a),
+    onSuccess: (r) => setOut(r.message),
+  });
+  return (
+    <div className="space-y-4">
+      <Card>
+        <CardTitle icon={<Wrench className="size-4" />}>WordPress</CardTitle>
+        <div className="space-y-3 text-sm" data-testid="wp-status">
+          <p>Version <span className="font-mono">{st.version}</span>{st.db && <> · database <span className="font-mono">{st.db}</span></>}</p>
+          <div className="flex flex-wrap gap-2">
+            <a className="inline-flex min-h-11 items-center rounded-xl px-3 font-medium text-accent" href={`${site.ssl ? "https" : "http"}://${site.primary_domain}/wp-admin/`} target="_blank" rel="noreferrer">Open wp-admin</a>
+            <Button variant="ghost" onClick={() => m.mutate({ action: "core_update" })} loading={m.isPending && m.variables?.action === "core_update"}>Update WordPress</Button>
+            <Button variant="ghost" onClick={() => m.mutate({ action: "plugin_update_all" })} loading={m.isPending && m.variables?.action === "plugin_update_all"}>Update all plugins</Button>
+          </div>
+        </div>
+      </Card>
+      <Card>
+        <CardTitle>Search and replace</CardTitle>
+        <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); m.mutate({ action: "search_replace", ...sr }); }}>
+          <p className="text-sm text-[var(--muted)]">Safe for serialized data. Use it after moving the site to a new domain. A backup first is a good idea.</p>
+          <Field label="Search for" htmlFor="sr-from"><Input id="sr-from" value={sr.from} onChange={(e) => setSr({ ...sr, from: e.target.value })} placeholder="http://old.example.com" /></Field>
+          <Field label="Replace with" htmlFor="sr-to"><Input id="sr-to" value={sr.to} onChange={(e) => setSr({ ...sr, to: e.target.value })} placeholder="https://new.example.com" /></Field>
+          <Toggle id="sr-dry" label="Dry run (only count changes)" checked={sr.dry_run} onChange={(v) => setSr({ ...sr, dry_run: v })} />
+          <Button type="submit" disabled={!sr.from} loading={m.isPending && m.variables?.action === "search_replace"}>{sr.dry_run ? "Preview" : "Replace"}</Button>
+        </form>
+      </Card>
+      <Card>
+        <CardTitle icon={<KeyRound className="size-4" />}>Reset a user's password</CardTitle>
+        <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); m.mutate({ action: "reset_password", ...pw }); }}>
+          <Field label="User name or email" htmlFor="wp-ru"><Input id="wp-ru" value={pw.user} onChange={(e) => setPw({ ...pw, user: e.target.value })} autoComplete="off" /></Field>
+          <Field label="New password" htmlFor="wp-rp" help="At least 12 characters.">
+            <div className="flex gap-2">
+              <Input id="wp-rp" value={pw.password} onChange={(e) => setPw({ ...pw, password: e.target.value })} className="font-mono" autoComplete="new-password" />
+              <Button type="button" variant="ghost" onClick={() => setPw({ ...pw, password: genPassword() })}>Generate</Button>
+            </div>
+          </Field>
+          <Button type="submit" disabled={!pw.user || !pw.password} loading={m.isPending && m.variables?.action === "reset_password"}>Set password</Button>
+        </form>
+      </Card>
+      {m.error ? <ErrorBox error={m.error} /> : null}
+      {out !== null && (
+        <Card>
+          <CardTitle>Output</CardTitle>
+          <pre className="max-h-80 overflow-auto whitespace-pre-wrap rounded-xl bg-black/5 p-3 font-mono text-xs dark:bg-white/5" data-testid="wp-output">{out}</pre>
+        </Card>
+      )}
+    </div>
+  );
+}
+
+export function WordPressTab({ site }: { site: Site }) {
+  const server = useDbServer();
+  const q = useQuery({ queryKey: ["wp", site.name], queryFn: () => api.get<WpStatus>(`/sites/${site.name}/wordpress`) });
+  if (server.data && !server.data.running) {
+    return (
+      <Card>
+        <CardTitle icon={<Wrench className="size-4" />}>WordPress</CardTitle>
+        <p className="text-sm text-[var(--muted)]">WordPress needs MariaDB. <Link to="/databases" className="text-accent">Install it on the Databases page</Link></p>
+      </Card>
+    );
+  }
+  if (q.error) return <ErrorBox error={q.error} onRetry={() => q.refetch()} />;
+  if (!q.data) return <Skeleton className="h-40" />;
+  return q.data.installed ? <WpTools site={site} st={q.data} /> : <WpInstall site={site} onDone={() => q.refetch()} />;
+}

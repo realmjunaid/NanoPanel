@@ -2,6 +2,7 @@
 # NanoPanel installer for Ubuntu 24.04. Run as root:
 #   sudo ./scripts/install.sh [--port 8443] [--allow-ip 100.64.0.0/10 ...]
 #   add --with-ols [--php "74 82 83"] for WordPress/Laravel (OpenLiteSpeed + lsphp)
+#   add --with-mariadb for databases (can also be installed later from the panel)
 # Build first with `make release` (or copy prebuilt binaries into ./target/release).
 set -euo pipefail
 
@@ -9,6 +10,7 @@ PRODUCT="NanoPanel"
 PORT=8443
 ALLOW=()
 WITH_OLS=0
+WITH_MARIADB=0
 PHP_VERSIONS="83"
 SRC="$(cd "$(dirname "$0")/.." && pwd)"
 BIN_DIR="$SRC/target/release"
@@ -19,8 +21,9 @@ while [ $# -gt 0 ]; do
     --allow-ip) ALLOW+=("$2"); shift 2 ;;
     --bin-dir) BIN_DIR="$2"; shift 2 ;;
     --with-ols) WITH_OLS=1; shift ;;
+    --with-mariadb) WITH_MARIADB=1; shift ;;
     --php) PHP_VERSIONS="$2"; shift 2 ;;   # e.g. "74 82 83"
-    -h|--help) sed -n '2,4p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,5p' "$0"; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
   esac
 done
@@ -137,6 +140,29 @@ install -d -m 0750 -o root -g nanopanel /etc/nanopanel /etc/nanopanel/tls
 install -d -m 0700 -o nanopanel -g nanopanel /var/lib/nanopanel
 # Phase 4: app deploys (zip uploads written by the panel, read by the agent)
 install -d -m 0700 -o nanopanel -g nanopanel /var/lib/nanopanel/uploads
+
+if [ "$WITH_MARIADB" = 1 ]; then
+  say "Installing MariaDB (127.0.0.1 only)"
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq mariadb-server mariadb-client
+  RAM_MB=$(( $(awk '/MemTotal/ {print $2}' /proc/meminfo) / 1024 ))
+  if   [ "$RAM_MB" -le 1200 ]; then POOL=128
+  elif [ "$RAM_MB" -le 2500 ]; then POOL=256
+  elif [ "$RAM_MB" -le 5000 ]; then POOL=512
+  else POOL=1024; fi
+  # same settings the panel writes when it installs MariaDB
+  cat > /etc/mysql/mariadb.conf.d/90-nanopanel.cnf <<CNF
+# Managed by NanoPanel
+[mysqld]
+bind-address = 127.0.0.1
+skip-name-resolve
+innodb_buffer_pool_size = ${POOL}M
+max_connections = 100
+performance_schema = OFF
+character-set-server = utf8mb4
+collation-server = utf8mb4_unicode_ci
+CNF
+  systemctl enable mariadb >/dev/null && systemctl restart mariadb
+fi
 
 say "Installing binaries to /usr/local/bin"
 systemctl stop nanopanel.service nanopanel-agent.service 2>/dev/null || true

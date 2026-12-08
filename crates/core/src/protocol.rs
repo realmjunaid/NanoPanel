@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::app::NodeVersion;
+use crate::db::{DbInfo, DbServer, TableInfo, WpAction};
 use crate::site::{BackupReason, PhpVersion, SiteSpec};
 
 /// Largest frame either side accepts (64 KiB).
@@ -97,6 +98,31 @@ pub enum AgentCommand {
     /// Live use of RAM, CPU, processes and disk. The disk size is cached
     /// for 10 minutes unless `refresh_disk`.
     ResourceUsage { name: String, refresh_disk: bool },
+    DbServerStatus,
+    /// apt-get install mariadb-server, tuned to the server's RAM.
+    InstallMariadb,
+    /// Database and user of the same name, the user only gets that database.
+    CreateDatabase { site: String, db: String, password: String },
+    /// Dumps it to the site's backup folder first.
+    DropDatabase { site: String, db: String },
+    ListDatabases { site: String },
+    DbTables { site: String, db: String },
+    SetDbPassword { site: String, db: String, password: String },
+    /// Writes `<uploads>/<file>` (.sql.gz) for the panel to send; answers with the file name.
+    ExportDatabase { site: String, db: String },
+    /// Import an uploaded .sql or .sql.gz as the database's own user, after a dump.
+    ImportDatabase { site: String, db: String, password: String, upload: String },
+    InstallWordPress {
+        name: String,
+        db: String,
+        password: String,
+        url: String,
+        title: String,
+        admin_user: String,
+        admin_email: String,
+        admin_password: String,
+    },
+    WpCli { name: String, action: WpAction },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -186,6 +212,10 @@ impl AgentCommand {
             | AgentCommand::AppLogs { .. } | AgentCommand::GetEnv { .. } | AgentCommand::Deploy { .. } => 30,
             AgentCommand::AppControl { .. } | AgentCommand::SetEnv { .. } | AgentCommand::Rollback { .. } => 180,
             AgentCommand::ResourceUsage { .. } => 120,
+            AgentCommand::DbServerStatus | AgentCommand::ListDatabases { .. } | AgentCommand::DbTables { .. } => 30,
+            AgentCommand::CreateDatabase { .. } | AgentCommand::SetDbPassword { .. } => 60,
+            AgentCommand::InstallMariadb | AgentCommand::InstallWordPress { .. } | AgentCommand::WpCli { .. } => 900,
+            AgentCommand::DropDatabase { .. } | AgentCommand::ExportDatabase { .. } | AgentCommand::ImportDatabase { .. } => 3600,
             AgentCommand::IssueCert { .. } | AgentCommand::InstallNode { .. } => 300,
             AgentCommand::ApplySite { .. } => 120,
             AgentCommand::RemoveSite { .. } | AgentCommand::CreateBackup { .. } | AgentCommand::RestoreBackup { .. } => 3600,
@@ -240,6 +270,10 @@ pub enum AgentResponse {
     Logs { text: String },
     Env { vars: Vec<(String, String)> },
     Usage { usage: ResourceUsage },
+    DbServer { server: DbServer },
+    Databases { dbs: Vec<DbInfo> },
+    Tables { tables: Vec<TableInfo> },
+    File { file: String, size: u64 },
     Error { message: String },
 }
 

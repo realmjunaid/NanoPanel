@@ -1,0 +1,336 @@
+//! MariaDB: server status and install, databases per project (create, password,
+//! tables, export, import, delete) and the WordPress installer and tools.
+
+use axum::body::Body;
+use axum::extract::{Path, State};
+use axum::http::header;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use nanopanel_core::db::{self as cdb, DbServer, TableInfo, WpAction};
+use nanopanel_core::protocol::{AgentCommand, AgentResponse};
+use nanopanel_core::site::SiteKind;
+use serde::{Deserialize, Serialize};
+
+use crate::agent_client::call_api;
+use crate::audit::{self, Entry};
+use crate::auth::AuthUser;
+use crate::error::{ApiError, ApiResult};
+use crate::routes::apps::save_upload;
+use crate::routes::sites;
+use crate::state::AppState;
+
+pub const MAX_IMPORT: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_PER_SITE: i64 = 20;
+
+fn unexpected() -> ApiError {
+    ApiError::internal("unexpected agent answer")
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// 24 letters and digits.
+fn gen_password() -> String {
+    use rand::Rng;
+    const SET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+    let mut r = rand::rngs::OsRng;
+    (0..24).map(|_| SET[r.gen_range(0..SET.len())] as char).collect()
+}
+
+fn done_msg(r: AgentResponse) -> String {
+    match r {
+        AgentResponse::Done { message } => message,
+        _ => String::new(),
+    }
+}
+
+#[derive(Serialize)]
+pub struct DbView {
+    pub site: String,
+    pub name: String,
+    /// Same as the database name.
+    pub user: String,
+    pub size_bytes: u64,
+    pub tables: u64,
+    pub created_at: i64,
+}
+
+// ---- server ----
+
+pub async fn server(State(st): State<AppState>, _u: AuthUser) -> ApiResult<Json<DbServer>> {
+    match call_api(&st.cfg.agent_socket, &AgentCommand::DbServerStatus).await? {
+        AgentResponse::DbServer { server } => Ok(Json(server)),
+        _ => Err(unexpected()),
+    }
+}
+
+pub async fn install_server(State(st): State<AppState>, user: AuthUser) -> ApiResult<Json<serde_json::Value>> {
+    let r = call_api(&st.cfg.agent_socket, &AgentCommand::InstallMariadb).await;
+    audit::record(&st.db, Entry { actor: &user.username, action: "mariadb.install", target: "mariadb", ip: &user.ip, ok: r.is_ok(), detail: "" }).await;
+    Ok(Json(serde_json::json!({ "ok": true, "message": done_msg(r?) })))
+}
+
+// ---- lists ----
+
+async fn site_views(st: &AppState, site: &str, site_id: i64) -> ApiResult<Vec<DbView>> {
+    let rows: Vec<(String, i64)> = sqlx::query_as("SELECT name, created_at FROM databases WHERE site_id = ? ORDER BY name").bind(site_id).fetch_all(&st.db).await?;
+    if rows.is_empty() {
+        return Ok(vec![]);
+    }
+    let live = match call_api(&st.cfg.agent_socket, &AgentCommand::ListDatabases { site: site.to_string() }).await {
+        Ok(AgentResponse::Databases { dbs }) => dbs,
+        _ => vec![],
+    };
+    Ok(rows
+        .into_iter()
+        .map(|(name, created_at)| {
+            let info = live.iter().find(|d| d.name == name);
+            DbView { site: site.to_string(), user: name.clone(), size_bytes: info.map(|i| i.size_bytes).unwrap_or(0), tables: info.map(|i| i.tables).unwrap_or(0), name, created_at }
+        })
+        .collect())
+}
+
+pub async fn all(State(st): State<AppState>, _u: AuthUser) -> ApiResult<Json<Vec<DbView>>> {
+    let sites: Vec<(i64, String)> = sqlx::query_as("SELECT DISTINCT s.id, s.name FROM sites s JOIN databases d ON d.site_id = s.id ORDER BY s.name").fetch_all(&st.db).await?;
+    let mut out = Vec::new();
+    for (id, name) in sites {
+        out.extend(site_views(&st, &name, id).await?);
+    }
+    Ok(Json(out))
+}
+
+pub async fn list(State(st): State<AppState>, _u: AuthUser, Path(name): Path<String>) -> ApiResult<Json<Vec<DbView>>> {
+    let (id, _) = sites::load_pub(&st, &name).await?;
+    Ok(Json(site_views(&st, &name, id).await?))
+}
+
+// ---- one database ----
+
+/// The site id and stored password of a database that belongs to this project.
+async fn owned(st: &AppState, site: &str, db: &str) -> ApiResult<(i64, String)> {
+    let (id, _) = sites::load_pub(st, site).await?;
+    cdb::db_name(site, db).map_err(|_| ApiError::not_found())?;
+    let row: Option<(Vec<u8>,)> = sqlx::query_as("SELECT password_enc FROM databases WHERE site_id = ? AND name = ?").bind(id).bind(db).fetch_optional(&st.db).await?;
+    let (enc,) = row.ok_or_else(ApiError::not_found)?;
+    let pw = String::from_utf8(st.secrets.open(&enc)?).map_err(ApiError::internal)?;
+    Ok((id, pw))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateReq {
+    /// The part after `<site>_`.
+    pub suffix: String,
+}
+
+#[derive(Serialize)]
+pub struct Created {
+    pub name: String,
+    pub user: String,
+    pub password: String,
+    pub host: &'static str,
+}
+
+/// Create the database and its user; insert the row only after the agent succeeded.
+async fn create_db(st: &AppState, actor: &str, ip: &str, site: &str, site_id: i64, name: &str) -> ApiResult<String> {
+    cdb::db_name(site, name)?;
+    let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM databases WHERE site_id = ?").bind(site_id).fetch_one(&st.db).await?;
+    if count >= MAX_PER_SITE {
+        return Err(ApiError::bad_request("This project already has 20 databases."));
+    }
+    let (taken,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM databases WHERE name = ?").bind(name).fetch_one(&st.db).await?;
+    if taken > 0 {
+        return Err(ApiError::bad_request("A database with this name already exists."));
+    }
+    let password = gen_password();
+    let r = call_api(&st.cfg.agent_socket, &AgentCommand::CreateDatabase { site: site.to_string(), db: name.to_string(), password: password.clone() }).await;
+    audit::record(&st.db, Entry { actor, action: "db.create", target: site, ip, ok: r.is_ok(), detail: name }).await;
+    r?;
+    sqlx::query("INSERT INTO databases (site_id, name, password_enc, created_at) VALUES (?, ?, ?, ?)")
+        .bind(site_id)
+        .bind(name)
+        .bind(st.secrets.seal(password.as_bytes()))
+        .bind(now())
+        .execute(&st.db)
+        .await?;
+    Ok(password)
+}
+
+pub async fn create(State(st): State<AppState>, user: AuthUser, Path(site): Path<String>, Json(req): Json<CreateReq>) -> ApiResult<Json<Created>> {
+    let (id, _) = sites::load_pub(&st, &site).await?;
+    let name = format!("{site}_{}", req.suffix.trim());
+    let password = create_db(&st, &user.username, &user.ip, &site, id, &name).await?;
+    Ok(Json(Created { user: name.clone(), name, password, host: "localhost" }))
+}
+
+#[derive(Serialize)]
+pub struct PasswordResp {
+    pub password: String,
+}
+
+pub async fn reveal_password(State(st): State<AppState>, user: AuthUser, Path((site, db)): Path<(String, String)>) -> ApiResult<Json<PasswordResp>> {
+    let (_, password) = owned(&st, &site, &db).await?;
+    audit::record(&st.db, Entry { actor: &user.username, action: "db.password.view", target: &site, ip: &user.ip, ok: true, detail: &db }).await;
+    Ok(Json(PasswordResp { password }))
+}
+
+pub async fn reset_password(State(st): State<AppState>, user: AuthUser, Path((site, db)): Path<(String, String)>) -> ApiResult<Json<PasswordResp>> {
+    let (id, _) = owned(&st, &site, &db).await?;
+    let password = gen_password();
+    let r = call_api(&st.cfg.agent_socket, &AgentCommand::SetDbPassword { site: site.clone(), db: db.clone(), password: password.clone() }).await;
+    audit::record(&st.db, Entry { actor: &user.username, action: "db.password.reset", target: &site, ip: &user.ip, ok: r.is_ok(), detail: &db }).await;
+    r?;
+    sqlx::query("UPDATE databases SET password_enc = ? WHERE site_id = ? AND name = ?").bind(st.secrets.seal(password.as_bytes())).bind(id).bind(&db).execute(&st.db).await?;
+    Ok(Json(PasswordResp { password }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteReq {
+    pub confirm: String,
+}
+
+pub async fn delete(State(st): State<AppState>, user: AuthUser, Path((site, db)): Path<(String, String)>, Json(req): Json<DeleteReq>) -> ApiResult<Json<serde_json::Value>> {
+    let (id, _) = owned(&st, &site, &db).await?;
+    if req.confirm != db {
+        return Err(ApiError::bad_request("Type the database name to confirm."));
+    }
+    let r = call_api(&st.cfg.agent_socket, &AgentCommand::DropDatabase { site: site.clone(), db: db.clone() }).await;
+    audit::record(&st.db, Entry { actor: &user.username, action: "db.delete", target: &site, ip: &user.ip, ok: r.is_ok(), detail: &db }).await;
+    let message = done_msg(r?);
+    sqlx::query("DELETE FROM databases WHERE site_id = ? AND name = ?").bind(id).bind(&db).execute(&st.db).await?;
+    Ok(Json(serde_json::json!({ "ok": true, "message": message })))
+}
+
+pub async fn tables(State(st): State<AppState>, _u: AuthUser, Path((site, db)): Path<(String, String)>) -> ApiResult<Json<Vec<TableInfo>>> {
+    owned(&st, &site, &db).await?;
+    match call_api(&st.cfg.agent_socket, &AgentCommand::DbTables { site, db }).await? {
+        AgentResponse::Tables { tables } => Ok(Json(tables)),
+        _ => Err(unexpected()),
+    }
+}
+
+/// Dump to a .sql.gz and stream it. The file is unlinked once opened.
+pub async fn export(State(st): State<AppState>, user: AuthUser, Path((site, db)): Path<(String, String)>) -> ApiResult<Response> {
+    owned(&st, &site, &db).await?;
+    let r = call_api(&st.cfg.agent_socket, &AgentCommand::ExportDatabase { site: site.clone(), db: db.clone() }).await;
+    audit::record(&st.db, Entry { actor: &user.username, action: "db.export", target: &site, ip: &user.ip, ok: r.is_ok(), detail: &db }).await;
+    let (file, size) = match r? {
+        AgentResponse::File { file, size } => (file, size),
+        _ => return Err(unexpected()),
+    };
+    if !file.starts_with("export-") || !file.ends_with(".sql.gz") || file.contains('/') {
+        return Err(unexpected());
+    }
+    let path = st.cfg.uploads().join(&file);
+    let f = tokio::fs::File::open(&path).await.map_err(ApiError::internal)?;
+    let _ = tokio::fs::remove_file(&path).await;
+    let stamp = now();
+    let body = Body::from_stream(tokio_util::io::ReaderStream::new(f));
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/gzip".to_string()),
+            (header::CONTENT_LENGTH, size.to_string()),
+            (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{db}-{stamp}.sql.gz\"")),
+            (header::CACHE_CONTROL, "no-store".to_string()),
+        ],
+        body,
+    )
+        .into_response())
+}
+
+/// Import a .sql or .sql.gz (raw request body). The agent dumps the database first.
+pub async fn import(State(st): State<AppState>, user: AuthUser, Path((site, db)): Path<(String, String)>, body: Body) -> ApiResult<Json<serde_json::Value>> {
+    let (_, password) = owned(&st, &site, &db).await?;
+    let (id, mut guard, size) = save_upload(&st, body, "import", MAX_IMPORT, "The file is larger than 2 GB.").await?;
+    if size == 0 {
+        return Err(ApiError::bad_request("The file is empty."));
+    }
+    let r = call_api(&st.cfg.agent_socket, &AgentCommand::ImportDatabase { site: site.clone(), db: db.clone(), password, upload: id }).await;
+    // the agent removes the upload either way
+    guard.0 = None;
+    audit::record(&st.db, Entry { actor: &user.username, action: "db.import", target: &site, ip: &user.ip, ok: r.is_ok(), detail: &format!("{db}, {:.1} MB", size as f64 / 1e6) }).await;
+    Ok(Json(serde_json::json!({ "ok": true, "message": done_msg(r?) })))
+}
+
+// ---- WordPress ----
+
+async fn wp_site(st: &AppState, name: &str) -> ApiResult<(i64, sites::SiteView)> {
+    let (id, v) = sites::load_pub(st, name).await?;
+    if v.kind != SiteKind::Wordpress {
+        return Err(ApiError::bad_request("This project is not a WordPress site."));
+    }
+    Ok((id, v))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WpInstallReq {
+    pub title: String,
+    pub admin_user: String,
+    pub admin_email: String,
+    pub admin_password: String,
+}
+
+pub async fn wp_install(State(st): State<AppState>, user: AuthUser, Path(name): Path<String>, Json(req): Json<WpInstallReq>) -> ApiResult<Json<serde_json::Value>> {
+    let (id, v) = wp_site(&st, &name).await?;
+    cdb::wp_title(&req.title)?;
+    cdb::wp_user(&req.admin_user)?;
+    cdb::wp_password(&req.admin_password)?;
+    let email = req.admin_email.trim().to_string();
+    if email.len() > 200 || !email.contains('@') || email.starts_with('-') || email.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(ApiError::bad_request("Enter a valid admin email."));
+    }
+    let db = format!("{name}_wp");
+    let password = match owned(&st, &name, &db).await {
+        Ok((_, pw)) => pw,
+        Err(_) => create_db(&st, &user.username, &user.ip, &name, id, &db).await?,
+    };
+    let scheme = if v.ssl { "https" } else { "http" };
+    let url = format!("{scheme}://{}", v.primary_domain);
+    let r = call_api(
+        &st.cfg.agent_socket,
+        &AgentCommand::InstallWordPress { name: name.clone(), db: db.clone(), password, url: url.clone(), title: req.title.trim().to_string(), admin_user: req.admin_user, admin_email: email, admin_password: req.admin_password },
+    )
+    .await;
+    audit::record(&st.db, Entry { actor: &user.username, action: "wp.install", target: &name, ip: &user.ip, ok: r.is_ok(), detail: &url }).await;
+    Ok(Json(serde_json::json!({ "ok": true, "message": done_msg(r?), "url": url, "admin_url": format!("{url}/wp-admin/") })))
+}
+
+pub async fn wp_cli(State(st): State<AppState>, user: AuthUser, Path(name): Path<String>, Json(action): Json<WpAction>) -> ApiResult<Json<serde_json::Value>> {
+    wp_site(&st, &name).await?;
+    action.validate()?;
+    let detail = match &action {
+        WpAction::Info => "info".to_string(),
+        WpAction::SearchReplace { from, to, dry_run } => format!("search-replace {from} -> {to}{}", if *dry_run { " (dry run)" } else { "" }),
+        WpAction::CoreUpdate => "core update".into(),
+        WpAction::PluginUpdateAll => "plugin update --all".into(),
+        // never the password
+        WpAction::ResetPassword { user, .. } => format!("reset password of {user}"),
+    };
+    let r = call_api(&st.cfg.agent_socket, &AgentCommand::WpCli { name: name.clone(), action: action.clone() }).await;
+    if !matches!(action, WpAction::Info) {
+        audit::record(&st.db, Entry { actor: &user.username, action: "wp.cli", target: &name, ip: &user.ip, ok: r.is_ok(), detail: &detail }).await;
+    }
+    Ok(Json(serde_json::json!({ "ok": true, "message": done_msg(r?) })))
+}
+
+#[derive(Serialize)]
+pub struct WpStatus {
+    pub installed: bool,
+    pub version: Option<String>,
+    pub db: Option<String>,
+}
+
+pub async fn wp_status(State(st): State<AppState>, _u: AuthUser, Path(name): Path<String>) -> ApiResult<Json<WpStatus>> {
+    wp_site(&st, &name).await?;
+    let db = format!("{name}_wp");
+    let has_db = owned(&st, &name, &db).await.is_ok();
+    let db = has_db.then_some(db);
+    match call_api(&st.cfg.agent_socket, &AgentCommand::WpCli { name, action: WpAction::Info }).await {
+        Ok(r) => Ok(Json(WpStatus { installed: true, version: Some(done_msg(r).trim().to_string()), db })),
+        Err(e) if e.message.contains("not installed") => Ok(Json(WpStatus { installed: false, version: None, db })),
+        Err(e) => Err(e),
+    }
+}

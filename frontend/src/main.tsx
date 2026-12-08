@@ -15,6 +15,7 @@ import { SettingsPage } from "./pages/Settings";
 import { ProjectsPage } from "./pages/Projects";
 import { NewProjectPage } from "./pages/NewProject";
 import { ProjectPage } from "./pages/Project";
+import { DatabasesPage } from "./pages/Databases";
 
 applyTheme();
 
@@ -77,6 +78,7 @@ const routes = [
   createRoute({ getParentRoute: () => appRoute, path: "/projects", component: ProjectsPage }),
   createRoute({ getParentRoute: () => appRoute, path: "/projects/new", component: NewProjectPage }),
   projectRoute,
+  createRoute({ getParentRoute: () => appRoute, path: "/databases", component: DatabasesPage }),
   createRoute({ getParentRoute: () => appRoute, path: "/security", component: SecurityPage }),
   createRoute({ getParentRoute: () => appRoute, path: "/settings", component: () => <MePage page={SettingsPage} /> }),
 ];

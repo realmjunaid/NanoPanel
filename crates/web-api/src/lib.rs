@@ -19,7 +19,7 @@ use axum::routing::{delete, get, post};
 use axum::Router;
 use tower_http::limit::RequestBodyLimitLayer;
 
-use crate::routes::{apps, auth as a, limits, server as s, settings as cfg, setup, sites, ssl};
+use crate::routes::{apps, auth as a, databases as dbs, limits, server as s, settings as cfg, setup, sites, ssl};
 use crate::state::AppState;
 
 pub fn router(st: AppState) -> Router {
@@ -64,6 +64,16 @@ pub fn router(st: AppState) -> Router {
         .route("/runtimes/node", post(apps::install_node))
         .route("/sites/{name}/limits", get(limits::get).put(limits::put))
         .route("/sites/{name}/usage", get(limits::usage))
+        .route("/databases", get(dbs::all))
+        .route("/databases/server", get(dbs::server).post(dbs::install_server))
+        .route("/sites/{name}/databases", get(dbs::list).post(dbs::create))
+        .route("/sites/{name}/databases/{db}", delete(dbs::delete))
+        .route("/sites/{name}/databases/{db}/password", get(dbs::reveal_password).post(dbs::reset_password))
+        .route("/sites/{name}/databases/{db}/tables", get(dbs::tables))
+        .route("/sites/{name}/databases/{db}/export", get(dbs::export))
+        .route("/sites/{name}/wordpress", get(dbs::wp_status))
+        .route("/sites/{name}/wordpress/install", post(dbs::wp_install))
+        .route("/sites/{name}/wordpress/cli", post(dbs::wp_cli))
         .layer(RequestBodyLimitLayer::new(1024 * 1024))
         // zip uploads: streamed to disk, checked against the limit while reading
         .merge(
@@ -71,6 +81,12 @@ pub fn router(st: AppState) -> Router {
                 .route("/sites/{name}/deploy", post(apps::deploy))
                 .layer(axum::extract::DefaultBodyLimit::disable())
                 .layer(RequestBodyLimitLayer::new(apps::MAX_UPLOAD as usize + 1024)),
+        )
+        .merge(
+            Router::new()
+                .route("/sites/{name}/databases/{db}/import", post(dbs::import))
+                .layer(axum::extract::DefaultBodyLimit::disable())
+                .layer(RequestBodyLimitLayer::new(dbs::MAX_IMPORT as usize + 1024)),
         )
         .fallback(|| async { error::ApiError::not_found() });
 

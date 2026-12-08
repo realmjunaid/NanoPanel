@@ -454,6 +454,7 @@ impl Ctx<'_> {
             cpu_percent: limits.build_cpu_percent,
             timeout_secs: limits.build_timeout_secs as u64,
             read_only: vec![self.paths.runtimes.clone()],
+            stdin: None,
         };
         let ok = self.host.run_as(&spec, &log.0).map_err(io("run"))?;
         if !ok {
@@ -757,6 +758,7 @@ fn run_deploy(agent: &Arc<Agent>, spec: &SiteSpec, id: &str, zip: &Path, log: &L
                         cpu_percent: 100,
                         timeout_secs: 300,
                         read_only: vec![],
+                        stdin: None,
                     },
                     &log.0,
                 )

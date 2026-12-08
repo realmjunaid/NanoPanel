@@ -108,3 +108,21 @@ inline styles (needed for progress bars).
   of slowing the whole server.
 - PHP under one shared OLS has no per-site cgroup: limits are per PHP
   process and per number of processes (documented in the UI).
+
+## Databases and WordPress (Phase 6)
+- MariaDB binds to 127.0.0.1; root logs in only over the Unix socket
+  (unix_socket auth), so there is no root password to leak.
+- Every database has its own user limited to that database. Names are
+  checked against `<project>_[a-z0-9_]+` in the panel and the agent, and
+  quoted as identifiers; passwords are letters and digits only and sent
+  to MariaDB as SQL string literals over stdin, never on a command line.
+- Passwords are stored encrypted (XChaCha20-Poly1305, panel key). Showing
+  or resetting one is written to the audit log; values are never logged.
+- Imports run as the database's own user (not root) through a
+  `--defaults-extra-file` in a root-only folder, so an uploaded dump cannot
+  touch other databases or grant rights. A dump is taken first.
+- Export files are written to the panel's 0700 uploads folder, opened and
+  deleted at once, and sent with `Cache-Control: no-store`.
+- WP-CLI is downloaded from GitHub with a pinned SHA-512, owned by root,
+  and run as the site user; admin and user passwords reach WP-CLI on stdin
+  (`--prompt`), not as arguments. WP-CLI logs go to a root-only folder.

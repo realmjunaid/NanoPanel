@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use crate::host::{CmdOut, Host, Prog, RunSpec};
+use crate::host::{spawn_io, CmdOut, Host, Input, Prog, RunSpec};
 use crate::sites::Paths;
 
 #[derive(Default)]
@@ -25,6 +25,14 @@ pub struct FakeHost {
     pub journal_dir: Mutex<Option<PathBuf>>,
     pub children: Mutex<HashMap<String, Child>>,
     pub enabled: Mutex<HashSet<String>>,
+    /// Programs under these folders are not run by `run_as` (fake lsphp).
+    pub fake_prefixes: Mutex<Vec<PathBuf>>,
+    /// stdin given to faked `run_as` calls, for assertions.
+    pub stdins: Mutex<Vec<String>>,
+    /// OpenLiteSpeed counts as installed while this file exists (e2e sandbox).
+    pub ols_marker: Option<PathBuf>,
+    /// chown is real for files here (the panel's uploads folder), a no-op elsewhere.
+    pub real_chown_dir: Option<PathBuf>,
 }
 
 impl Drop for FakeHost {
@@ -109,6 +117,9 @@ impl FakeHost {
         *h.live.lock().unwrap() = Some(paths.letsencrypt_live.clone());
         *h.units_dir.lock().unwrap() = Some(paths.systemd_dir.clone());
         *h.journal_dir.lock().unwrap() = Some(paths.deploy_logs.parent().unwrap().join("journal"));
+        *h.fake_prefixes.lock().unwrap() = vec![paths.ols_root.clone()];
+        let mut h = h;
+        h.real_chown_dir = Some(paths.uploads.clone());
         h
     }
 
@@ -254,8 +265,25 @@ impl FakeHost {
 
 impl Host for FakeHost {
     /// Runs the command directly as the current user, with a timeout.
+    fn run_io(&self, prog: Prog, args: &[&str], input: Input, stdout: Option<&Path>) -> std::io::Result<CmdOut> {
+        self.calls.lock().unwrap().push(format!("{prog:?} {}", args.join(" ")));
+        match prog {
+            Prog::Mariadb | Prog::MariadbDump | Prog::Gzip | Prog::Sha512sum | Prog::Sha256sum | Prog::Curl => {
+                spawn_io(prog.path(), args, input, stdout, &[("PATH", "/usr/bin:/bin"), ("LANG", "C.UTF-8")])
+            }
+            _ => Ok(CmdOut { ok: true, ..Default::default() }),
+        }
+    }
+
     fn run_as(&self, spec: &RunSpec, log: &Path) -> std::io::Result<bool> {
         self.calls.lock().unwrap().push(format!("run_as {}", spec.argv.join(" ")));
+        if let Some(t) = &spec.stdin {
+            self.stdins.lock().unwrap().push(t.clone());
+        }
+        if self.fake_prefixes.lock().unwrap().iter().any(|p| spec.argv[0].starts_with(&*p.to_string_lossy())) {
+            std::fs::OpenOptions::new().create(true).append(true).open(log)?;
+            return Ok(true);
+        }
         let f = std::fs::OpenOptions::new().create(true).append(true).open(log)?;
         let mut env = spec.env.clone();
         if let Some(ef) = &spec.env_file {
@@ -267,11 +295,17 @@ impl Host for FakeHost {
             .env_clear()
             .envs(env)
             .current_dir(&spec.cwd)
-            .stdin(Stdio::null())
+            .stdin(if spec.stdin.is_some() { Stdio::piped() } else { Stdio::null() })
             .stdout(f.try_clone()?)
             .stderr(f)
             .process_group(0)
             .spawn()?;
+        if let (Some(t), Some(mut si)) = (spec.stdin.clone(), c.stdin.take()) {
+            use std::io::Write;
+            std::thread::spawn(move || {
+                let _ = si.write_all(t.as_bytes());
+            });
+        }
         let t = Instant::now();
         loop {
             if let Some(st) = c.try_wait()? {
@@ -301,6 +335,10 @@ impl Host for FakeHost {
             Prog::Nginx if args.contains(&"-t") => ok(!*self.nginx_fails.lock().unwrap()),
             Prog::Systemctl if args.iter().any(|a| a.starts_with("np-")) => self.fake_systemctl(args),
             Prog::Journalctl => self.fake_journal(args),
+            Prog::Mariadb | Prog::MariadbDump | Prog::Gzip | Prog::Sha512sum => {
+                let o = std::process::Command::new(prog.path()).args(args).output()?;
+                Ok(CmdOut { ok: o.status.success(), stdout: String::from_utf8_lossy(&o.stdout).into(), stderr: String::from_utf8_lossy(&o.stderr).into() })
+            }
             Prog::Curl | Prog::Sha256sum => {
                 let o = std::process::Command::new(prog.path()).args(args).output()?;
                 Ok(CmdOut { ok: o.status.success(), stdout: String::from_utf8_lossy(&o.stdout).into(), stderr: String::from_utf8_lossy(&o.stderr).into() })
@@ -324,13 +362,16 @@ impl Host for FakeHost {
     fn group_gid(&self, _: &str) -> Option<u32> {
         Some(unsafe { libc::getgid() })
     }
-    fn chown(&self, _: &Path, _: u32, _: u32) -> std::io::Result<()> {
-        Ok(())
+    fn chown(&self, p: &Path, uid: u32, gid: u32) -> std::io::Result<()> {
+        match &self.real_chown_dir {
+            Some(d) if p.starts_with(d) => std::os::unix::fs::lchown(p, Some(uid), Some(gid)),
+            _ => Ok(()),
+        }
     }
     fn exists(&self, p: Prog) -> bool {
         match p {
-            Prog::Lswsctrl => self.ols,
-            Prog::Python3 => Path::new("/usr/bin/python3").exists(),
+            Prog::Lswsctrl => self.ols || self.ols_marker.as_ref().is_some_and(|m| m.exists()),
+            Prog::Python3 | Prog::Mariadb | Prog::MariadbDump => Path::new(p.path()).exists(),
             _ => true,
         }
     }
@@ -353,6 +394,7 @@ pub fn temp_paths(root: &Path, ols: bool) -> Paths {
         uploads: p("uploads"),
         deploy_logs: p("log/deploys"),
         cgroup_root: p("cgroup"),
+        mariadb_conf: p("mysql/conf.d"),
     };
     std::fs::create_dir_all(&paths.uploads).unwrap();
     std::fs::create_dir_all(&paths.home_root).unwrap();

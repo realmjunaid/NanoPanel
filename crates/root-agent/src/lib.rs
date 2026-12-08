@@ -5,10 +5,12 @@
 //! separate arguments, never through a shell.
 
 pub mod apps;
+pub mod databases;
 pub mod host;
 pub mod sites;
 pub mod testing;
 pub mod usage;
+pub mod wordpress;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -145,6 +147,26 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
             })
             .await
         }
+        AgentCommand::DbServerStatus => {
+            let a = agent.clone();
+            blocking(move || AgentResponse::DbServer { server: databases::server_status(a.host.as_ref()) }).await
+        }
+        AgentCommand::ListDatabases { site } => {
+            let a = agent.clone();
+            blocking(move || match databases::list(a.host.as_ref(), &a.paths, &site) {
+                Ok(dbs) => AgentResponse::Databases { dbs },
+                Err(message) => AgentResponse::Error { message },
+            })
+            .await
+        }
+        AgentCommand::DbTables { site, db } => {
+            let a = agent.clone();
+            blocking(move || match databases::tables(a.host.as_ref(), &a.paths, &site, &db) {
+                Ok(tables) => AgentResponse::Tables { tables },
+                Err(message) => AgentResponse::Error { message },
+            })
+            .await
+        }
         AgentCommand::AppLogs { name, lines } => {
             let a = agent.clone();
             blocking(move || match apps::logs(a.host.as_ref(), &a.paths, &name, lines) {
@@ -181,6 +203,19 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
                     AgentCommand::AppControl { name, action } => done(apps::control(h, p, &name, action)),
                     AgentCommand::SetEnv { name, vars } => done(apps::set_env(h, p, &name, &vars)),
                     AgentCommand::InstallNode { version } => done(apps::install_node(h, p, version, None)),
+                    AgentCommand::InstallMariadb => done(databases::install_mariadb(h, p)),
+                    AgentCommand::CreateDatabase { site, db, password } => done(databases::create(h, p, &site, &db, &password)),
+                    AgentCommand::DropDatabase { site, db } => done(databases::drop(h, p, &site, &db)),
+                    AgentCommand::SetDbPassword { site, db, password } => done(databases::set_password(h, p, &site, &db, &password)),
+                    AgentCommand::ExportDatabase { site, db } => match databases::export(h, p, &site, &db) {
+                        Ok((file, size)) => AgentResponse::File { file, size },
+                        Err(message) => AgentResponse::Error { message },
+                    },
+                    AgentCommand::ImportDatabase { site, db, password, upload } => done(databases::import(h, p, &site, &db, &password, &upload)),
+                    AgentCommand::InstallWordPress { name, db, password, url, title, admin_user, admin_email, admin_password } => {
+                        done(wordpress::install(h, p, &name, &db, &password, &url, &title, &admin_user, &admin_email, &admin_password))
+                    }
+                    AgentCommand::WpCli { name, action } => done(wordpress::cli(h, p, &name, &action)),
                     _ => AgentResponse::Error { message: "unsupported".into() },
                 }
             })
@@ -201,6 +236,12 @@ async fn serve_conn(mut stream: UnixStream, agent: Arc<Agent>) {
         Ok(Ok(cmd)) => {
             match &cmd {
                 AgentCommand::IssueCert { name, method, .. } => tracing::info!(name, ?method, "agent command: issue_cert"),
+                AgentCommand::CreateDatabase { site, db, .. } | AgentCommand::SetDbPassword { site, db, .. } | AgentCommand::ImportDatabase { site, db, .. } => {
+                    tracing::info!(site, db, "agent command: database (password not logged)")
+                }
+                AgentCommand::InstallWordPress { name, .. } => tracing::info!(name, "agent command: install_wordpress"),
+                AgentCommand::WpCli { name, .. } => tracing::info!(name, "agent command: wp_cli"),
+                AgentCommand::SetEnv { name, vars } => tracing::info!(name, count = vars.len(), "agent command: set_env (values not logged)"),
                 other => tracing::info!(cmd = ?other, "agent command"),
             }
             handle(cmd, &agent).await
