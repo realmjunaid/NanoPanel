@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
+use crate::app::NodeVersion;
 use crate::site::{BackupReason, PhpVersion, SiteSpec};
 
 /// Largest frame either side accepts (64 KiB).
@@ -78,6 +79,67 @@ pub enum AgentCommand {
         cloudflare_token: Option<String>,
     },
     CertStatus { name: String },
+    /// Start a deploy of an uploaded zip (`upload` is the 64-hex file id in
+    /// the uploads folder). Runs in the background; poll with DeployStatus.
+    Deploy { name: String, upload: String },
+    DeployStatus { name: String, release: String },
+    ListReleases { name: String },
+    /// Switch back to an earlier good release.
+    Rollback { name: String, release: String },
+    AppControl { name: String, action: AppAction },
+    AppStatus { name: String },
+    AppLogs { name: String, lines: u32 },
+    GetEnv { name: String },
+    /// Replace the app's environment variables and restart it if running.
+    SetEnv { name: String, vars: Vec<(String, String)> },
+    /// Download and verify a Node.js runtime from nodejs.org.
+    InstallNode { version: NodeVersion },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppAction {
+    Start,
+    Stop,
+    Restart,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReleaseState {
+    Running,
+    Ok,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseInfo {
+    /// YYYYMMDD-HHMMSS
+    pub id: String,
+    pub created_at: i64,
+    pub state: ReleaseState,
+    /// Step being run, or the error.
+    pub message: String,
+    /// Serving traffic now.
+    #[serde(default)]
+    pub live: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeployProgress {
+    pub release: ReleaseInfo,
+    /// Tail of the deploy log.
+    pub log: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppRunState {
+    pub state: ServiceState,
+    pub release: Option<String>,
+    pub port: Option<u16>,
+    /// Main process memory use in bytes, when running.
+    pub memory: Option<u64>,
+    pub since: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,7 +164,10 @@ impl AgentCommand {
         match self {
             AgentCommand::Ping | AgentCommand::ServiceStatus { .. } | AgentCommand::WebStackStatus
             | AgentCommand::ListBackups { .. } | AgentCommand::DeleteBackup { .. } | AgentCommand::CertStatus { .. } => 15,
-            AgentCommand::IssueCert { .. } => 300,
+            AgentCommand::DeployStatus { .. } | AgentCommand::ListReleases { .. } | AgentCommand::AppStatus { .. }
+            | AgentCommand::AppLogs { .. } | AgentCommand::GetEnv { .. } | AgentCommand::Deploy { .. } => 30,
+            AgentCommand::AppControl { .. } | AgentCommand::SetEnv { .. } | AgentCommand::Rollback { .. } => 180,
+            AgentCommand::IssueCert { .. } | AgentCommand::InstallNode { .. } => 300,
             AgentCommand::ApplySite { .. } => 120,
             AgentCommand::RemoveSite { .. } | AgentCommand::CreateBackup { .. } | AgentCommand::RestoreBackup { .. } => 3600,
         }
@@ -122,6 +187,10 @@ pub struct WebStack {
     pub nginx: bool,
     pub openlitespeed: bool,
     pub php: Vec<PhpVersion>,
+    #[serde(default)]
+    pub node: Vec<NodeVersion>,
+    #[serde(default)]
+    pub python: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +214,12 @@ pub enum AgentResponse {
     Backup { backup: BackupInfo },
     Backups { backups: Vec<BackupInfo> },
     Cert { cert: CertInfo },
+    Release { release: ReleaseInfo },
+    Releases { releases: Vec<ReleaseInfo> },
+    Deploy { progress: DeployProgress },
+    App { app: AppRunState },
+    Logs { text: String },
+    Env { vars: Vec<(String, String)> },
     Error { message: String },
 }
 

@@ -3,6 +3,7 @@
 use axum::extract::{Path, State};
 use axum::Json;
 use nanopanel_core::protocol::{AgentCommand, AgentResponse, BackupInfo, WebStack};
+use nanopanel_core::app::{AppSpec, NodeVersion, Slot};
 use nanopanel_core::site::{self, BackupReason, PhpVersion, SiteKind, SiteSpec};
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +32,7 @@ pub struct SiteView {
     pub created_at: i64,
     pub ssl: bool,
     pub cert_expires_at: Option<i64>,
+    pub app: Option<AppSpec>,
 }
 
 #[derive(Serialize, Clone)]
@@ -51,6 +53,7 @@ struct SiteRow {
     created_at: i64,
     ssl: bool,
     cert_expires_at: Option<i64>,
+    app_json: Option<String>,
 }
 
 fn parse_kind(s: &str) -> Result<SiteKind, ApiError> {
@@ -78,7 +81,7 @@ pub(crate) fn spec_pub(v: &SiteView) -> SiteSpec {
 
 async fn load(st: &AppState, name: &str) -> ApiResult<(i64, SiteView)> {
     site::site_name(name).map_err(|_| ApiError::not_found())?;
-    let row: SiteRow = sqlx::query_as("SELECT id, name, kind, php_version, www_redirect, upload_mb, max_exec_secs, created_at, ssl, cert_expires_at FROM sites WHERE name = ?")
+    let row: SiteRow = sqlx::query_as("SELECT id, name, kind, php_version, www_redirect, upload_mb, max_exec_secs, created_at, ssl, cert_expires_at, app_json FROM sites WHERE name = ?")
         .bind(name)
         .fetch_optional(&st.db)
         .await?
@@ -103,6 +106,7 @@ async fn load(st: &AppState, name: &str) -> ApiResult<(i64, SiteView)> {
         created_at: row.created_at,
         ssl: row.ssl,
         cert_expires_at: row.cert_expires_at,
+        app: row.app_json.as_deref().map(serde_json::from_str).transpose().map_err(|_| ApiError::internal("bad app in db"))?,
     };
     Ok((row.id, view))
 }
@@ -117,6 +121,7 @@ fn spec_of(v: &SiteView) -> SiteSpec {
         upload_mb: v.upload_mb,
         max_exec_secs: v.max_exec_secs,
         ssl: v.ssl,
+        app: v.app.clone(),
     }
 }
 
@@ -135,7 +140,7 @@ async fn check_domains_free(st: &AppState, spec: &SiteSpec) -> ApiResult<()> {
     Ok(())
 }
 
-async fn apply(st: &AppState, spec: &SiteSpec) -> ApiResult<()> {
+pub(crate) async fn apply(st: &AppState, spec: &SiteSpec) -> ApiResult<()> {
     call_api(&st.cfg.agent_socket, &AgentCommand::ApplySite { spec: spec.clone() }).await.map(|_| ())
 }
 
@@ -157,24 +162,95 @@ pub async fn get(State(st): State<AppState>, _u: AuthUser, Path(name): Path<Stri
 pub struct CreateReq {
     pub name: String,
     pub kind: SiteKind,
+    #[serde(default)]
     pub domain: String,
     #[serde(default = "yes")]
     pub www_redirect: bool,
     pub php: Option<PhpVersion>,
+    pub app: Option<AppReq>,
 }
 fn yes() -> bool { true }
 
+/// App settings the user picks. Ports are chosen by the panel.
+#[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct AppReq {
+    pub node: Option<NodeVersion>,
+    #[serde(default)]
+    pub install_cmd: String,
+    #[serde(default)]
+    pub build_cmd: String,
+    pub start_cmd: String,
+    #[serde(default = "root_path")]
+    pub health_path: String,
+}
+fn root_path() -> String { "/".into() }
+
+impl AppReq {
+    pub fn into_spec(self, port_a: u16, port_b: u16, active: Slot) -> AppSpec {
+        AppSpec {
+            node: self.node,
+            install_cmd: self.install_cmd.trim().to_string(),
+            build_cmd: self.build_cmd.trim().to_string(),
+            start_cmd: self.start_cmd.trim().to_string(),
+            port_a,
+            port_b,
+            health_path: self.health_path.trim().to_string(),
+            active,
+        }
+    }
+}
+
+/// Two free ports for a new app (20000-29999).
+async fn free_ports(st: &AppState) -> ApiResult<(u16, u16)> {
+    let rows: Vec<(String,)> = sqlx::query_as("SELECT app_json FROM sites WHERE app_json IS NOT NULL").fetch_all(&st.db).await?;
+    let mut used = std::collections::HashSet::new();
+    for (j,) in rows {
+        if let Ok(a) = serde_json::from_str::<AppSpec>(&j) {
+            used.insert(a.port_a);
+            used.insert(a.port_b);
+        }
+    }
+    let free: Vec<u16> = (nanopanel_core::app::PORT_MIN..=nanopanel_core::app::PORT_MAX)
+        .filter(|p| !used.contains(p) && std::net::TcpListener::bind(("127.0.0.1", *p)).is_ok())
+        .take(2)
+        .collect();
+    match free[..] {
+        [a, b] => Ok((a, b)),
+        _ => Err(ApiError::bad_request("No free app ports are left.")),
+    }
+}
+
+pub(crate) async fn save_app(st: &AppState, id: i64, app: &Option<AppSpec>) -> ApiResult<()> {
+    sqlx::query("UPDATE sites SET app_json = ?, updated_at = ? WHERE id = ?")
+        .bind(app.as_ref().map(|a| serde_json::to_string(a).unwrap()))
+        .bind(now())
+        .bind(id)
+        .execute(&st.db)
+        .await?;
+    Ok(())
+}
+
 pub async fn create(State(st): State<AppState>, user: AuthUser, Json(req): Json<CreateReq>) -> ApiResult<Json<SiteView>> {
     let domain = req.domain.trim().to_lowercase();
+    let app = match (req.kind.is_app(), req.app) {
+        (true, Some(a)) => {
+            let (pa, pb) = free_ports(&st).await?;
+            Some(a.into_spec(pa, pb, Slot::A))
+        }
+        (true, None) => return Err(ApiError::bad_request("App settings are missing.")),
+        (false, _) => None,
+    };
     let spec = SiteSpec {
         name: req.name.trim().to_string(),
         kind: req.kind,
-        domains: vec![domain],
-        www_redirect: req.www_redirect,
+        domains: if req.kind.is_web() { vec![domain] } else { vec![] },
+        www_redirect: req.www_redirect && req.kind.is_web(),
         php: if req.kind.is_php() { Some(req.php.unwrap_or(PhpVersion::Php83)) } else { None },
         upload_mb: 64,
         max_exec_secs: if req.kind.is_php() { 120 } else { 60 },
         ssl: false,
+        app,
     };
     spec.validate()?;
     let exists: Option<(i64,)> = sqlx::query_as("SELECT id FROM sites WHERE name = ?").bind(&spec.name).fetch_optional(&st.db).await?;
@@ -193,7 +269,7 @@ pub async fn create(State(st): State<AppState>, user: AuthUser, Json(req): Json<
 
     let t = now();
     let mut tx = st.db.begin().await?;
-    let id = sqlx::query("INSERT INTO sites (name, kind, php_version, www_redirect, upload_mb, max_exec_secs, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)")
+    let id = sqlx::query("INSERT INTO sites (name, kind, php_version, www_redirect, upload_mb, max_exec_secs, created_at, updated_at, app_json) VALUES (?,?,?,?,?,?,?,?,?)")
         .bind(&spec.name)
         .bind(kind_str(spec.kind))
         .bind(php_str(spec.php))
@@ -202,15 +278,18 @@ pub async fn create(State(st): State<AppState>, user: AuthUser, Json(req): Json<
         .bind(spec.max_exec_secs as i64)
         .bind(t)
         .bind(t)
+        .bind(spec.app.as_ref().map(|a| serde_json::to_string(a).unwrap()))
         .execute(&mut *tx)
         .await?
         .last_insert_rowid();
-    sqlx::query("INSERT INTO domains (site_id, domain, is_primary, created_at) VALUES (?,?,1,?)")
-        .bind(id)
-        .bind(spec.primary())
-        .bind(t)
-        .execute(&mut *tx)
-        .await?;
+    if spec.kind.is_web() {
+        sqlx::query("INSERT INTO domains (site_id, domain, is_primary, created_at) VALUES (?,?,1,?)")
+            .bind(id)
+            .bind(spec.primary())
+            .bind(t)
+            .execute(&mut *tx)
+            .await?;
+    }
     tx.commit().await?;
     audit::record(&st.db, Entry { actor: &user.username, action: "site.create", target: &spec.name, ip: &user.ip, ok: true, detail: &format!("{} {}", spec.kind.label(), spec.primary()) }).await;
     Ok(Json(load(&st, &spec.name).await?.1))
@@ -256,6 +335,9 @@ pub struct DomainReq {
 pub async fn add_domain(State(st): State<AppState>, user: AuthUser, Path(name): Path<String>, Json(req): Json<DomainReq>) -> ApiResult<Json<SiteView>> {
     let (id, v) = load(&st, &name).await?;
     let d = req.domain.trim().to_lowercase();
+    if !v.kind.is_web() {
+        return Err(ApiError::bad_request("A bot has no domains."));
+    }
     nanopanel_core::validate::domain(&d)?;
     let mut spec = spec_of(&v);
     if spec.all_hosts().contains(&d) {

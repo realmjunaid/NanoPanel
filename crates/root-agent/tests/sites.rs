@@ -27,6 +27,7 @@ fn spec(name: &str, kind: SiteKind, domain: &str) -> SiteSpec {
         upload_mb: 64,
         max_exec_secs: 60,
         ssl: false,
+        app: None,
     }
 }
 
@@ -151,9 +152,23 @@ fn generated_nginx_config_passes_real_nginx_test() {
         return;
     }
     let d = tempfile::tempdir().unwrap();
-    let mut includes = String::new();
-    for (i, k) in [SiteKind::Static, SiteKind::Wordpress, SiteKind::Laravel].into_iter().enumerate() {
+    let common = d.path().join("00-common.conf");
+    std::fs::write(&common, nanopanel_core::site::NGINX_COMMON).unwrap();
+    let mut includes = format!("include {};\n", common.display());
+    for (i, k) in [SiteKind::Static, SiteKind::Wordpress, SiteKind::Laravel, SiteKind::Node, SiteKind::Python].into_iter().enumerate() {
         let mut s = spec(&format!("site{i}"), k, &format!("s{i}.example.com"));
+        if k.is_app() {
+            s.app = Some(nanopanel_core::app::AppSpec {
+                node: (k == SiteKind::Node).then_some(nanopanel_core::app::NodeVersion::V22),
+                install_cmd: String::new(),
+                build_cmd: String::new(),
+                start_cmd: "node a.js".into(),
+                port_a: 20000 + i as u16 * 2,
+                port_b: 20001 + i as u16 * 2,
+                health_path: "/".into(),
+                active: Default::default(),
+            });
+        }
         s.domains.push(format!("alias{i}.example.org"));
         let f = d.path().join(format!("np-site{i}.conf"));
         std::fs::write(&f, render_nginx(&s).replace("/var/log/nginx/", &format!("{}/", d.path().display()))

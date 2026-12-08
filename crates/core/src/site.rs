@@ -17,17 +17,32 @@ pub enum SiteKind {
     Static,
     Wordpress,
     Laravel,
+    Node,
+    Python,
+    /// A Python bot (Discord/Telegram, polling): a service, no web server.
+    Bot,
 }
 
 impl SiteKind {
     pub fn is_php(self) -> bool {
         matches!(self, SiteKind::Wordpress | SiteKind::Laravel)
     }
+    /// Runs as a deployed app with systemd services and releases.
+    pub fn is_app(self) -> bool {
+        matches!(self, SiteKind::Node | SiteKind::Python | SiteKind::Bot)
+    }
+    /// Answers HTTP through Nginx.
+    pub fn is_web(self) -> bool {
+        self != SiteKind::Bot
+    }
     pub fn label(self) -> &'static str {
         match self {
             SiteKind::Static => "Static site",
             SiteKind::Wordpress => "WordPress",
             SiteKind::Laravel => "Laravel",
+            SiteKind::Node => "Node.js app",
+            SiteKind::Python => "Python web app",
+            SiteKind::Bot => "Python bot",
         }
     }
     /// Document root relative to the site home.
@@ -35,6 +50,7 @@ impl SiteKind {
         match self {
             SiteKind::Static | SiteKind::Wordpress => "public",
             SiteKind::Laravel => "app/public",
+            SiteKind::Node | SiteKind::Python | SiteKind::Bot => "current",
         }
     }
 }
@@ -98,6 +114,9 @@ pub struct SiteSpec {
     /// Serve HTTPS with the Let's Encrypt certificate `np-<name>`; HTTP redirects.
     #[serde(default)]
     pub ssl: bool,
+    /// Runtime, commands and ports for Node/Python/bot sites.
+    #[serde(default)]
+    pub app: Option<crate::app::AppSpec>,
 }
 
 impl SiteSpec {
@@ -111,10 +130,10 @@ impl SiteSpec {
         format!("{HOME_ROOT}/{}", self.linux_user())
     }
     pub fn primary(&self) -> &str {
-        &self.domains[0]
+        self.domains.first().map(String::as_str).unwrap_or("")
     }
     pub fn www_domain(&self) -> Option<String> {
-        if self.www_redirect && !self.primary().starts_with("www.") {
+        if self.www_redirect && !self.domains.is_empty() && !self.primary().starts_with("www.") {
             Some(format!("www.{}", self.primary()))
         } else {
             None
@@ -131,8 +150,17 @@ impl SiteSpec {
 
     pub fn validate(&self) -> Result<(), ValidationError> {
         site_name(&self.name)?;
-        if self.domains.is_empty() || self.domains.len() > 20 {
+        if self.kind.is_web() && (self.domains.is_empty() || self.domains.len() > 20) {
             return Err(ValidationError::Other("a site needs 1 to 20 domains".into()));
+        }
+        if !self.kind.is_web() && (!self.domains.is_empty() || self.ssl) {
+            return Err(ValidationError::Other("a bot has no domains".into()));
+        }
+        match (self.kind.is_app(), &self.app) {
+            (true, None) => return Err(ValidationError::Other("app settings are missing".into())),
+            (false, Some(_)) => return Err(ValidationError::Other("this site type has no app settings".into())),
+            (true, Some(a)) => a.validate(self.kind)?,
+            _ => {}
         }
         for d in &self.domains {
             validate::domain(d)?;
@@ -235,6 +263,9 @@ fn ssl_lines(spec: &SiteSpec) -> String {
     )
 }
 
+/// Shared Nginx snippet (installed once) for WebSocket upgrades.
+pub const NGINX_COMMON: &str = "# Managed by NanoPanel.\nmap $http_upgrade $np_connection_upgrade {\n    default upgrade;\n    ''      close;\n}\n";
+
 /// Nginx server blocks for one site.
 pub fn render_nginx(spec: &SiteSpec) -> String {
     let name = &spec.name;
@@ -278,6 +309,13 @@ pub fn render_nginx(spec: &SiteSpec) -> String {
                 root = spec.kind.docroot()
             );
         }
+        SiteKind::Node | SiteKind::Python => {
+            let port = spec.app.as_ref().map(|a| a.active_port()).unwrap_or(0);
+            out += &format!(
+                "\n    location / {{\n        proxy_pass http://127.0.0.1:{port};\n        proxy_http_version 1.1;\n        proxy_set_header Host $host;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header X-Forwarded-For $remote_addr;\n        proxy_set_header X-Forwarded-Proto $scheme;\n        proxy_set_header X-Forwarded-Host $host;\n        proxy_set_header Upgrade $http_upgrade;\n        proxy_set_header Connection $np_connection_upgrade;\n        proxy_read_timeout 300s;\n    }}\n"
+            );
+        }
+        SiteKind::Bot => {}
         SiteKind::Wordpress | SiteKind::Laravel => {
             out += &format!(
                 "\n    location / {{\n        proxy_pass http://127.0.0.1:{port};\n        proxy_http_version 1.1;\n        proxy_set_header Host $host;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header X-Forwarded-For $remote_addr;\n        proxy_set_header X-Forwarded-Proto $scheme;\n        proxy_set_header X-Forwarded-Host $host;\n        proxy_read_timeout {t}s;\n        proxy_send_timeout {t}s;\n        proxy_buffering on;\n    }}\n",
@@ -437,6 +475,7 @@ mod tests {
             upload_mb: 64,
             max_exec_secs: 120,
             ssl: false,
+            app: None,
         }
     }
 
@@ -541,6 +580,7 @@ mod ssl_tests {
             upload_mb: 64,
             max_exec_secs: 60,
             ssl,
+            app: None,
         }
     }
 

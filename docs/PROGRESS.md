@@ -73,3 +73,32 @@ Not verified yet (needs a real VPS): OpenLiteSpeed configs and the
 
 Not included: wildcard certificates (domain names with `*` are rejected).
 Needs a real VPS: real Let's Encrypt issuance and renewal.
+
+## Phase 4: done (2026-12-09)
+- New project types: Node.js app, Python web app, Python bot (no domain).
+- Deploy from a .zip upload (max 500 MB, streamed to disk). Steps, shown live
+  in the panel: Unpack, Runtime, Install, Build, Start, Health check, Switch
+  traffic. A single top folder in the zip (GitHub downloads) is stripped.
+- Zero-downtime web deploys: two systemd units per app
+  (`np-<name>-a/b.service`) on two ports; the new release starts in the idle
+  slot, must answer HTTP below 500 on the health path within 60 s, then Nginx
+  switches and the old slot stops. Bots stop first and start again on failure.
+- Releases in `/home/np_<name>/releases/<id>`, `current` symlink, last 5 good
+  releases kept, one-click rollback. Failed deploys leave the running version.
+- Runtimes: Node.js 18/20/22/24 downloaded from nodejs.org on first use,
+  checked against SHASUMS256.txt, in `/opt/nanopanel/runtimes`; Python uses
+  the system python3 with a virtualenv per release.
+- Commands run without a shell (one program + arguments; `{port}` allowed in
+  the start command); install/build run as the site user through
+  `systemd-run` with memory/CPU/time limits and a sandbox.
+- Environment variables (`shared/.env`, 0600, linked into each release);
+  saving restarts the app. Start/stop/restart, status with memory, app logs
+  from journald with follow mode.
+- Telegram alert when a deploy fails.
+- Tests: real node/python processes under the fake systemd (deploy, slot
+  switch, failed health check, rollback, env restart, bot), unsafe zip cases,
+  API tests, Playwright flow.
+
+Fixed on the way: the agent unit had `ProtectHome=read-only`, which would
+have blocked creating sites on a real server.
+Needs a real VPS: `systemd-run` builds, real units, nodejs.org download.

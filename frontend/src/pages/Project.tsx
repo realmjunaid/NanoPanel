@@ -2,14 +2,19 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { ArrowLeft, Archive, CheckCircle2, Globe, Lock, LockOpen, RefreshCw, Star, Trash2, XCircle } from "lucide-react";
-import { api, type Backup, type DnsResp, type PhpVersion, type Site, type SslView, type WebStackResp } from "../lib/api";
+import { api, isApp, type Backup, type DnsResp, type PhpVersion, type Site, type SslView, type WebStackResp } from "../lib/api";
 import { Badge, Button, Card, CardTitle, ConfirmDialog, EmptyState, ErrorBox, Field, Input, Select, Skeleton, Toggle, useToast } from "../components/ui";
 import { KindIcon } from "../components/KindIcon";
 import { DnsRecordsButton } from "../components/DnsRecords";
 import { cn, formatBytes, formatTime, timeAgo } from "../lib/utils";
+import { AppOverview, AppSettings, Deploy, Environment, Logs } from "./AppTabs";
 
-const TABS = ["Overview", "Domains", "Backups", "Settings"] as const;
-type Tab = (typeof TABS)[number];
+type Tab = "Overview" | "Deploy" | "Environment" | "Logs" | "Domains" | "Backups" | "Settings";
+function tabsFor(site: Site): Tab[] {
+  if (site.kind === "bot") return ["Overview", "Deploy", "Environment", "Logs", "Backups", "Settings"];
+  if (isApp(site.kind)) return ["Overview", "Deploy", "Environment", "Logs", "Domains", "Backups", "Settings"];
+  return ["Overview", "Domains", "Backups", "Settings"];
+}
 
 function Dns({ site }: { site: Site }) {
   const q = useQuery({ queryKey: ["dns", site.name, site.domains.length, site.www_redirect], queryFn: () => api.get<DnsResp>(`/sites/${site.name}/dns`) });
@@ -231,7 +236,8 @@ function Settings({ site }: { site: Site }) {
   });
   return (
     <div className="grid gap-6 lg:grid-cols-2">
-      <Card>
+      {site.app && <AppSettings site={site} />}
+      {site.kind !== "bot" && <Card>
         <CardTitle>Settings</CardTitle>
         <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
           <Toggle id="set-www" checked={www} onChange={setWww} label={`Redirect www.${site.primary_domain} to ${site.primary_domain}`} />
@@ -245,7 +251,7 @@ function Settings({ site }: { site: Site }) {
           {save.error && <ErrorBox error={save.error} />}
           <Button type="submit" loading={save.isPending}>Save</Button>
         </form>
-      </Card>
+      </Card>}
       <Card className="border-red-500/30">
         <CardTitle>Delete project</CardTitle>
         <p className="mb-4 text-sm text-[var(--muted)]">Removes the site config, its Linux user and all files. A backup is taken first and kept.</p>
@@ -259,6 +265,7 @@ function Settings({ site }: { site: Site }) {
 
 export function ProjectPage({ name }: { name: string }) {
   const [tab, setTab] = useState<Tab>("Overview");
+  const goDeploy = () => setTab("Deploy");
   const q = useQuery({ queryKey: ["site", name], queryFn: () => api.get<Site>(`/sites/${name}`) });
   if (q.error) return <ErrorBox error={q.error} onRetry={() => q.refetch()} />;
   if (!q.data) return <Skeleton className="h-64" />;
@@ -270,21 +277,24 @@ export function ProjectPage({ name }: { name: string }) {
         <KindIcon kind={site.kind} />
         <div className="min-w-0">
           <h1 className="truncate text-2xl font-semibold tracking-tight">{site.name}</h1>
-          <p className="truncate text-sm text-[var(--muted)]">{site.primary_domain} · {site.kind_label}</p>
+          <p className="truncate text-sm text-[var(--muted)]">{site.primary_domain ? `${site.primary_domain} · ` : ""}{site.kind_label}</p>
         </div>
       </div>
       <div className="mb-6 flex gap-1 overflow-x-auto border-b border-[var(--border)]" role="tablist">
-        {TABS.map((t) => (
+        {tabsFor(site).map((t) => (
           <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)}
             className={cn("min-h-11 shrink-0 border-b-2 px-4 text-sm font-medium", tab === t ? "border-accent text-[var(--fg)]" : "border-transparent text-[var(--muted)]")}>
             {t}
           </button>
         ))}
       </div>
-      {tab === "Overview" && <Overview site={site} />}
+      {tab === "Overview" && (site.app ? <AppOverview site={site} onDeploy={goDeploy} /> : <Overview site={site} />)}
+      {tab === "Deploy" && site.app && <Deploy site={site} />}
+      {tab === "Environment" && site.app && <Environment site={site} />}
+      {tab === "Logs" && site.app && <Logs site={site} />}
       {tab === "Domains" && <Domains site={site} />}
       {tab === "Backups" && <Backups site={site} />}
-      {tab === "Settings" && <Settings key={site.name + site.www_redirect + site.php} site={site} />}
+      {tab === "Settings" && <Settings key={site.name + site.www_redirect + site.php + JSON.stringify(site.app)} site={site} />}
     </>
   );
 }

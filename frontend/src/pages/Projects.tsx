@@ -23,7 +23,7 @@ export function ProjectsPage() {
       {q.error ? <ErrorBox error={q.error} onRetry={() => q.refetch()} /> : !q.data ? (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-32" />)}</div>
       ) : q.data.length === 0 ? (
-        <Card><EmptyState icon={<FolderGit2 className="size-10" />} title="No projects yet" text="Create your first site: WordPress, Laravel or a static site." /></Card>
+        <Card><EmptyState icon={<FolderGit2 className="size-10" />} title="No projects yet" text="Create your first project: WordPress, Laravel, Node.js, Python, a bot or a static site." /></Card>
       ) : (
         <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3" data-testid="projects">
           {q.data.map((s) => (
@@ -34,13 +34,13 @@ export function ProjectsPage() {
                     <KindIcon kind={s.kind} />
                     <div className="min-w-0 flex-1">
                       <p className="truncate font-semibold">{s.name}</p>
-                      <p className="flex items-center gap-1 truncate text-sm text-[var(--muted)]"><Globe className="size-3.5" />{s.primary_domain}</p>
+                      <p className="flex items-center gap-1 truncate text-sm text-[var(--muted)]"><Globe className="size-3.5" />{s.primary_domain || "no domain (background service)"}</p>
                     </div>
                   </div>
                   <div className="mt-4 flex flex-wrap items-center gap-2">
                     <Badge>{s.kind_label}</Badge>
                     {s.php && <Badge>PHP {s.php}</Badge>}
-                    {s.ssl ? <Badge tone="green">HTTPS</Badge> : <Badge tone="amber">HTTP</Badge>}
+                    {s.kind === "bot" ? null : s.ssl ? <Badge tone="green">HTTPS</Badge> : <Badge tone="amber">HTTP</Badge>}
                     <span className="ml-auto text-xs text-[var(--muted)]">created {timeAgo(s.created_at)}</span>
                   </div>
                 </Card>

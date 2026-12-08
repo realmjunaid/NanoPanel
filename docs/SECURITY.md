@@ -76,3 +76,24 @@ inline styles (needed for progress bars).
   root-only `0600` file for certbot; it is never logged (the agent logs
   only the site and method for `issue_cert`) and never returned by the API.
 - TLS: 1.2 and 1.3 only, session tickets off.
+
+## Apps (Phase 4)
+- Each app runs as its own Linux user `np_<name>` in systemd units with
+  `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome=tmpfs` + only its
+  own home bound, `PrivateTmp`, `PrivateDevices`, memory/CPU/task limits and
+  no swap. Apps listen on 127.0.0.1 ports 20000-29999; only Nginx is public.
+- Commands are split into words by the panel and refused if they contain
+  shell syntax (`| & ; < > $ \` ( ) * ? ~ {}`); the program must be a plain
+  name (resolved in the runtime / venv / node_modules/.bin path) or
+  `./file` inside the upload. Unit files escape `"`, `\`, `%`, `$`.
+- Install/build steps run as the site user through `systemd-run` with
+  limits, a 15 minute cap and the same sandbox. Secrets reach them through
+  `EnvironmentFile=`, never on a command line.
+- Zip uploads: random 64-hex names in `/var/lib/nanopanel/uploads` (0700
+  nanopanel), opened with `O_NOFOLLOW`, max 500 MB / 2 GB unpacked / 50,000
+  entries, no absolute paths, no `..`, no symlinks. Unpacked as root into a
+  root-only folder, then handed to the site user (lchown, children first),
+  so a running app cannot race the extraction with symlinks.
+- `.env` is 0600 owned by the site user; the audit log records variable
+  names only, never values.
+- Node.js downloads are HTTPS-only and checked against SHASUMS256.txt.

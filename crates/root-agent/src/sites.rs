@@ -22,6 +22,11 @@ pub struct Paths {
     pub letsencrypt_live: PathBuf,
     pub acme_webroot: PathBuf,
     pub cloudflare_ini: PathBuf,
+    pub systemd_dir: PathBuf,
+    pub runtimes: PathBuf,
+    /// Zip uploads written by the web panel.
+    pub uploads: PathBuf,
+    pub deploy_logs: PathBuf,
 }
 
 impl Paths {
@@ -35,6 +40,10 @@ impl Paths {
             letsencrypt_live: site::LETSENCRYPT_LIVE.into(),
             acme_webroot: site::ACME_WEBROOT.into(),
             cloudflare_ini: "/etc/nanopanel/cloudflare.ini".into(),
+            systemd_dir: "/etc/systemd/system".into(),
+            runtimes: nanopanel_core::app::RUNTIMES_DIR.into(),
+            uploads: "/var/lib/nanopanel/uploads".into(),
+            deploy_logs: "/var/log/nanopanel/deploys".into(),
         }
     }
     fn nginx_conf(&self, name: &str) -> PathBuf {
@@ -64,7 +73,7 @@ fn io<E: std::fmt::Display>(ctx: &str) -> impl FnOnce(E) -> String + '_ {
 }
 
 /// Write a file atomically (temp file + rename) with the given mode.
-fn write_atomic(path: &Path, content: &str, mode: u32) -> R<()> {
+pub(crate) fn write_atomic(path: &Path, content: &str, mode: u32) -> R<()> {
     let dir = path.parent().ok_or("bad path")?;
     fs::create_dir_all(dir).map_err(io("create dir"))?;
     let tmp = dir.join(format!(".{}.tmp", path.file_name().unwrap().to_string_lossy()));
@@ -123,12 +132,19 @@ pub fn web_stack(host: &dyn Host, paths: &Paths) -> WebStack {
             .into_iter()
             .filter(|v| paths.ols_root.join(v.lsphp()).join("bin/lsphp").exists())
             .collect(),
+        node: crate::apps::installed_node(paths),
+        python: host.exists(Prog::Python3),
     }
 }
 
 /// The group the web server reads files with.
-fn web_group(kind: SiteKind) -> &'static str {
-    if kind.is_php() { "nogroup" } else { "www-data" }
+fn web_group(kind: SiteKind) -> Option<&'static str> {
+    match kind {
+        _ if kind.is_php() => Some("nogroup"),
+        SiteKind::Static => Some("www-data"),
+        // apps are reached through a port; the web server reads no files
+        _ => None,
+    }
 }
 
 fn ensure_user(host: &dyn Host, spec: &SiteSpec) -> R<(u32, u32)> {
@@ -148,7 +164,7 @@ fn ensure_user(host: &dyn Host, spec: &SiteSpec) -> R<(u32, u32)> {
 
 fn ensure_dirs(host: &dyn Host, paths: &Paths, spec: &SiteSpec, uid: u32, gid: u32) -> R<()> {
     let home = paths.home(&spec.name);
-    let web_gid = host.group_gid(web_group(spec.kind)).unwrap_or(gid);
+    let web_gid = web_group(spec.kind).and_then(|g| host.group_gid(g)).unwrap_or(gid);
     if let Ok(m) = fs::symlink_metadata(&home) {
         if m.file_type().is_symlink() || !m.is_dir() {
             return Err(format!("{} exists and is not a folder", home.display()));
@@ -156,6 +172,18 @@ fn ensure_dirs(host: &dyn Host, paths: &Paths, spec: &SiteSpec, uid: u32, gid: u
     }
     // home: owner rwx, web server group can enter (x) and read (r)
     mkdir(host, &home, uid, web_gid, 0o750)?;
+    if spec.kind.is_app() {
+        for d in ["releases", "shared", "logs"] {
+            mkdir(host, &home.join(d), uid, gid, 0o750)?;
+        }
+        mkdir(host, &home.join("tmp"), uid, gid, 0o700)?;
+        let env = home.join("shared/.env");
+        if fs::symlink_metadata(&env).is_err() {
+            write_atomic(&env, "# Managed by NanoPanel\n", 0o600)?;
+            host.chown(&env, uid, gid).map_err(io("chown"))?;
+        }
+        return Ok(());
+    }
     let docroot = home.join(spec.kind.docroot());
     if spec.kind == SiteKind::Laravel {
         mkdir(host, &home.join("app"), uid, web_gid, 0o2750)?;
@@ -173,7 +201,7 @@ fn ensure_dirs(host: &dyn Host, paths: &Paths, spec: &SiteSpec, uid: u32, gid: u
     Ok(())
 }
 
-fn mkdir(host: &dyn Host, p: &Path, uid: u32, gid: u32, mode: u32) -> R<()> {
+pub(crate) fn mkdir(host: &dyn Host, p: &Path, uid: u32, gid: u32, mode: u32) -> R<()> {
     match fs::symlink_metadata(p) {
         Ok(m) if m.file_type().is_symlink() => return Err(format!("{} is a symlink", p.display())),
         Ok(_) => {}
@@ -181,6 +209,26 @@ fn mkdir(host: &dyn Host, p: &Path, uid: u32, gid: u32, mode: u32) -> R<()> {
     }
     host.chown(p, uid, gid).map_err(io("chown"))?;
     fs::set_permissions(p, fs::Permissions::from_mode(mode)).map_err(io("chmod"))?;
+    Ok(())
+}
+
+/// Write (or for bots, remove) the Nginx config of `spec`.
+pub(crate) fn apply_nginx_for(host: &dyn Host, paths: &Paths, spec: &SiteSpec) -> R<()> {
+    let content = spec.kind.is_web().then(|| site::render_nginx(spec));
+    apply_nginx(host, paths, &paths.nginx_conf(&spec.name), content.as_deref())
+}
+
+pub(crate) fn save_spec(paths: &Paths, spec: &SiteSpec) -> R<()> {
+    fs::create_dir_all(&paths.state).map_err(io("state dir"))?;
+    let _ = fs::set_permissions(&paths.state, fs::Permissions::from_mode(0o700));
+    write_atomic(&paths.state_file(&spec.name), &serde_json::to_string_pretty(spec).unwrap(), 0o600)
+}
+
+fn ensure_common_nginx(paths: &Paths) -> R<()> {
+    let f = paths.nginx_conf_dir.join("00-nanopanel-common.conf");
+    if snapshot(&f).as_deref() != Some(site::NGINX_COMMON) {
+        write_atomic(&f, site::NGINX_COMMON, 0o644)?;
+    }
     Ok(())
 }
 
@@ -267,6 +315,20 @@ pub fn apply_site(host: &dyn Host, paths: &Paths, spec: &SiteSpec) -> R<String> 
     spec.validate().map_err(|e| e.to_string())?;
     let mut all = load_specs(paths);
     let previous = all.iter().find(|s| s.name == spec.name).cloned();
+    if let Some(p) = &previous {
+        if p.kind != spec.kind {
+            return Err("the project type cannot be changed".into());
+        }
+    }
+    // the live slot belongs to the agent, not to the caller
+    let mut spec = spec.clone();
+    if let (Some(a), Some(prev)) = (spec.app.as_mut(), previous.as_ref().and_then(|p| p.app.as_ref())) {
+        a.active = prev.active;
+        if (a.port_a, a.port_b) != (prev.port_a, prev.port_b) {
+            return Err("app ports cannot be changed".into());
+        }
+    }
+    let spec = &spec;
     // one domain belongs to one site only
     for other in all.iter().filter(|s| s.name != spec.name) {
         for h in spec.all_hosts() {
@@ -291,7 +353,8 @@ pub fn apply_site(host: &dyn Host, paths: &Paths, spec: &SiteSpec) -> R<String> 
     let (uid, gid) = ensure_user(host, spec)?;
     ensure_dirs(host, paths, spec, uid, gid)?;
 
-    apply_nginx(host, paths, &paths.nginx_conf(&spec.name), Some(&site::render_nginx(spec)))?;
+    ensure_common_nginx(paths)?;
+    apply_nginx_for(host, paths, spec)?;
 
     let was_php = previous.as_ref().map(|p| p.kind.is_php()).unwrap_or(false);
     if spec.kind.is_php() || was_php {
@@ -303,9 +366,7 @@ pub fn apply_site(host: &dyn Host, paths: &Paths, spec: &SiteSpec) -> R<String> 
             return Err(e);
         }
     }
-    fs::create_dir_all(&paths.state).map_err(io("state dir"))?;
-    let _ = fs::set_permissions(&paths.state, fs::Permissions::from_mode(0o700));
-    write_atomic(&paths.state_file(&spec.name), &serde_json::to_string_pretty(spec).unwrap(), 0o600)?;
+    save_spec(paths, spec)?;
     Ok(format!("Site {} is configured.", spec.name))
 }
 
@@ -320,6 +381,9 @@ pub fn remove_site(host: &dyn Host, paths: &Paths, name: &str) -> R<String> {
     if spec.kind.is_php() {
         let rest: Vec<SiteSpec> = all.into_iter().filter(|s| s.name != name).collect();
         apply_ols(host, paths, &rest, Some(name))?;
+    }
+    if spec.kind.is_app() {
+        crate::apps::remove_units(host, paths, name);
     }
     let user = spec.linux_user();
     let _ = host.run(Prog::Pkill, &["-KILL", "-u", &user]);
@@ -342,7 +406,7 @@ pub fn remove_site(host: &dyn Host, paths: &Paths, name: &str) -> R<String> {
     Ok(format!("Site {name} was removed. Its backups were kept."))
 }
 
-fn stamp(ts: i64) -> String {
+pub(crate) fn stamp(ts: i64) -> String {
     // UTC YYYYMMDD-HHMMSS without external crates
     let days = ts.div_euclid(86400);
     let secs = ts.rem_euclid(86400);

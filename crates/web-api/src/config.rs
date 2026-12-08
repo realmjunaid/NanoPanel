@@ -25,6 +25,9 @@ pub struct Config {
     /// Public IPs of this server, for DNS checks. Detected when empty.
     #[serde(default)]
     pub public_ips: Vec<std::net::IpAddr>,
+    /// Where deploy zips are stored for the agent. Default: <data_dir>/uploads.
+    #[serde(default)]
+    pub uploads_dir: Option<PathBuf>,
 }
 
 fn default_listen() -> SocketAddr { "0.0.0.0:8443".parse().unwrap() }
@@ -52,6 +55,7 @@ impl Config {
             insecure_http: true,
             allowed_ips: vec![],
             public_ips: vec![],
+            uploads_dir: None,
         }
     }
 
@@ -59,6 +63,7 @@ impl Config {
         self.allowed_ips.iter().map(|s| Cidr::parse(s)).collect()
     }
 
+    pub fn uploads(&self) -> PathBuf { self.uploads_dir.clone().unwrap_or_else(|| self.data_dir.join("uploads")) }
     pub fn db_path(&self) -> PathBuf { self.data_dir.join("nanopanel.db") }
     pub fn master_key_path(&self) -> PathBuf { self.data_dir.join("master.key") }
     pub fn setup_token_path(&self) -> PathBuf { self.data_dir.join("setup-token") }

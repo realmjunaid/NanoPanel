@@ -120,7 +120,7 @@ async fn static_site_full_lifecycle() {
     // dns check answers (no network needed: unknown TLD resolves to nothing)
     let (s, v) = t.call("GET", "/api/sites/blog/dns", None).await;
     assert_eq!(s, StatusCode::OK);
-    assert!(v["hosts"].as_array().unwrap().len() >= 1);
+    assert!(!v["hosts"].as_array().unwrap().is_empty());
 
     // backups
     let (s, b) = t.call("POST", "/api/sites/blog/backups", None).await;

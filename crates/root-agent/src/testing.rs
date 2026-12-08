@@ -1,11 +1,13 @@
 //! A fake `Host` for tests: records commands, fakes users and service
 //! tests, runs the real `tar`. Not used by the real agent.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use crate::host::{CmdOut, Host, Prog};
+use crate::host::{CmdOut, Host, Prog, RunSpec};
 use crate::sites::Paths;
 
 #[derive(Default)]
@@ -18,16 +20,207 @@ pub struct FakeHost {
     pub ols: bool,
     /// Where fake certbot writes certificates.
     pub live: Mutex<Option<PathBuf>>,
+    /// Fake systemd: unit files are read from here and run as plain processes.
+    pub units_dir: Mutex<Option<PathBuf>>,
+    pub journal_dir: Mutex<Option<PathBuf>>,
+    pub children: Mutex<HashMap<String, Child>>,
+    pub enabled: Mutex<HashSet<String>>,
+}
+
+impl Drop for FakeHost {
+    fn drop(&mut self) {
+        for (_, mut c) in self.children.lock().unwrap().drain() {
+            kill_tree(&mut c);
+        }
+    }
+}
+
+fn kill_tree(c: &mut Child) {
+    // processes are started in their own group
+    unsafe {
+        libc::kill(-(c.id() as i32), libc::SIGTERM);
+    }
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(3) {
+        if let Ok(Some(_)) = c.try_wait() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    unsafe {
+        libc::kill(-(c.id() as i32), libc::SIGKILL);
+    }
+    let _ = c.wait();
+}
+
+/// Undo systemd quoting of one ExecStart line.
+fn unit_words(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut inq = false;
+    let mut chars = line.chars().peekable();
+    let mut in_word = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                inq = !inq;
+                in_word = true;
+            }
+            '\\' if inq => {
+                if let Some(n) = chars.next() {
+                    cur.push(n);
+                }
+            }
+            '$' if chars.peek() == Some(&'$') => {
+                chars.next();
+                cur.push('$');
+            }
+            '%' if chars.peek() == Some(&'%') => {
+                chars.next();
+                cur.push('%');
+            }
+            ' ' if !inq => {
+                if in_word {
+                    out.push(std::mem::take(&mut cur));
+                    in_word = false;
+                }
+            }
+            _ => {
+                cur.push(c);
+                in_word = true;
+            }
+        }
+    }
+    if in_word {
+        out.push(cur);
+    }
+    out
 }
 
 impl FakeHost {
     pub fn new(ols: bool) -> FakeHost {
-        FakeHost { ols, ..Default::default() }
+        let h = FakeHost::default();
+        let mut h = h;
+        h.ols = ols;
+        h
     }
     pub fn with_paths(ols: bool, paths: &Paths) -> FakeHost {
         let h = FakeHost::new(ols);
         *h.live.lock().unwrap() = Some(paths.letsencrypt_live.clone());
+        *h.units_dir.lock().unwrap() = Some(paths.systemd_dir.clone());
+        *h.journal_dir.lock().unwrap() = Some(paths.deploy_logs.parent().unwrap().join("journal"));
         h
+    }
+
+    fn unit_alive(&self, unit: &str) -> bool {
+        let mut ch = self.children.lock().unwrap();
+        match ch.get_mut(unit) {
+            Some(c) => matches!(c.try_wait(), Ok(None)),
+            None => false,
+        }
+    }
+
+    fn stop_unit(&self, unit: &str) {
+        if let Some(mut c) = self.children.lock().unwrap().remove(unit) {
+            kill_tree(&mut c);
+        }
+    }
+
+    fn start_unit(&self, unit: &str) -> std::io::Result<bool> {
+        self.stop_unit(unit);
+        let dir = self.units_dir.lock().unwrap().clone().expect("FakeHost::with_paths");
+        let text = std::fs::read_to_string(dir.join(unit))?;
+        let mut env: Vec<(String, String)> = Vec::new();
+        let mut cwd = PathBuf::from("/");
+        let mut exec = Vec::new();
+        for line in text.lines() {
+            if let Some(v) = line.strip_prefix("Environment=") {
+                if let Some((k, v)) = v.split_once('=') {
+                    env.push((k.into(), v.into()));
+                }
+            } else if let Some(v) = line.strip_prefix("EnvironmentFile=") {
+                let f = v.trim_start_matches('-');
+                env.extend(crate::apps::parse_env(&std::fs::read_to_string(f).unwrap_or_default()));
+            } else if let Some(v) = line.strip_prefix("WorkingDirectory=") {
+                cwd = v.into();
+            } else if let Some(v) = line.strip_prefix("ExecStart=") {
+                exec = unit_words(v);
+            }
+        }
+        let jdir = self.journal_dir.lock().unwrap().clone().unwrap();
+        std::fs::create_dir_all(&jdir)?;
+        let log = std::fs::OpenOptions::new().create(true).append(true).open(jdir.join(format!("{unit}.log")))?;
+        use std::os::unix::process::CommandExt;
+        let child = Command::new(&exec[0])
+            .args(&exec[1..])
+            .env_clear()
+            .envs(env)
+            .current_dir(cwd)
+            .stdin(Stdio::null())
+            .stdout(log.try_clone()?)
+            .stderr(log)
+            .process_group(0)
+            .spawn()?;
+        self.children.lock().unwrap().insert(unit.to_string(), child);
+        Ok(true)
+    }
+
+    fn fake_systemctl(&self, args: &[&str]) -> std::io::Result<CmdOut> {
+        let ok = |b: bool| Ok(CmdOut { ok: b, stdout: String::new(), stderr: if b { String::new() } else { "failed".into() } });
+        let units: Vec<&str> = args.iter().copied().filter(|a| a.starts_with("np-")).collect();
+        let now = args.contains(&"--now");
+        match args.first().copied() {
+            Some("restart") | Some("start") => {
+                for u in &units {
+                    if !self.start_unit(u)? {
+                        return ok(false);
+                    }
+                }
+                ok(true)
+            }
+            Some("stop") => {
+                units.iter().for_each(|u| self.stop_unit(u));
+                ok(true)
+            }
+            Some("enable") => {
+                for u in &units {
+                    self.enabled.lock().unwrap().insert(u.to_string());
+                    if now && !self.unit_alive(u) {
+                        self.start_unit(u)?;
+                    }
+                }
+                ok(true)
+            }
+            Some("disable") => {
+                for u in &units {
+                    self.enabled.lock().unwrap().remove(*u);
+                    if now {
+                        self.stop_unit(u);
+                    }
+                }
+                ok(true)
+            }
+            Some("is-active") => ok(units.first().map(|u| self.unit_alive(u)).unwrap_or(false)),
+            Some("show") => {
+                let u = units.first().copied().unwrap_or("");
+                let alive = self.unit_alive(u);
+                Ok(CmdOut {
+                    ok: true,
+                    stdout: format!("ActiveState={}\nMemoryCurrent={}\nActiveEnterTimestamp=\n", if alive { "active" } else { "inactive" }, if alive { "12345678" } else { "[not set]" }),
+                    stderr: String::new(),
+                })
+            }
+            _ => ok(true),
+        }
+    }
+
+    fn fake_journal(&self, args: &[&str]) -> std::io::Result<CmdOut> {
+        let jdir = self.journal_dir.lock().unwrap().clone().unwrap();
+        let mut text = String::new();
+        for w in args.windows(2).filter(|w| w[0] == "-u") {
+            text += &std::fs::read_to_string(jdir.join(format!("{}.log", w[1]))).unwrap_or_default();
+        }
+        Ok(CmdOut { ok: true, stdout: text, stderr: String::new() })
     }
 
     /// Fake `certbot certonly`: a real self-signed cert with the requested names.
@@ -60,6 +253,37 @@ impl FakeHost {
 }
 
 impl Host for FakeHost {
+    /// Runs the command directly as the current user, with a timeout.
+    fn run_as(&self, spec: &RunSpec, log: &Path) -> std::io::Result<bool> {
+        self.calls.lock().unwrap().push(format!("run_as {}", spec.argv.join(" ")));
+        let f = std::fs::OpenOptions::new().create(true).append(true).open(log)?;
+        let mut env = spec.env.clone();
+        if let Some(ef) = &spec.env_file {
+            env.extend(crate::apps::parse_env(&std::fs::read_to_string(ef).unwrap_or_default()));
+        }
+        use std::os::unix::process::CommandExt;
+        let mut c = Command::new(&spec.argv[0])
+            .args(&spec.argv[1..])
+            .env_clear()
+            .envs(env)
+            .current_dir(&spec.cwd)
+            .stdin(Stdio::null())
+            .stdout(f.try_clone()?)
+            .stderr(f)
+            .process_group(0)
+            .spawn()?;
+        let t = Instant::now();
+        loop {
+            if let Some(st) = c.try_wait()? {
+                return Ok(st.success());
+            }
+            if t.elapsed() > Duration::from_secs(spec.timeout_secs) {
+                kill_tree(&mut c);
+                return Ok(false);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
     fn run(&self, prog: Prog, args: &[&str]) -> std::io::Result<CmdOut> {
         self.calls.lock().unwrap().push(format!("{prog:?} {}", args.join(" ")));
         let ok = |b: bool| {
@@ -75,6 +299,12 @@ impl Host for FakeHost {
                 ok(true)
             }
             Prog::Nginx if args.contains(&"-t") => ok(!*self.nginx_fails.lock().unwrap()),
+            Prog::Systemctl if args.iter().any(|a| a.starts_with("np-")) => self.fake_systemctl(args),
+            Prog::Journalctl => self.fake_journal(args),
+            Prog::Curl | Prog::Sha256sum => {
+                let o = std::process::Command::new(prog.path()).args(args).output()?;
+                Ok(CmdOut { ok: o.status.success(), stdout: String::from_utf8_lossy(&o.stdout).into(), stderr: String::from_utf8_lossy(&o.stderr).into() })
+            }
             Prog::Openlitespeed => ok(!*self.ols_fails.lock().unwrap()),
             Prog::Certbot => self.fake_certbot(args),
             Prog::Openssl => {
@@ -100,6 +330,7 @@ impl Host for FakeHost {
     fn exists(&self, p: Prog) -> bool {
         match p {
             Prog::Lswsctrl => self.ols,
+            Prog::Python3 => Path::new("/usr/bin/python3").exists(),
             _ => true,
         }
     }
@@ -117,7 +348,12 @@ pub fn temp_paths(root: &Path, ols: bool) -> Paths {
         letsencrypt_live: p("letsencrypt/live"),
         acme_webroot: p("acme"),
         cloudflare_ini: p("etc/cloudflare.ini"),
+        systemd_dir: p("systemd"),
+        runtimes: p("runtimes"),
+        uploads: p("uploads"),
+        deploy_logs: p("log/deploys"),
     };
+    std::fs::create_dir_all(&paths.uploads).unwrap();
     std::fs::create_dir_all(&paths.home_root).unwrap();
     if ols {
         std::fs::create_dir_all(paths.ols_root.join("conf")).unwrap();
@@ -126,4 +362,22 @@ pub fn temp_paths(root: &Path, ols: bool) -> Paths {
         std::fs::write(paths.ols_root.join("lsphp83/bin/lsphp"), "").unwrap();
     }
     paths
+}
+
+/// Test only: make the machine's own `node` look like every managed runtime.
+pub fn link_system_node(paths: &Paths) {
+    let Ok(o) = Command::new("sh").args(["-c", "command -v node"]).output() else { return };
+    let bin = String::from_utf8_lossy(&o.stdout).trim().to_string();
+    if bin.is_empty() {
+        return;
+    }
+    let real = std::fs::canonicalize(&bin).unwrap_or_else(|_| PathBuf::from(&bin));
+    let Some(prefix) = real.parent().and_then(|b| b.parent()) else { return };
+    std::fs::create_dir_all(&paths.runtimes).unwrap();
+    for v in nanopanel_core::app::NodeVersion::ALL {
+        let d = paths.runtimes.join(v.dir_name());
+        if std::fs::symlink_metadata(&d).is_err() {
+            let _ = std::os::unix::fs::symlink(prefix, &d);
+        }
+    }
 }

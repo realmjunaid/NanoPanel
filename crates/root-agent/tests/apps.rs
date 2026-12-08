@@ -1,0 +1,278 @@
+//! App deploy tests: real zips, real `node` and `python3` processes started
+//! by the fake systemd in `FakeHost`, real HTTP health checks.
+
+use std::io::Write;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use nanopanel_core::app::{AppSpec, NodeVersion, Slot};
+use nanopanel_core::protocol::{AgentCommand, AgentResponse, AppAction, ReleaseInfo, ReleaseState, ServiceState};
+use nanopanel_core::site::{SiteKind, SiteSpec};
+use nanopanel_root_agent::sites::{self, Paths};
+use nanopanel_root_agent::testing::{link_system_node, temp_paths, FakeHost};
+use nanopanel_root_agent::{apps, handle, Agent, Systemd};
+
+fn port_base() -> u16 {
+    // spread parallel test runs over the port range
+    20000 + (std::process::id() % 400) as u16 * 20
+}
+
+fn setup() -> (tempfile::TempDir, Arc<Agent>) {
+    let d = tempfile::tempdir().unwrap();
+    let paths = temp_paths(d.path(), false);
+    link_system_node(&paths);
+    let h = FakeHost::with_paths(false, &paths);
+    (d, Agent::new(Arc::new(Systemd), Arc::new(h), paths))
+}
+
+fn node_spec(name: &str, port: u16, start: &str) -> SiteSpec {
+    SiteSpec {
+        name: name.into(),
+        kind: SiteKind::Node,
+        domains: vec![format!("{name}.example.com")],
+        www_redirect: false,
+        php: None,
+        upload_mb: 64,
+        max_exec_secs: 60,
+        ssl: false,
+        app: Some(AppSpec {
+            node: Some(NodeVersion::V22),
+            install_cmd: "node -e \"require('fs').writeFileSync('installed.txt','yes')\"".into(),
+            build_cmd: String::new(),
+            start_cmd: start.into(),
+            port_a: port,
+            port_b: port + 1,
+            health_path: "/health".into(),
+            active: Slot::A,
+        }),
+    }
+}
+
+const SERVER_JS: &str = r#"
+const http = require('http');
+const fs = require('fs');
+const v = fs.readFileSync('version.txt', 'utf8').trim();
+http.createServer((req, res) => {
+  res.end(JSON.stringify({ v, greeting: process.env.GREETING || '', installed: fs.existsSync('installed.txt') }));
+}).listen(Number(process.env.PORT), process.env.HOST);
+"#;
+
+fn make_zip(paths: &Paths, files: &[(&str, &str)], top: Option<&str>) -> String {
+    let id: String = (0..64).map(|i| char::from(b"0123456789abcdef"[(i * 7 + std::process::id() as usize + files.len() * 3 + rand_byte()) % 16])).collect();
+    let f = std::fs::File::create(paths.uploads.join(format!("{id}.zip"))).unwrap();
+    let mut z = zip::ZipWriter::new(f);
+    let opts = zip::write::SimpleFileOptions::default();
+    for (name, body) in files {
+        let n = match top {
+            Some(t) => format!("{t}/{name}"),
+            None => name.to_string(),
+        };
+        z.start_file(n, opts).unwrap();
+        z.write_all(body.as_bytes()).unwrap();
+    }
+    z.finish().unwrap();
+    id
+}
+
+fn rand_byte() -> usize {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static N: AtomicUsize = AtomicUsize::new(0);
+    N.fetch_add(5, Ordering::SeqCst) + std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos() as usize
+}
+
+async fn deploy(agent: &Arc<Agent>, name: &str, upload: String) -> (ReleaseInfo, String) {
+    let r = handle(AgentCommand::Deploy { name: name.into(), upload }, agent).await;
+    let AgentResponse::Release { release } = r else { panic!("{r:?}") };
+    let t = Instant::now();
+    loop {
+        let r = handle(AgentCommand::DeployStatus { name: name.into(), release: release.id.clone() }, agent).await;
+        let AgentResponse::Deploy { progress } = r else { panic!("{r:?}") };
+        if progress.release.state != ReleaseState::Running {
+            return (progress.release, progress.log);
+        }
+        assert!(t.elapsed() < Duration::from_secs(120), "deploy hung: {}", progress.log);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+fn get(port: u16) -> String {
+    use std::io::Read;
+    let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(s, "GET / HTTP/1.0\r\n\r\n").unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).unwrap();
+    out.split("\r\n\r\n").nth(1).unwrap_or("").to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn node_deploy_switch_rollback_env_remove() {
+    let (_d, agent) = setup();
+    let p = port_base();
+    let spec = node_spec("shop", p, "node server.js");
+    sites::apply_site(agent.host.as_ref(), &agent.paths, &spec).unwrap();
+    let home = agent.paths.home_root.join("np_shop");
+    assert!(home.join("shared/.env").exists());
+    assert!(std::fs::read_to_string(agent.paths.nginx_conf_dir.join("np-shop.conf")).unwrap().contains(&format!("proxy_pass http://127.0.0.1:{p};")));
+
+    // env before first deploy
+    let r = handle(AgentCommand::SetEnv { name: "shop".into(), vars: vec![("GREETING".into(), "hi \"there\"".into())] }, &agent).await;
+    assert!(matches!(r, AgentResponse::Done { .. }), "{r:?}");
+
+    // v1, zipped GitHub-style inside a top folder
+    let up = make_zip(&agent.paths, &[("server.js", SERVER_JS), ("version.txt", "v1")], Some("shop-main"));
+    let (r1, log) = deploy(&agent, "shop", up).await;
+    assert_eq!(r1.state, ReleaseState::Ok, "{log}");
+    assert!(log.contains("==> Health check"), "{log}");
+    let body = get(p);
+    assert!(body.contains("\"v\":\"v1\""), "{body}");
+    assert!(body.contains("hi \\\"there\\\""), "{body}");
+    assert!(body.contains("\"installed\":true"), "{body}");
+    assert!(std::fs::read_link(home.join("current")).unwrap().ends_with(&r1.id));
+    assert!(home.join("releases").join(&r1.id).join(".env").exists());
+
+    // v2 goes to slot b, nginx switches, slot a stops
+    let up = make_zip(&agent.paths, &[("server.js", SERVER_JS), ("version.txt", "v2")], None);
+    let (r2, log) = deploy(&agent, "shop", up).await;
+    assert_eq!(r2.state, ReleaseState::Ok, "{log}");
+    assert!(get(p + 1).contains("\"v\":\"v2\""));
+    assert!(std::net::TcpStream::connect(("127.0.0.1", p)).is_err(), "old slot still running");
+    assert!(std::fs::read_to_string(agent.paths.nginx_conf_dir.join("np-shop.conf")).unwrap().contains(&format!("127.0.0.1:{};", p + 1)));
+    let rel = apps::list_releases(&agent.paths, "shop").unwrap();
+    assert_eq!(rel.iter().filter(|r| r.live).count(), 1);
+    assert!(rel[0].live && rel[0].id == r2.id);
+
+    // a broken release fails the health check and leaves v2 serving
+    let up = make_zip(&agent.paths, &[("server.js", "process.exit(1)"), ("version.txt", "v3")], None);
+    let (r3, log) = deploy(&agent, "shop", up).await;
+    assert_eq!(r3.state, ReleaseState::Failed, "{log}");
+    assert!(r3.message.contains("stopped"), "{}", r3.message);
+    assert!(get(p + 1).contains("\"v\":\"v2\""));
+    assert!(!home.join("releases").join(&r3.id).exists());
+
+    // rollback to v1
+    let r = handle(AgentCommand::Rollback { name: "shop".into(), release: r1.id.clone() }, &agent).await;
+    assert!(matches!(r, AgentResponse::Done { .. }), "{r:?}");
+    assert!(get(p).contains("\"v\":\"v1\""));
+    let r = handle(AgentCommand::Rollback { name: "shop".into(), release: r3.id.clone() }, &agent).await;
+    assert!(matches!(r, AgentResponse::Error { .. }), "failed release must not be restorable");
+
+    // status, stop, start, logs
+    let AgentResponse::App { app } = handle(AgentCommand::AppStatus { name: "shop".into() }, &agent).await else { panic!() };
+    assert_eq!(app.state, ServiceState::Active);
+    assert_eq!(app.port, Some(p));
+    handle(AgentCommand::AppControl { name: "shop".into(), action: AppAction::Stop }, &agent).await;
+    let AgentResponse::App { app } = handle(AgentCommand::AppStatus { name: "shop".into() }, &agent).await else { panic!() };
+    assert_eq!(app.state, ServiceState::Inactive);
+    handle(AgentCommand::AppControl { name: "shop".into(), action: AppAction::Start }, &agent).await;
+    let t = Instant::now();
+    while std::net::TcpStream::connect(("127.0.0.1", p)).is_err() && t.elapsed() < Duration::from_secs(10) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(get(p).contains("v1"));
+    let AgentResponse::Logs { .. } = handle(AgentCommand::AppLogs { name: "shop".into(), lines: 50 }, &agent).await else { panic!() };
+
+    // env change restarts the app
+    let r = handle(AgentCommand::SetEnv { name: "shop".into(), vars: vec![("GREETING".into(), "hello".into())] }, &agent).await;
+    assert!(matches!(&r, AgentResponse::Done { message } if message.contains("restarted")), "{r:?}");
+    let t = Instant::now();
+    loop {
+        if let Ok(b) = std::panic::catch_unwind(|| get(p)) {
+            if b.contains("\"greeting\":\"hello\"") {
+                break;
+            }
+        }
+        assert!(t.elapsed() < Duration::from_secs(10));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let AgentResponse::Env { vars } = handle(AgentCommand::GetEnv { name: "shop".into() }, &agent).await else { panic!() };
+    assert_eq!(vars, vec![("GREETING".to_string(), "hello".to_string())]);
+
+    // remove stops everything
+    let r = handle(AgentCommand::RemoveSite { name: "shop".into() }, &agent).await;
+    assert!(matches!(r, AgentResponse::Done { .. }), "{r:?}");
+    assert!(!agent.paths.systemd_dir.join("np-shop-a.service").exists());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(std::net::TcpStream::connect(("127.0.0.1", p)).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn python_bot_runs_in_venv() {
+    if !std::path::Path::new("/usr/bin/python3").exists() {
+        return;
+    }
+    let (_d, agent) = setup();
+    let spec = SiteSpec {
+        name: "bot1".into(),
+        kind: SiteKind::Bot,
+        domains: vec![],
+        www_redirect: false,
+        php: None,
+        upload_mb: 64,
+        max_exec_secs: 60,
+        ssl: false,
+        app: Some(AppSpec {
+            node: None,
+            install_cmd: String::new(),
+            build_cmd: String::new(),
+            start_cmd: "python bot.py".into(),
+            port_a: 29990,
+            port_b: 29991,
+            health_path: "/".into(),
+            active: Slot::A,
+        }),
+    };
+    sites::apply_site(agent.host.as_ref(), &agent.paths, &spec).unwrap();
+    assert!(!agent.paths.nginx_conf_dir.join("np-bot1.conf").exists(), "bots have no web config");
+    let bot = "import sys, time\nprint('bot started from', sys.prefix, flush=True)\nwhile True:\n    time.sleep(1)\n";
+    let up = make_zip(&agent.paths, &[("bot.py", bot)], None);
+    let (r, log) = deploy(&agent, "bot1", up).await;
+    assert_eq!(r.state, ReleaseState::Ok, "{log}");
+    assert!(log.contains("Running after 5 seconds"));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let AgentResponse::Logs { text } = handle(AgentCommand::AppLogs { name: "bot1".into(), lines: 50 }, &agent).await else { panic!() };
+    assert!(text.contains("bot started from") && text.contains(".venv"), "{text}");
+
+    // a second deploy replaces the bot in the same slot (never two at once)
+    let up = make_zip(&agent.paths, &[("bot.py", bot)], None);
+    let (r2, log) = deploy(&agent, "bot1", up).await;
+    assert_eq!(r2.state, ReleaseState::Ok, "{log}");
+    assert!(log.contains("Stopping the running bot"));
+    let s = sites::load_specs(&agent.paths).into_iter().find(|s| s.name == "bot1").unwrap();
+    assert_eq!(s.app.unwrap().active, Slot::A);
+}
+
+#[test]
+fn unzip_rejects_unsafe_archives() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = temp_paths(d.path(), false);
+    let h = FakeHost::with_paths(false, &paths);
+    let dest = d.path().join("out");
+    std::fs::create_dir(&dest).unwrap();
+    let write = |entries: &dyn Fn(&mut zip::ZipWriter<std::fs::File>)| {
+        let p = d.path().join("t.zip");
+        let mut z = zip::ZipWriter::new(std::fs::File::create(&p).unwrap());
+        entries(&mut z);
+        z.finish().unwrap();
+        p
+    };
+    let o = zip::write::SimpleFileOptions::default();
+    let p = write(&|z| {
+        z.start_file("../evil.txt", o).unwrap();
+        z.write_all(b"x").unwrap();
+    });
+    assert!(apps::unzip(&h, &p, &dest, 0, 0).is_err());
+    assert!(!d.path().join("evil.txt").exists());
+    let p = write(&|z| {
+        z.add_symlink("link", "/etc/passwd", o).unwrap();
+    });
+    assert!(apps::unzip(&h, &p, &dest, 0, 0).unwrap_err().contains("symlink"));
+    let p = write(&|z| {
+        z.start_file("/abs.txt", o).unwrap();
+        z.write_all(b"x").unwrap();
+    });
+    // absolute names are made relative or rejected, never written outside
+    let _ = apps::unzip(&h, &p, &dest, 0, 0);
+    assert!(!std::path::Path::new("/abs.txt").exists());
+    std::fs::write(d.path().join("t.zip"), b"not a zip").unwrap();
+    assert!(apps::unzip(&h, &d.path().join("t.zip"), &dest, 0, 0).unwrap_err().contains("zip"));
+}

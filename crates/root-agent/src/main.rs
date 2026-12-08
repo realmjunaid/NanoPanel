@@ -48,11 +48,13 @@ async fn main() -> anyhow::Result<()> {
         Some(dir) => {
             tracing::warn!(dir = %dir.display(), "TEST SANDBOX: system commands are faked");
             let paths = nanopanel_root_agent::testing::temp_paths(dir, false);
+            nanopanel_root_agent::testing::link_system_node(&paths);
             let host = nanopanel_root_agent::testing::FakeHost::with_paths(false, &paths);
             Agent::new(Arc::new(Systemd), Arc::new(host), paths)
         }
         None => Agent::new(Arc::new(Systemd), Arc::new(RealHost), Paths::system()),
     };
+    nanopanel_root_agent::apps::recover_interrupted(&agent.paths);
     tracing::info!(socket = %cfg.socket.display(), "nanopanel-agent listening");
     tokio::select! {
         r = run(listener, cfg.allowed_uids.clone(), agent) => r,

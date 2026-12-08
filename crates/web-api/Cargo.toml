@@ -38,6 +38,7 @@ base64 = "0.22"
 subtle = "2"
 toml = "0.8"
 rust-embed = { version = "8", features = ["mime-guess"] }
+http-body-util = "0.1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 
 [dev-dependencies]
@@ -45,3 +46,4 @@ tempfile.workspace = true
 http-body-util = "0.1"
 nanopanel-root-agent = { path = "../root-agent" }
 tower = { version = "0.5", features = ["util"] }
+zip = { workspace = true, features = ["deflate"] }

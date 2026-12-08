@@ -35,6 +35,25 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   return data as T;
 }
 
+/** Upload a file as the raw request body, reporting progress (0-1). */
+export function upload<T>(path: string, file: Blob, onProgress?: (f: number) => void): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open("POST", `/api${path}`);
+    x.setRequestHeader("X-NanoPanel", "1");
+    x.setRequestHeader("Content-Type", "application/zip");
+    x.upload.onprogress = (e) => { if (e.lengthComputable) onProgress?.(e.loaded / e.total); };
+    x.onerror = () => reject(new ApiError(0, "network", "The upload failed.", "Check your connection and try again."));
+    x.onload = () => {
+      let data: { error?: string; message?: string; hint?: string } | null = null;
+      try { data = x.responseText ? JSON.parse(x.responseText) : null; } catch { /* not json */ }
+      if (x.status >= 200 && x.status < 300) resolve(data as T);
+      else reject(new ApiError(x.status, data?.error ?? "error", data?.message ?? `Upload failed (${x.status}).`, data?.hint));
+    };
+    x.send(file);
+  });
+}
+
 export const api = {
   get: <T,>(p: string) => request<T>("GET", p),
   post: <T,>(p: string, b: unknown = {}) => request<T>("POST", p, b),
@@ -58,18 +77,30 @@ export interface ServicesResp { agent_ok: boolean; services: ServiceInfo[] }
 export interface AuditRow { id: number; ts: number; actor: string; action: string; target: string; ip: string; ok: boolean; detail: string }
 export interface TelegramView { configured: boolean; chat_id: string | null; token_set: boolean }
 
-export type SiteKind = "static" | "wordpress" | "laravel";
+export type SiteKind = "static" | "wordpress" | "laravel" | "node" | "python" | "bot";
+export const isApp = (k: SiteKind) => k === "node" || k === "python" || k === "bot";
+export type NodeVersion = "18" | "20" | "22" | "24";
+export interface AppSpec {
+  node: NodeVersion | null; install_cmd: string; build_cmd: string; start_cmd: string;
+  port_a: number; port_b: number; health_path: string; active: "a" | "b";
+}
+export type ReleaseState = "running" | "ok" | "failed";
+export interface ReleaseInfo { id: string; created_at: number; state: ReleaseState; message: string; live: boolean }
+export interface DeployProgress { release: ReleaseInfo; log: string }
+export interface AppRunState { state: ServiceState; release: string | null; port: number | null; memory: number | null; since: number | null }
+export interface EnvVar { key: string; value: string }
 export type PhpVersion = "7.4" | "8.0" | "8.1" | "8.2" | "8.3" | "8.4";
 export interface DomainView { domain: string; primary: boolean }
 export interface Site {
   name: string; kind: SiteKind; kind_label: string; php: PhpVersion | null; www_redirect: boolean;
   upload_mb: number; max_exec_secs: number; primary_domain: string; domains: DomainView[];
   linux_user: string; home: string; created_at: number; ssl: boolean; cert_expires_at: number | null;
+  app: AppSpec | null;
 }
 export interface CertInfo { exists: boolean; not_after: number | null; names: string[] }
 export interface SslView { ssl: boolean; cert: CertInfo; missing: string[]; cloudflare_available: boolean }
 export interface AcmeView { email: string | null; cloudflare_token_set: boolean }
-export interface WebStackResp { agent_ok: boolean; stack: { nginx: boolean; openlitespeed: boolean; php: PhpVersion[] } | null; server_ips: string[] }
+export interface WebStackResp { agent_ok: boolean; stack: { nginx: boolean; openlitespeed: boolean; php: PhpVersion[]; node: NodeVersion[]; python: boolean } | null; server_ips: string[] }
 export interface DnsHost { host: string; addresses: string[]; points_here: boolean }
 export interface DnsResp { server_ips: string[]; hosts: DnsHost[] }
 export type BackupReason = "manual" | "pre_delete" | "pre_restore" | "pre_change";

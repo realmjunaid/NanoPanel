@@ -13,7 +13,8 @@ RestartSec=2
 UMask=0077
 NoNewPrivileges=yes
 PrivateTmp=yes
-ProtectHome=read-only
+# the agent creates and removes site folders under /home
+ProtectHome=no
 ProtectKernelModules=yes
 ProtectKernelTunables=yes
 ProtectControlGroups=no

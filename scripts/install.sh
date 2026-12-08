@@ -120,6 +120,13 @@ HOOK
 chmod 0755 /etc/letsencrypt/renewal-hooks/deploy/nanopanel-reload-nginx
 systemctl enable --now certbot.timer >/dev/null 2>&1 || warn "certbot.timer not found; renewals must be scheduled manually"
 
+# --- Node.js / Python apps and bots ------------------------------------------
+say "Installing app runtimes support (python3-venv, xz-utils)"
+DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 python3-venv python3-pip xz-utils curl ca-certificates
+# Node.js versions are downloaded (checksum-verified) on first use into:
+install -d -m 0755 -o root -g root /opt/nanopanel /opt/nanopanel/runtimes
+install -d -m 0700 -o root -g root /var/log/nanopanel /var/log/nanopanel/deploys
+
 say "Creating the 'nanopanel' service user"
 if ! id nanopanel >/dev/null 2>&1; then
   useradd --system --home-dir /var/lib/nanopanel --no-create-home --shell /usr/sbin/nologin nanopanel
@@ -128,6 +135,8 @@ fi
 say "Creating directories"
 install -d -m 0750 -o root -g nanopanel /etc/nanopanel /etc/nanopanel/tls
 install -d -m 0700 -o nanopanel -g nanopanel /var/lib/nanopanel
+# Phase 4: app deploys (zip uploads written by the panel, read by the agent)
+install -d -m 0700 -o nanopanel -g nanopanel /var/lib/nanopanel/uploads
 
 say "Installing binaries to /usr/local/bin"
 systemctl stop nanopanel.service nanopanel-agent.service 2>/dev/null || true

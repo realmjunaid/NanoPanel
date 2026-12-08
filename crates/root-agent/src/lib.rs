@@ -4,6 +4,7 @@
 //! `nanopanel_core::protocol::AgentCommand`. Commands are spawned with
 //! separate arguments, never through a shell.
 
+pub mod apps;
 pub mod host;
 pub mod sites;
 pub mod testing;
@@ -81,11 +82,13 @@ pub struct Agent {
     pub paths: sites::Paths,
     /// Mutating commands run one at a time.
     pub lock: tokio::sync::Mutex<()>,
+    /// Sites with a deploy running in the background.
+    pub deploys: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 impl Agent {
     pub fn new(ops: Arc<dyn SystemOps>, host: Arc<dyn host::Host>, paths: sites::Paths) -> Arc<Agent> {
-        Arc::new(Agent { ops, host, paths, lock: tokio::sync::Mutex::new(()) })
+        Arc::new(Agent { ops, host, paths, lock: tokio::sync::Mutex::new(()), deploys: Default::default() })
     }
 }
 
@@ -112,6 +115,34 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
             Ok(backups) => AgentResponse::Backups { backups },
             Err(message) => AgentResponse::Error { message },
         },
+        AgentCommand::DeployStatus { name, release } => match apps::deploy_status(&agent.paths, &name, &release) {
+            Ok(progress) => AgentResponse::Deploy { progress },
+            Err(message) => AgentResponse::Error { message },
+        },
+        AgentCommand::ListReleases { name } => match apps::list_releases(&agent.paths, &name) {
+            Ok(releases) => AgentResponse::Releases { releases },
+            Err(message) => AgentResponse::Error { message },
+        },
+        AgentCommand::GetEnv { name } => match apps::get_env(&agent.paths, &name) {
+            Ok(vars) => AgentResponse::Env { vars },
+            Err(message) => AgentResponse::Error { message },
+        },
+        AgentCommand::AppStatus { name } => {
+            let a = agent.clone();
+            blocking(move || match apps::status(a.host.as_ref(), &a.paths, &name) {
+                Ok(app) => AgentResponse::App { app },
+                Err(message) => AgentResponse::Error { message },
+            })
+            .await
+        }
+        AgentCommand::AppLogs { name, lines } => {
+            let a = agent.clone();
+            blocking(move || match apps::logs(a.host.as_ref(), &a.paths, &name, lines) {
+                Ok(text) => AgentResponse::Logs { text },
+                Err(message) => AgentResponse::Error { message },
+            })
+            .await
+        }
         other => {
             let _guard = agent.lock.lock().await;
             let a = agent.clone();
@@ -119,6 +150,9 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
                 let (h, p) = (a.host.as_ref(), &a.paths);
                 match other {
                     AgentCommand::ApplySite { spec } => done(sites::apply_site(h, p, &spec)),
+                    AgentCommand::RemoveSite { name } if a.deploys.lock().unwrap().contains(&name) => {
+                        AgentResponse::Error { message: "a deploy is running; wait for it to finish".into() }
+                    }
                     AgentCommand::RemoveSite { name } => done(sites::remove_site(h, p, &name)),
                     AgentCommand::CreateBackup { name, reason } => match sites::create_backup(h, p, &name, reason) {
                         Ok(backup) => AgentResponse::Backup { backup },
@@ -129,6 +163,14 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
                     AgentCommand::IssueCert { name, method, email, cloudflare_token } => {
                         done(sites::issue_cert(h, p, &name, method, email.as_deref(), cloudflare_token.as_deref()))
                     }
+                    AgentCommand::Deploy { name, upload } => match apps::start_deploy(&a, &name, &upload) {
+                        Ok(release) => AgentResponse::Release { release },
+                        Err(message) => AgentResponse::Error { message },
+                    },
+                    AgentCommand::Rollback { name, release } => done(apps::rollback(&a, &name, &release)),
+                    AgentCommand::AppControl { name, action } => done(apps::control(h, p, &name, action)),
+                    AgentCommand::SetEnv { name, vars } => done(apps::set_env(h, p, &name, &vars)),
+                    AgentCommand::InstallNode { version } => done(apps::install_node(h, p, version, None)),
                     _ => AgentResponse::Error { message: "unsupported".into() },
                 }
             })
@@ -136,6 +178,10 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
             res.unwrap_or_else(|e| AgentResponse::Error { message: format!("internal error: {e}") })
         }
     }
+}
+
+async fn blocking(f: impl FnOnce() -> AgentResponse + Send + 'static) -> AgentResponse {
+    tokio::task::spawn_blocking(f).await.unwrap_or_else(|e| AgentResponse::Error { message: format!("internal error: {e}") })
 }
 
 async fn serve_conn(mut stream: UnixStream, agent: Arc<Agent>) {

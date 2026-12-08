@@ -19,7 +19,7 @@ use axum::routing::{delete, get, post};
 use axum::Router;
 use tower_http::limit::RequestBodyLimitLayer;
 
-use crate::routes::{auth as a, server as s, settings as cfg, setup, sites, ssl};
+use crate::routes::{apps, auth as a, server as s, settings as cfg, setup, sites, ssl};
 use crate::state::AppState;
 
 pub fn router(st: AppState) -> Router {
@@ -54,6 +54,22 @@ pub fn router(st: AppState) -> Router {
         .route("/sites/{name}/backups/{file}/restore", post(sites::restore_backup))
         .route("/sites/{name}/ssl", get(ssl::status).post(ssl::issue_cert).delete(ssl::disable))
         .route("/settings/acme", get(ssl::get_acme).put(ssl::put_acme))
+        .route("/sites/{name}/app", get(apps::status).put(apps::update_app))
+        .route("/sites/{name}/app/{action}", post(apps::control))
+        .route("/sites/{name}/deploys/{release}", get(apps::deploy_status))
+        .route("/sites/{name}/releases", get(apps::releases))
+        .route("/sites/{name}/releases/{release}/rollback", post(apps::rollback))
+        .route("/sites/{name}/logs", get(apps::logs))
+        .route("/sites/{name}/env", get(apps::get_env).put(apps::put_env))
+        .route("/runtimes/node", post(apps::install_node))
+        .layer(RequestBodyLimitLayer::new(1024 * 1024))
+        // zip uploads: streamed to disk, checked against the limit while reading
+        .merge(
+            Router::new()
+                .route("/sites/{name}/deploy", post(apps::deploy))
+                .layer(axum::extract::DefaultBodyLimit::disable())
+                .layer(RequestBodyLimitLayer::new(apps::MAX_UPLOAD as usize + 1024)),
+        )
         .fallback(|| async { error::ApiError::not_found() });
 
     Router::new()
@@ -62,7 +78,6 @@ pub fn router(st: AppState) -> Router {
         .layer(axum::middleware::from_fn(web::csrf_guard))
         .layer(axum::middleware::from_fn(web::security_headers))
         .layer(axum::middleware::from_fn_with_state(st.clone(), web::ip_allowlist))
-        .layer(RequestBodyLimitLayer::new(1024 * 1024))
         .with_state(st)
 }
 

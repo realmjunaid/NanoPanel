@@ -65,6 +65,6 @@ pub async fn test_telegram(State(st): State<AppState>, user: AuthUser) -> ApiRes
     })?;
     let r = telegram::send(&st, &cfg, "Test message. Alerts are working.").await;
     audit::record(&st.db, Entry { actor: &user.username, action: "settings.telegram_test", target: "", ip: &user.ip, ok: r.is_ok(), detail: r.as_ref().err().map(String::as_str).unwrap_or("") }).await;
-    r.map_err(|e| ApiError::bad_request(e))?;
+    r.map_err(ApiError::bad_request)?;
     Ok(Json(serde_json::json!({ "ok": true })))
 }

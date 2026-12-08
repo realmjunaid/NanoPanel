@@ -1,0 +1,955 @@
+//! Node / Python / bot apps: zip deploys into releases, blue/green systemd
+//! units, health checks, rollback, service control, logs, env vars, and
+//! Node.js runtime installs.
+//!
+//! Layout of an app site:
+//!   /home/np_<name>/releases/<id>/   one folder per deploy (owned by the site user)
+//!   /home/np_<name>/shared/.env      environment variables (0600)
+//!   /home/np_<name>/current          symlink to the live release
+//!   /etc/systemd/system/np-<name>-{a,b}.service
+
+use std::fs;
+use std::io::{Read, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use nanopanel_core::app::{self, AppSpec, Limits, NodeVersion, Slot, UnitCtx};
+use nanopanel_core::protocol::{AppAction, AppRunState, DeployProgress, ReleaseInfo, ReleaseState, ServiceState};
+use nanopanel_core::site::{self, SiteKind, SiteSpec};
+
+use crate::host::{Host, Prog, RunSpec};
+use crate::sites::{self, Paths, R};
+use crate::Agent;
+
+const KEEP_RELEASES: usize = 5;
+const MAX_UPLOAD: u64 = 500 * 1024 * 1024;
+const MAX_UNPACKED: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_ENTRIES: usize = 50_000;
+const LOG_TAIL: usize = 32 * 1024;
+const STEP_TIMEOUT: u64 = 900;
+const HEALTH_TIMEOUT: Duration = Duration::from_secs(60);
+
+fn io<E: std::fmt::Display>(ctx: &str) -> impl FnOnce(E) -> String + '_ {
+    move |e| format!("{ctx}: {e}")
+}
+
+fn home(paths: &Paths, name: &str) -> PathBuf {
+    paths.home_root.join(site::linux_user_for(name))
+}
+fn releases_dir(paths: &Paths, name: &str) -> PathBuf {
+    home(paths, name).join("releases")
+}
+fn env_file(paths: &Paths, name: &str) -> PathBuf {
+    home(paths, name).join("shared/.env")
+}
+fn releases_file(paths: &Paths, name: &str) -> PathBuf {
+    paths.state.join(format!("{name}.releases.json"))
+}
+fn log_file(paths: &Paths, name: &str, id: &str) -> PathBuf {
+    paths.deploy_logs.join(format!("{name}-{id}.log"))
+}
+fn unit_path(paths: &Paths, name: &str, slot: Slot) -> PathBuf {
+    paths.systemd_dir.join(app::unit_name(name, slot))
+}
+
+fn release_id(s: &str) -> R<()> {
+    let ok = s.len() == 15
+        && s.chars().enumerate().all(|(i, c)| if i == 8 { c == '-' } else { c.is_ascii_digit() });
+    if ok { Ok(()) } else { Err("invalid release id".into()) }
+}
+
+pub fn load_releases(paths: &Paths, name: &str) -> Vec<ReleaseInfo> {
+    fs::read_to_string(releases_file(paths, name))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+fn save_releases(paths: &Paths, name: &str, list: &[ReleaseInfo]) -> R<()> {
+    sites::write_atomic(&releases_file(paths, name), &serde_json::to_string_pretty(list).unwrap(), 0o600)
+}
+
+fn update_release(paths: &Paths, name: &str, id: &str, f: impl FnOnce(&mut ReleaseInfo)) {
+    let mut list = load_releases(paths, name);
+    if let Some(r) = list.iter_mut().find(|r| r.id == id) {
+        f(r);
+    }
+    let _ = save_releases(paths, name, &list);
+}
+
+fn app_spec(paths: &Paths, name: &str) -> R<SiteSpec> {
+    site::site_name(name).map_err(|e| e.to_string())?;
+    let spec = sites::load_specs(paths).into_iter().find(|s| s.name == name).ok_or("site not found")?;
+    if !spec.kind.is_app() || spec.app.is_none() {
+        return Err("this project is not an app".into());
+    }
+    Ok(spec)
+}
+
+/// Appends lines to a deploy log.
+struct Log(PathBuf);
+
+impl Log {
+    fn line(&self, msg: &str) {
+        if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).mode(0o600).open(&self.0) {
+            let _ = writeln!(f, "{msg}");
+        }
+    }
+    fn step(&self, msg: &str) {
+        self.line(&format!("\n==> {msg}"));
+    }
+}
+
+fn tail(path: &Path, max: usize) -> String {
+    let data = fs::read(path).unwrap_or_default();
+    let start = data.len().saturating_sub(max);
+    let s = String::from_utf8_lossy(&data[start..]).into_owned();
+    if start > 0 {
+        // drop the partial first line
+        s.split_once('\n').map(|(_, r)| r.to_string()).unwrap_or(s)
+    } else {
+        s
+    }
+}
+
+// ---------------------------------------------------------------- unzip
+
+/// Extract `zip` into `dest` safely: no absolute paths, no `..`, no
+/// symlinks, bounded size and entry count. A single top-level folder
+/// (as in GitHub downloads) is stripped.
+#[allow(clippy::needless_range_loop)]
+pub fn unzip(host: &dyn Host, zip_path: &Path, dest: &Path, uid: u32, gid: u32) -> R<u64> {
+    let f = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(zip_path)
+        .map_err(io("open upload"))?;
+    let meta = f.metadata().map_err(io("upload"))?;
+    if !meta.is_file() || meta.len() > MAX_UPLOAD {
+        return Err("the upload is missing or larger than 500 MB".into());
+    }
+    let mut z = zip::ZipArchive::new(f).map_err(|e| format!("not a valid zip file: {e}"))?;
+    if z.len() > MAX_ENTRIES {
+        return Err(format!("the zip has more than {MAX_ENTRIES} files"));
+    }
+    // find a common top-level folder
+    let mut names = Vec::new();
+    for i in 0..z.len() {
+        let e = z.by_index(i).map_err(io("read zip"))?;
+        if e.is_symlink() {
+            return Err(format!("the zip contains a symlink ({}); symlinks are not allowed", e.name().unwrap_or_default()));
+        }
+        let p = e.enclosed_name().ok_or_else(|| format!("unsafe path in zip: {}", e.name().unwrap_or_default()))?;
+        names.push((p, e.is_dir()));
+    }
+    let first: Option<std::ffi::OsString> = names.first().and_then(|(p, _)| p.components().next()).map(|c| c.as_os_str().to_owned());
+    let strip = match &first {
+        Some(top) => names.iter().all(|(p, d)| {
+            let mut c = p.components();
+            c.next().map(|x| x.as_os_str() == top.as_os_str()).unwrap_or(false) && (c.next().is_some() || *d)
+        }),
+        None => false,
+    };
+    let mut total: u64 = 0;
+    for i in 0..z.len() {
+        let mut e = z.by_index(i).map_err(io("read zip"))?;
+        let mut rel = names[i].0.clone();
+        if strip {
+            rel = rel.components().skip(1).collect();
+        }
+        if rel.as_os_str().is_empty() {
+            continue;
+        }
+        let out = dest.join(&rel);
+        if e.is_dir() {
+            mkdirs(host, dest, &rel, uid, gid)?;
+            continue;
+        }
+        if let Some(parent) = rel.parent() {
+            mkdirs(host, dest, parent, uid, gid)?;
+        }
+        let exec = e.unix_mode().map(|m| m & 0o111 != 0).unwrap_or(false);
+        let mut w = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .mode(if exec { 0o750 } else { 0o640 })
+            .open(&out)
+            .map_err(|err| format!("write {}: {err}", rel.display()))?;
+        let budget = MAX_UNPACKED.saturating_sub(total);
+        let n = std::io::copy(&mut (&mut e).take(budget + 1), &mut w).map_err(io("unpack"))?;
+        total += n;
+        if total > MAX_UNPACKED {
+            return Err("the zip unpacks to more than 2 GB".into());
+        }
+        host.chown(&out, uid, gid).map_err(io("chown"))?;
+    }
+    Ok(total)
+}
+
+/// lchown everything below `dir` (children first, `dir` last). Never follows symlinks.
+fn chown_tree(host: &dyn Host, dir: &Path, uid: u32, gid: u32) -> R<()> {
+    let rd = fs::read_dir(dir).map_err(io("read folder"))?;
+    for e in rd {
+        let e = e.map_err(io("read folder"))?;
+        let ft = e.file_type().map_err(io("stat"))?;
+        if ft.is_dir() {
+            chown_tree(host, &e.path(), uid, gid)?;
+        } else {
+            host.chown(&e.path(), uid, gid).map_err(io("chown"))?;
+        }
+    }
+    host.chown(dir, uid, gid).map_err(io("chown"))
+}
+
+fn mkdirs(host: &dyn Host, base: &Path, rel: &Path, uid: u32, gid: u32) -> R<()> {
+    let mut cur = base.to_path_buf();
+    for c in rel.components() {
+        cur.push(c);
+        match fs::symlink_metadata(&cur) {
+            Ok(m) if m.is_dir() && !m.file_type().is_symlink() => continue,
+            Ok(_) => return Err(format!("{} is not a folder", cur.display())),
+            Err(_) => {
+                fs::create_dir(&cur).map_err(io("create folder"))?;
+                fs::set_permissions(&cur, fs::Permissions::from_mode(0o750)).map_err(io("chmod"))?;
+                host.chown(&cur, uid, gid).map_err(io("chown"))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- runtimes
+
+fn node_dir(paths: &Paths, v: NodeVersion) -> PathBuf {
+    paths.runtimes.join(v.dir_name())
+}
+
+pub fn installed_node(paths: &Paths) -> Vec<NodeVersion> {
+    NodeVersion::ALL.into_iter().filter(|v| node_dir(paths, *v).join("bin/node").exists()).collect()
+}
+
+fn node_arch() -> R<&'static str> {
+    match std::env::consts::ARCH {
+        "x86_64" => Ok("x64"),
+        "aarch64" => Ok("arm64"),
+        other => Err(format!("Node.js downloads are not available for {other}")),
+    }
+}
+
+/// Download the newest release of a Node.js major line from nodejs.org,
+/// check it against SHASUMS256.txt, and unpack it into the runtimes folder.
+pub fn install_node(host: &dyn Host, paths: &Paths, v: NodeVersion, log: Option<&Path>) -> R<String> {
+    let say = |m: &str| {
+        if let Some(l) = log {
+            Log(l.to_path_buf()).line(m);
+        }
+    };
+    let dir = node_dir(paths, v);
+    if dir.join("bin/node").exists() {
+        return Ok(format!("Node.js {} is already installed.", v.major()));
+    }
+    let arch = node_arch()?;
+    fs::create_dir_all(&paths.runtimes).map_err(io("runtimes dir"))?;
+    let _ = fs::set_permissions(&paths.runtimes, fs::Permissions::from_mode(0o755));
+    let base = format!("https://nodejs.org/dist/latest-v{}.x", v.major());
+    let work = paths.runtimes.join(format!(".download-{}", v.major()));
+    let _ = fs::remove_dir_all(&work);
+    fs::create_dir_all(&work).map_err(io("download dir"))?;
+    let result = (|| -> R<String> {
+        let sums_path = work.join("SHASUMS256.txt");
+        let sums_s = sums_path.to_string_lossy().into_owned();
+        say(&format!("Downloading {base}/SHASUMS256.txt"));
+        let o = host
+            .run(Prog::Curl, &["-fsSL", "--proto", "=https", "--max-time", "60", "-o", &sums_s, &format!("{base}/SHASUMS256.txt")])
+            .map_err(io("curl"))?;
+        if !o.ok {
+            return Err(format!("could not reach nodejs.org: {}", o.stderr.trim()));
+        }
+        let sums = fs::read_to_string(&sums_path).map_err(io("read checksums"))?;
+        let suffix = format!("-linux-{arch}.tar.xz");
+        let (hash, file) = sums
+            .lines()
+            .filter_map(|l| l.split_once("  "))
+            .find(|(_, f)| f.starts_with("node-v") && f.ends_with(&suffix))
+            .ok_or("no Linux download found in SHASUMS256.txt")?;
+        if hash.len() != 64 || !hash.chars().all(|c| c.is_ascii_hexdigit())
+            || !file.chars().all(|c| c.is_ascii_alphanumeric() || ".-_".contains(c))
+        {
+            return Err("unexpected SHASUMS256.txt format".into());
+        }
+        let tarball = work.join(file);
+        let tar_s = tarball.to_string_lossy().into_owned();
+        say(&format!("Downloading {file}"));
+        let o = host
+            .run(Prog::Curl, &["-fsSL", "--proto", "=https", "--max-time", "600", "-o", &tar_s, &format!("{base}/{file}")])
+            .map_err(io("curl"))?;
+        if !o.ok {
+            return Err(format!("download failed: {}", o.stderr.trim()));
+        }
+        let o = host.run(Prog::Sha256sum, &[&tar_s]).map_err(io("sha256sum"))?;
+        let got = o.stdout.split_whitespace().next().unwrap_or("");
+        if !o.ok || !got.eq_ignore_ascii_case(hash) {
+            return Err("checksum mismatch: the Node.js download was not installed".into());
+        }
+        say("Checksum OK");
+        let stage = work.join("node");
+        fs::create_dir_all(&stage).map_err(io("stage dir"))?;
+        let stage_s = stage.to_string_lossy().into_owned();
+        let o = host
+            .run(Prog::Tar, &["-xJf", &tar_s, "-C", &stage_s, "--strip-components=1", "--no-same-owner"])
+            .map_err(io("tar"))?;
+        if !o.ok {
+            return Err(format!("unpack failed: {}", o.stderr.trim()));
+        }
+        fs::rename(&stage, &dir).map_err(io("install runtime"))?;
+        Ok(format!("Installed Node.js {} ({}).", v.major(), file.trim_end_matches(&suffix).trim_start_matches("node-")))
+    })();
+    let _ = fs::remove_dir_all(&work);
+    result
+}
+
+// ---------------------------------------------------------------- env
+
+pub fn parse_env(text: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else { continue };
+        let k = k.trim().to_string();
+        let v = v.trim();
+        let v = if v.len() >= 2 && v.starts_with('"') && v.ends_with('"') {
+            let inner = &v[1..v.len() - 1];
+            let mut s = String::new();
+            let mut esc = false;
+            for c in inner.chars() {
+                if esc {
+                    s.push(c);
+                    esc = false;
+                } else if c == '\\' {
+                    esc = true;
+                } else {
+                    s.push(c);
+                }
+            }
+            s
+        } else {
+            v.to_string()
+        };
+        out.push((k, v));
+    }
+    out
+}
+
+pub fn get_env(paths: &Paths, name: &str) -> R<Vec<(String, String)>> {
+    app_spec(paths, name)?;
+    Ok(parse_env(&fs::read_to_string(env_file(paths, name)).unwrap_or_default()))
+}
+
+pub fn set_env(host: &dyn Host, paths: &Paths, name: &str, vars: &[(String, String)]) -> R<String> {
+    let spec = app_spec(paths, name)?;
+    if vars.len() > 200 {
+        return Err("too many variables (max 200)".into());
+    }
+    let mut seen = std::collections::HashSet::new();
+    for (k, _) in vars {
+        if !seen.insert(k) {
+            return Err(format!("{k} is set twice"));
+        }
+    }
+    let text = app::render_env(vars).map_err(|e| e.to_string())?;
+    if text.len() > 48 * 1024 {
+        return Err("variables are too large (max 48 KB)".into());
+    }
+    let (uid, gid) = host.user_ids(&spec.linux_user()).ok_or("site user not found")?;
+    let f = env_file(paths, name);
+    sites::write_atomic(&f, &text, 0o600)?;
+    host.chown(&f, uid, gid).map_err(io("chown"))?;
+    if live_release(paths, name).is_some() && unit_active(host, &app::unit_name(name, spec.app.as_ref().unwrap().active)) {
+        let unit = app::unit_name(name, spec.app.as_ref().unwrap().active);
+        let o = host.run(Prog::Systemctl, &["restart", &unit]).map_err(io("systemctl"))?;
+        if !o.ok {
+            return Err(format!("saved, but the app did not restart: {}", o.stderr.trim()));
+        }
+        return Ok("Saved. The app was restarted.".into());
+    }
+    Ok("Saved.".into())
+}
+
+// ---------------------------------------------------------------- deploy
+
+fn live_release(paths: &Paths, name: &str) -> Option<ReleaseInfo> {
+    load_releases(paths, name).into_iter().find(|r| r.live)
+}
+
+fn unit_active(host: &dyn Host, unit: &str) -> bool {
+    host.run(Prog::Systemctl, &["is-active", "--quiet", unit]).map(|o| o.ok).unwrap_or(false)
+}
+
+/// Resolve the program of a command to an absolute path.
+fn resolve(words: &[String], rel: &Path, search: &str) -> R<Vec<String>> {
+    let prog = &words[0];
+    let path = if let Some(local) = prog.strip_prefix("./") {
+        let p = rel.join(local);
+        if !p.is_file() {
+            return Err(format!("{prog} was not found in the upload"));
+        }
+        p
+    } else {
+        search
+            .split(':')
+            .map(|d| Path::new(d).join(prog))
+            .find(|p| p.is_file() && fs::metadata(p).map(|m| m.permissions().mode() & 0o111 != 0).unwrap_or(false))
+            .ok_or_else(|| format!("program {prog:?} was not found (searched {search})"))?
+    };
+    let mut out = vec![path.to_string_lossy().into_owned()];
+    out.extend(words[1..].iter().cloned());
+    Ok(out)
+}
+
+struct Ctx<'a> {
+    host: &'a dyn Host,
+    paths: &'a Paths,
+    spec: &'a SiteSpec,
+    app: &'a AppSpec,
+    uid: u32,
+    gid: u32,
+}
+
+impl Ctx<'_> {
+    fn home(&self) -> PathBuf {
+        home(self.paths, &self.spec.name)
+    }
+    fn search_path(&self, rel: &Path) -> String {
+        app::app_path(self.app, &rel.to_string_lossy(), &self.paths.runtimes.to_string_lossy())
+    }
+    /// Run an install/build command as the site user.
+    fn run(&self, cmd: &str, rel: &Path, log: &Log) -> R<()> {
+        let words = app::command_words(cmd)?;
+        if words.iter().any(|w| w.contains(app::PORT_TOKEN)) {
+            return Err("{port} can only be used in the start command".into());
+        }
+        let search = self.search_path(rel);
+        let argv = resolve(&words, rel, &search)?;
+        log.line(&format!("$ {cmd}"));
+        let limits = Limits::for_kind(SiteKind::Node);
+        let spec = RunSpec {
+            uid: self.uid,
+            gid: self.gid,
+            home: self.home(),
+            cwd: rel.to_path_buf(),
+            argv,
+            env: vec![
+                ("PATH".into(), search),
+                ("HOME".into(), self.home().to_string_lossy().into_owned()),
+                ("LANG".into(), "C.UTF-8".into()),
+                ("CI".into(), "true".into()),
+            ],
+            env_file: Some(env_file(self.paths, &self.spec.name)),
+            // builds get more room than the running app
+            memory_mb: limits.memory_max_mb.max(1024),
+            cpu_percent: 100,
+            timeout_secs: STEP_TIMEOUT,
+            read_only: vec![self.paths.runtimes.clone()],
+        };
+        let ok = self.host.run_as(&spec, &log.0).map_err(io("run"))?;
+        if !ok {
+            return Err(format!("`{cmd}` failed. See the log above."));
+        }
+        Ok(())
+    }
+
+    fn write_unit(&self, slot: Slot, rel: &Path) -> R<()> {
+        let words = app::command_words(&self.app.start_cmd)?;
+        let argv = resolve(&words, rel, &self.search_path(rel))?;
+        let home = self.home().to_string_lossy().into_owned();
+        let runtimes = self.paths.runtimes.to_string_lossy().into_owned();
+        let workdir = rel.to_string_lossy().into_owned();
+        let unit = app::render_unit(
+            &self.spec.name,
+            self.spec.kind,
+            self.app,
+            slot,
+            &argv,
+            &Limits::for_kind(self.spec.kind),
+            &UnitCtx { home: &home, runtimes: &runtimes, workdir: &workdir },
+        );
+        fs::create_dir_all(&self.paths.systemd_dir).map_err(io("systemd dir"))?;
+        sites::write_atomic(&unit_path(self.paths, &self.spec.name, slot), &unit, 0o644)?;
+        let o = self.host.run(Prog::Systemctl, &["daemon-reload"]).map_err(io("systemctl"))?;
+        if !o.ok {
+            return Err(format!("systemctl daemon-reload failed: {}", o.stderr.trim()));
+        }
+        Ok(())
+    }
+
+    fn systemctl(&self, args: &[&str]) -> R<()> {
+        let o = self.host.run(Prog::Systemctl, args).map_err(io("systemctl"))?;
+        if !o.ok {
+            return Err(format!("systemctl {} failed: {}", args.join(" "), o.stderr.trim()));
+        }
+        Ok(())
+    }
+}
+
+/// Plain HTTP GET to 127.0.0.1; any status below 500 counts as healthy.
+fn http_ok(port: u16, path: &str) -> Result<u16, String> {
+    use std::net::{SocketAddr, TcpStream};
+    let addr: SocketAddr = ([127, 0, 0, 1], port).into();
+    let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).map_err(|e| e.to_string())?;
+    s.set_read_timeout(Some(Duration::from_secs(5))).ok();
+    s.set_write_timeout(Some(Duration::from_secs(5))).ok();
+    write!(s, "GET {path} HTTP/1.0\r\nHost: localhost\r\nUser-Agent: NanoPanel-health\r\n\r\n").map_err(|e| e.to_string())?;
+    let mut buf = [0u8; 64];
+    let n = s.read(&mut buf).map_err(|e| e.to_string())?;
+    let line = String::from_utf8_lossy(&buf[..n]);
+    let code: u16 = line.split_whitespace().nth(1).and_then(|c| c.parse().ok()).ok_or("not an HTTP response")?;
+    if code < 500 { Ok(code) } else { Err(format!("HTTP {code}")) }
+}
+
+/// Start `release` in a free slot, check it, switch traffic, stop the old one.
+fn activate(lock: Option<&tokio::sync::Mutex<()>>, ctx: &Ctx, id: &str, log: &Log) -> R<()> {
+    let name = &ctx.spec.name;
+    let rel = releases_dir(ctx.paths, name).join(id);
+    let had_live = live_release(ctx.paths, name).is_some();
+    let old = ctx.app.active;
+    let new = if had_live && ctx.spec.kind.is_web() { old.other() } else { old };
+    let new_unit = app::unit_name(name, new);
+    let old_unit = app::unit_name(name, old);
+
+    log.step(&format!("Start (slot {}{})", new.tag(), if ctx.spec.kind.is_web() { format!(", port {}", ctx.app.port(new)) } else { String::new() }));
+    ctx.write_unit(new, &rel)?;
+    if !ctx.spec.kind.is_web() && had_live {
+        // a bot must not run twice (both would poll the same token)
+        log.line("Stopping the running bot");
+        ctx.systemctl(&["stop", &old_unit])?;
+    }
+    let restore_old = |reason: String| -> String {
+        let _ = ctx.host.run(Prog::Systemctl, &["stop", &new_unit]);
+        if !ctx.spec.kind.is_web() && had_live {
+            log.line("Starting the previous release again");
+            // previous unit file still points at the previous release unless same slot: re-render it
+            if let Some(prev) = live_release(ctx.paths, name) {
+                let _ = ctx.write_unit(old, &releases_dir(ctx.paths, name).join(&prev.id));
+            }
+            let _ = ctx.host.run(Prog::Systemctl, &["start", &old_unit]);
+        }
+        reason
+    };
+    ctx.systemctl(&["restart", &new_unit]).map_err(&restore_old)?;
+
+    log.step("Health check");
+    if ctx.spec.kind.is_web() {
+        let port = ctx.app.port(new);
+        let started = Instant::now();
+        let mut last;
+        loop {
+            match http_ok(port, &ctx.app.health_path) {
+                Ok(code) => {
+                    log.line(&format!("GET {} -> {code} on port {port}", ctx.app.health_path));
+                    break;
+                }
+                Err(e) => last = e,
+            }
+            if !unit_active(ctx.host, &new_unit) && started.elapsed() > Duration::from_secs(3) {
+                return Err(restore_old(format!("the app stopped right after starting ({last}). Check the start command and the logs.")));
+            }
+            if started.elapsed() > HEALTH_TIMEOUT {
+                return Err(restore_old(format!(
+                    "the app did not answer on port {port} within {}s ({last}). It must listen on the PORT environment variable.",
+                    HEALTH_TIMEOUT.as_secs()
+                )));
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    } else {
+        std::thread::sleep(Duration::from_secs(5));
+        if !unit_active(ctx.host, &new_unit) {
+            return Err(restore_old("the bot stopped within 5 seconds. Check the logs.".into()));
+        }
+        log.line("Running after 5 seconds");
+    }
+
+    log.step("Switch traffic");
+    // nginx and site state change under the global lock
+    let _g = lock.map(|l| l.blocking_lock());
+    let mut spec = sites::load_specs(ctx.paths).into_iter().find(|s| &s.name == name).ok_or("site was removed")?;
+    if let Some(a) = spec.app.as_mut() {
+        a.active = new;
+    }
+    if spec.kind.is_web() {
+        if let Err(e) = sites::apply_nginx_for(ctx.host, ctx.paths, &spec) {
+            return Err(restore_old(e));
+        }
+        log.line(&format!("Nginx now sends traffic to port {}", ctx.app.port(new)));
+    }
+    sites::save_spec(ctx.paths, &spec)?;
+    let _ = ctx.host.run(Prog::Systemctl, &["enable", "--quiet", &new_unit]);
+    if had_live && new != old {
+        let _ = ctx.host.run(Prog::Systemctl, &["disable", "--now", "--quiet", &old_unit]);
+        log.line(&format!("Stopped slot {}", old.tag()));
+    }
+    // current -> live release
+    let cur = ctx.home().join("current");
+    let tmp = ctx.home().join(".current.tmp");
+    let _ = fs::remove_file(&tmp);
+    std::os::unix::fs::symlink(format!("releases/{id}"), &tmp).map_err(io("symlink"))?;
+    let _ = ctx.host.chown(&tmp, ctx.uid, ctx.gid);
+    if fs::symlink_metadata(&cur).map(|m| m.is_dir() && !m.file_type().is_symlink()).unwrap_or(false) {
+        return Err("current is a folder; remove it".into());
+    }
+    fs::rename(&tmp, &cur).map_err(io("switch current"))?;
+    let mut list = load_releases(ctx.paths, name);
+    for r in list.iter_mut() {
+        r.live = r.id == id;
+    }
+    save_releases(ctx.paths, name, &list)?;
+    Ok(())
+}
+
+/// Remove old releases beyond the newest KEEP_RELEASES (never the live one).
+fn prune(paths: &Paths, name: &str) {
+    let mut list = load_releases(paths, name);
+    list.sort_by(|a, b| b.id.cmp(&a.id));
+    let mut kept = 0;
+    let mut out = Vec::new();
+    for r in list {
+        let keep = r.live || r.state == ReleaseState::Running || kept < KEEP_RELEASES;
+        if keep {
+            if !r.live {
+                kept += 1;
+            }
+            out.push(r);
+        } else {
+            let _ = fs::remove_dir_all(releases_dir(paths, name).join(&r.id));
+            let _ = fs::remove_file(log_file(paths, name, &r.id));
+        }
+    }
+    let _ = save_releases(paths, name, &out);
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// Check the upload, create the release record, and run the deploy in a
+/// background thread. Called with the agent lock held.
+pub fn start_deploy(agent: &Arc<Agent>, name: &str, upload: &str) -> R<ReleaseInfo> {
+    let paths = &agent.paths;
+    let spec = app_spec(paths, name)?;
+    if upload.len() != 64 || !upload.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) {
+        return Err("invalid upload id".into());
+    }
+    let zip = paths.uploads.join(format!("{upload}.zip"));
+    let m = fs::symlink_metadata(&zip).map_err(|_| "upload not found".to_string())?;
+    if !m.is_file() {
+        return Err("upload not found".into());
+    }
+    {
+        let mut running = agent.deploys.lock().unwrap();
+        if running.contains(name) {
+            return Err("a deploy is already running for this project".into());
+        }
+        running.insert(name.to_string());
+    }
+    let mut ts = now();
+    let mut id = sites::stamp(ts);
+    let mut list = load_releases(paths, name);
+    while list.iter().any(|r| r.id == id) || releases_dir(paths, name).join(&id).exists() {
+        ts += 1;
+        id = sites::stamp(ts);
+    }
+    let info = ReleaseInfo { id: id.clone(), created_at: ts, state: ReleaseState::Running, message: "Queued".into(), live: false };
+    list.insert(0, info.clone());
+    if let Err(e) = fs::create_dir_all(&paths.deploy_logs).map_err(io("log dir")).and_then(|_| save_releases(paths, name, &list)) {
+        agent.deploys.lock().unwrap().remove(name);
+        return Err(e);
+    }
+    let _ = fs::set_permissions(&paths.deploy_logs, fs::Permissions::from_mode(0o700));
+    let a = agent.clone();
+    let n = name.to_string();
+    std::thread::spawn(move || {
+        let log = Log(log_file(&a.paths, &n, &id));
+        log.line(&format!("Deploy {id} of {n}"));
+        let res = run_deploy(&a, &spec, &id, &zip, &log);
+        let _ = fs::remove_file(&zip);
+        match &res {
+            Ok(()) => {
+                log.line("\nDeploy finished.");
+                update_release(&a.paths, &n, &id, |r| {
+                    r.state = ReleaseState::Ok;
+                    r.message = "Live".into();
+                });
+                prune(&a.paths, &n);
+            }
+            Err(e) => {
+                log.line(&format!("\nDeploy failed: {e}"));
+                update_release(&a.paths, &n, &id, |r| {
+                    r.state = ReleaseState::Failed;
+                    r.message = e.clone();
+                });
+                // free the space; the log stays
+                let _ = fs::remove_dir_all(releases_dir(&a.paths, &n).join(&id));
+            }
+        }
+        a.deploys.lock().unwrap().remove(&n);
+    });
+    Ok(info)
+}
+
+fn run_deploy(agent: &Arc<Agent>, spec: &SiteSpec, id: &str, zip: &Path, log: &Log) -> R<()> {
+    let (host, paths) = (agent.host.as_ref(), &agent.paths);
+    let app = spec.app.as_ref().unwrap();
+    let (uid, gid) = host.user_ids(&spec.linux_user()).ok_or("site user not found")?;
+    let ctx = Ctx { host, paths, spec, app, uid, gid };
+    let step = |s: &str| {
+        log.step(s);
+        update_release(paths, &spec.name, id, |r| r.message = s.to_string());
+    };
+
+    step("Unpack");
+    let rels = releases_dir(paths, &spec.name);
+    sites::mkdir(host, &rels, uid, gid, 0o750)?;
+    let rel = rels.join(id);
+    // unpack as root into a root-only folder, so a running app of this user
+    // cannot swap folders for symlinks while root writes; hand over after
+    sites::mkdir(host, &rel, 0, 0, 0o700)?;
+    let bytes = unzip(host, zip, &rel, 0, 0)?;
+    log.line(&format!("Unpacked {:.1} MB", bytes as f64 / 1e6));
+    let dotenv = rel.join(".env");
+    if fs::symlink_metadata(&dotenv).is_err() {
+        std::os::unix::fs::symlink(env_file(paths, &spec.name), &dotenv).map_err(io("link .env"))?;
+    } else {
+        log.line("Note: the upload has its own .env; the panel's variables are still set for the process.");
+    }
+    chown_tree(host, &rel, uid, gid)?;
+    fs::set_permissions(&rel, fs::Permissions::from_mode(0o750)).map_err(io("chmod"))?;
+
+    step("Runtime");
+    match app.node {
+        Some(v) => {
+            if !node_dir(paths, v).join("bin/node").exists() {
+                log.line(&format!("Node.js {} is not installed yet; installing it", v.major()));
+                install_node(host, paths, v, Some(&log.0))?;
+            }
+            log.line(&format!("Node.js {}", v.major()));
+        }
+        None => {
+            if !host.exists(Prog::Python3) {
+                return Err("python3 is not installed. Run: sudo apt-get install python3 python3-venv".into());
+            }
+            let words = vec![Prog::Python3.path().to_string(), "-m".into(), "venv".into(), ".venv".into()];
+            log.line("$ python3 -m venv .venv");
+            let ok = host
+                .run_as(
+                    &RunSpec {
+                        uid,
+                        gid,
+                        home: ctx.home(),
+                        cwd: rel.clone(),
+                        argv: words,
+                        env: vec![("PATH".into(), "/usr/local/bin:/usr/bin:/bin".into()), ("HOME".into(), ctx.home().to_string_lossy().into_owned())],
+                        env_file: None,
+                        memory_mb: 512,
+                        cpu_percent: 100,
+                        timeout_secs: 300,
+                        read_only: vec![],
+                    },
+                    &log.0,
+                )
+                .map_err(io("venv"))?;
+            if !ok {
+                return Err("could not create the Python virtualenv. Run: sudo apt-get install python3-venv".into());
+            }
+        }
+    }
+    if !app.install_cmd.trim().is_empty() {
+        step("Install");
+        ctx.run(&app.install_cmd, &rel, log)?;
+    }
+    if !app.build_cmd.trim().is_empty() {
+        step("Build");
+        ctx.run(&app.build_cmd, &rel, log)?;
+    }
+    step("Start");
+    activate(Some(&agent.lock), &ctx, id, log)
+}
+
+pub fn deploy_status(paths: &Paths, name: &str, id: &str) -> R<DeployProgress> {
+    site::site_name(name).map_err(|e| e.to_string())?;
+    release_id(id)?;
+    let release = load_releases(paths, name).into_iter().find(|r| r.id == id).ok_or("release not found")?;
+    Ok(DeployProgress { release, log: tail(&log_file(paths, name, id), LOG_TAIL) })
+}
+
+pub fn list_releases(paths: &Paths, name: &str) -> R<Vec<ReleaseInfo>> {
+    app_spec(paths, name)?;
+    let mut l = load_releases(paths, name);
+    l.sort_by(|a, b| b.id.cmp(&a.id));
+    Ok(l)
+}
+
+pub fn rollback(agent: &Arc<Agent>, name: &str, id: &str) -> R<String> {
+    let paths = &agent.paths;
+    release_id(id)?;
+    let spec = app_spec(paths, name)?;
+    if agent.deploys.lock().unwrap().contains(name) {
+        return Err("a deploy is running; wait for it to finish".into());
+    }
+    let r = load_releases(paths, name).into_iter().find(|r| r.id == id).ok_or("release not found")?;
+    if r.state != ReleaseState::Ok || !releases_dir(paths, name).join(id).is_dir() {
+        return Err("only a successful release that is still kept can be restored".into());
+    }
+    if r.live {
+        return Err("this release is already live".into());
+    }
+    let (uid, gid) = agent.host.user_ids(&spec.linux_user()).ok_or("site user not found")?;
+    let app = spec.app.clone().unwrap();
+    let ctx = Ctx { host: agent.host.as_ref(), paths, spec: &spec, app: &app, uid, gid };
+    let log = Log(log_file(paths, name, id));
+    log.line(&format!("\n==> Rollback to {id}"));
+    activate(None, &ctx, id, &log)?;
+    Ok(format!("Release {id} is live again."))
+}
+
+pub fn control(host: &dyn Host, paths: &Paths, name: &str, action: AppAction) -> R<String> {
+    let spec = app_spec(paths, name)?;
+    if live_release(paths, name).is_none() {
+        return Err("deploy the app first".into());
+    }
+    let unit = app::unit_name(name, spec.app.as_ref().unwrap().active);
+    let args: &[&str] = match action {
+        AppAction::Start => &["enable", "--now", "--quiet", &unit],
+        AppAction::Stop => &["disable", "--now", "--quiet", &unit],
+        AppAction::Restart => &["restart", &unit],
+    };
+    let o = host.run(Prog::Systemctl, args).map_err(io("systemctl"))?;
+    if !o.ok {
+        return Err(format!("systemctl failed: {}", o.stderr.trim()));
+    }
+    Ok(match action {
+        AppAction::Start => "Started.",
+        AppAction::Stop => "Stopped. It stays stopped after a reboot until you start it.",
+        AppAction::Restart => "Restarted.",
+    }
+    .into())
+}
+
+pub fn status(host: &dyn Host, paths: &Paths, name: &str) -> R<AppRunState> {
+    let spec = app_spec(paths, name)?;
+    let app = spec.app.as_ref().unwrap();
+    let live = live_release(paths, name);
+    if live.is_none() {
+        return Ok(AppRunState { state: ServiceState::Inactive, release: None, port: None, memory: None, since: None });
+    }
+    let unit = app::unit_name(name, app.active);
+    let o = host
+        .run(Prog::Systemctl, &["show", "--timestamp=unix", "-p", "ActiveState", "-p", "MemoryCurrent", "-p", "ActiveEnterTimestamp", &unit])
+        .map_err(io("systemctl"))?;
+    let mut state = ServiceState::Unknown;
+    let (mut memory, mut since) = (None, None);
+    for line in o.stdout.lines() {
+        match line.split_once('=') {
+            Some(("ActiveState", v)) => {
+                state = match v {
+                    "active" | "reloading" => ServiceState::Active,
+                    "inactive" | "deactivating" => ServiceState::Inactive,
+                    "failed" => ServiceState::Failed,
+                    "activating" => ServiceState::Activating,
+                    _ => ServiceState::Unknown,
+                }
+            }
+            Some(("MemoryCurrent", v)) => memory = v.parse().ok(),
+            Some(("ActiveEnterTimestamp", v)) => since = v.trim_start_matches('@').parse().ok().filter(|t| *t > 0),
+            _ => {}
+        }
+    }
+    Ok(AppRunState {
+        state,
+        release: live.map(|r| r.id),
+        port: spec.kind.is_web().then(|| app.active_port()),
+        memory,
+        since,
+    })
+}
+
+pub fn logs(host: &dyn Host, paths: &Paths, name: &str, lines: u32) -> R<String> {
+    app_spec(paths, name)?;
+    let n = lines.clamp(10, 2000).to_string();
+    let a = app::unit_name(name, Slot::A);
+    let b = app::unit_name(name, Slot::B);
+    let o = host
+        .run(Prog::Journalctl, &["-u", &a, "-u", &b, "-n", &n, "--no-pager", "--quiet", "-o", "short-iso"])
+        .map_err(io("journalctl"))?;
+    let t = o.stdout;
+    let max = 56 * 1024;
+    Ok(if t.len() > max {
+        let mut start = t.len() - max;
+        while !t.is_char_boundary(start) {
+            start += 1;
+        }
+        t[start..].to_string()
+    } else {
+        t
+    })
+}
+
+/// After an agent restart, deploys that were running are marked failed.
+pub fn recover_interrupted(paths: &Paths) {
+    for spec in sites::load_specs(paths).into_iter().filter(|s| s.kind.is_app()) {
+        let mut list = load_releases(paths, &spec.name);
+        let mut changed = false;
+        for r in list.iter_mut().filter(|r| r.state == ReleaseState::Running) {
+            r.state = ReleaseState::Failed;
+            r.message = "interrupted (the agent restarted)".into();
+            let _ = fs::remove_dir_all(releases_dir(paths, &spec.name).join(&r.id));
+            changed = true;
+        }
+        if changed {
+            let _ = save_releases(paths, &spec.name, &list);
+        }
+    }
+}
+
+/// Stop and remove the units of an app site (when the site is removed).
+pub fn remove_units(host: &dyn Host, paths: &Paths, name: &str) {
+    for slot in [Slot::A, Slot::B] {
+        let unit = app::unit_name(name, slot);
+        let _ = host.run(Prog::Systemctl, &["disable", "--now", "--quiet", &unit]);
+        let _ = fs::remove_file(unit_path(paths, name, slot));
+    }
+    let _ = host.run(Prog::Systemctl, &["daemon-reload"]);
+    let _ = fs::remove_file(releases_file(paths, name));
+    if let Ok(rd) = fs::read_dir(&paths.deploy_logs) {
+        let prefix = format!("{name}-");
+        for e in rd.flatten() {
+            if e.file_name().to_string_lossy().starts_with(&prefix) {
+                let _ = fs::remove_file(e.path());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn env_roundtrip() {
+        let vars = vec![("A".to_string(), "x \"y\" \\z".to_string()), ("B".to_string(), String::new())];
+        let text = app::render_env(&vars).unwrap();
+        assert_eq!(parse_env(&text), vars);
+    }
+
+    #[test]
+    fn release_ids() {
+        assert!(release_id("20261209-101500").is_ok());
+        assert!(release_id("../../etc/passwd").is_err());
+        assert!(release_id("20261209_101500").is_err());
+    }
+}
