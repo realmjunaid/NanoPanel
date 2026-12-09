@@ -2,6 +2,7 @@
 //! root-agent protocol. Nothing in here runs commands.
 
 pub mod app;
+pub mod backup;
 pub mod cron;
 pub mod db;
 pub mod files;

@@ -76,6 +76,15 @@ pub enum AgentCommand {
     /// Back up the current state, then restore `file`.
     RestoreBackup { name: String, file: String },
     DeleteBackup { name: String, file: String },
+    /// Copy a local backup to `<uploads>/<file>` for the browser to download.
+    DownloadBackup { name: String, file: String },
+    /// Keep the newest `keep` scheduled backups of a site (or of the panel).
+    PruneBackups { name: String, keep: u32 },
+    /// Keep `<uploads>/<upload>.put` (the panel's own backup, a .tar.gz) in
+    /// the backup folder as `_panel-<time>-<reason>.tar.gz`.
+    StorePanelBackup { upload: String, reason: BackupReason },
+    /// Off-server copies through rclone, encrypted with age.
+    Remote { dest: crate::backup::RemoteDest, op: crate::backup::RemoteOp },
     /// Get or renew the Let's Encrypt certificate for every host of the site,
     /// then switch the site to HTTPS.
     IssueCert {
@@ -260,7 +269,13 @@ impl AgentCommand {
             AgentCommand::Files { .. } | AgentCommand::DownloadLog { .. } => 1800,
             AgentCommand::SetCronJobs { .. } | AgentCommand::RunCronJob { .. } | AgentCommand::CronStatus { .. } | AgentCommand::ReadLog { .. } => 60,
             AgentCommand::ApplySite { .. } => 120,
-            AgentCommand::RemoveSite { .. } | AgentCommand::CreateBackup { .. } | AgentCommand::RestoreBackup { .. } => 3600,
+            AgentCommand::RemoveSite { .. } | AgentCommand::CreateBackup { .. } | AgentCommand::RestoreBackup { .. }
+            | AgentCommand::DownloadBackup { .. } | AgentCommand::StorePanelBackup { .. } => 3600,
+            AgentCommand::PruneBackups { .. } => 60,
+            AgentCommand::Remote { op, .. } => match op {
+                crate::backup::RemoteOp::Upload { .. } | crate::backup::RemoteOp::Download { .. } | crate::backup::RemoteOp::Verify { .. } => 6 * 3600,
+                _ => 180,
+            },
         }
     }
 }
@@ -333,6 +348,7 @@ pub enum AgentResponse {
     Env { vars: Vec<(String, String)> },
     Usage { usage: ResourceUsage },
     Samples { samples: Vec<SiteSample> },
+    RemoteFiles { files: Vec<crate::backup::RemoteFile> },
     DbServer { server: DbServer },
     Databases { dbs: Vec<DbInfo> },
     Tables { tables: Vec<TableInfo> },

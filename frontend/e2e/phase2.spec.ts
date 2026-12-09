@@ -47,7 +47,7 @@ test("projects: create static site, domains, backups, restore, delete", async ({
   await expect(page.getByText("No backups yet")).toBeVisible();
   await page.getByRole("button", { name: "Backup now" }).click();
   await expect(page.getByTestId("backups").locator("li")).toHaveCount(1);
-  await page.getByRole("button", { name: "Restore" }).click();
+  await page.getByTestId("backups").getByRole("button", { name: "Restore" }).click();
   const dlg = page.getByRole("dialog");
   await expect(dlg.getByRole("button", { name: "Restore" })).toBeDisabled();
   await dlg.getByLabel("Type e2esite to confirm").fill("e2esite");

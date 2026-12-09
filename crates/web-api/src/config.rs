@@ -31,6 +31,9 @@ pub struct Config {
     /// GitHub REST API base URL (tests point it at a stand-in).
     #[serde(default)]
     pub github_api: Option<String>,
+    /// Where this configuration was read from (for the panel's own backup).
+    #[serde(skip)]
+    pub config_path: Option<PathBuf>,
     /// Seconds between monitoring samples (default 30).
     #[serde(default)]
     pub metrics_interval_secs: Option<u64>,
@@ -68,6 +71,7 @@ impl Config {
             ram_mb_override: None,
             github_api: None,
             metrics_interval_secs: None,
+            config_path: None,
         }
     }
 

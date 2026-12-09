@@ -37,6 +37,8 @@ pub struct Inner {
     /// Last alert time per key, so the same alert is not sent over and over.
     pub alerts_sent: Mutex<HashMap<String, i64>>,
     pub monitor: crate::monitoring::Monitor,
+    /// Backups and restore tests run one at a time.
+    pub backup_lock: tokio::sync::Mutex<()>,
 }
 
 impl std::ops::Deref for AppState {
@@ -68,6 +70,7 @@ impl AppState {
                 github_api: cfg_github,
                 alerts_sent: Mutex::new(HashMap::new()),
                 monitor: Default::default(),
+                backup_lock: tokio::sync::Mutex::new(()),
             }),
         })
     }

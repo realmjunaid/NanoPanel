@@ -220,3 +220,32 @@ Needs a real VPS: real GitHub tokens and codeload downloads.
 
 Needs a real VPS: NRestarts and cgroup CPU counters of real units, the
 Nginx log format of the installed config (default `combined`).
+
+## Phase 10: done (2026-12-09)
+- Backups page: off-server storage (S3-compatible: R2, AWS, B2, Wasabi,
+  other; Google Drive via a token from `rclone authorize`; or a mounted disk
+  under /mnt, /media, /srv, /backup). Saved only after a write/read/delete
+  test. Secrets are encrypted in the panel database and never shown again.
+- Encryption: an age (X25519) key is made the first time storage is saved;
+  the private key is shown once (download/copy, must be confirmed) and can
+  be shown again with the admin password. Every copy is encrypted on the
+  server before rclone sends it.
+- Schedules: per project and for the panel (off, daily, weekly, hour in UTC
+  shown with local time), retention on the server (scheduled backups only)
+  and off the server. Run now. Status: last backup, last off-server copy,
+  last restore test.
+- Panel self-backup: database snapshot (VACUUM INTO), master key, config,
+  README; daily at 02:00 UTC by default.
+- Restore test: the newest off-server copy is downloaded, decrypted and read
+  completely (archive and database dumps listed). Runs by itself every 7
+  days per project and for the panel, or on demand. Failures go to Telegram.
+- Project Backups tab: schedule card, download and "copy off the server" per
+  backup, list of off-server copies with Restore (downloads, decrypts, takes
+  a pre-restore backup, restores) and delete.
+- docs/RECOVERY.md: full "server is gone" procedure.
+- Tests: schedule maths, settings validation, rclone env, age round trip and
+  damage detection, agent upload/list/download/restore/verify/prune against
+  rclone's local backend, refused folders and names, API flow, Playwright.
+
+Needs a real VPS: real S3/R2 and Google Drive accounts (only the mounted-disk
+backend could be tested here), rclone from Ubuntu's repository (1.60).

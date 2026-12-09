@@ -20,7 +20,7 @@ use axum::routing::{delete, get, post};
 use axum::Router;
 use tower_http::limit::RequestBodyLimitLayer;
 
-use crate::routes::{apps, auth as a, cron, databases as dbs, files, github as gh, limits, monitoring as mon, server as s, settings as cfg, setup, sites, ssl};
+use crate::routes::{apps, auth as a, backups as bk, cron, databases as dbs, files, github as gh, limits, monitoring as mon, server as s, settings as cfg, setup, sites, ssl};
 use crate::state::AppState;
 
 pub fn router(st: AppState) -> Router {
@@ -52,6 +52,22 @@ pub fn router(st: AppState) -> Router {
         .route("/sites/{name}/dns", get(sites::dns))
         .route("/sites/{name}/backups", get(sites::backups).post(sites::create_backup))
         .route("/sites/{name}/backups/{file}", delete(sites::delete_backup))
+        .route("/sites/{name}/backups/{file}/download", get(bk::download_site))
+        .route("/sites/{name}/backups/{file}/upload", post(bk::upload_one))
+        .route("/sites/{name}/backups/schedule", get(bk::get_site_schedule).put(bk::put_site_schedule))
+        .route("/sites/{name}/backups/run", post(bk::run_site))
+        .route("/sites/{name}/backups/verify", post(bk::verify_site))
+        .route("/sites/{name}/backups/remote", get(bk::site_remote))
+        .route("/sites/{name}/backups/remote/{file}", delete(bk::delete_remote))
+        .route("/sites/{name}/backups/remote/{file}/restore", post(bk::restore_remote))
+        .route("/backups", get(bk::overview))
+        .route("/backups/storage", get(bk::get_storage).put(bk::put_storage).delete(bk::delete_storage))
+        .route("/backups/storage/test", post(bk::test_storage))
+        .route("/backups/key", post(bk::reveal_key))
+        .route("/backups/panel", get(bk::panel_files).post(bk::run_panel))
+        .route("/backups/panel/schedule", axum::routing::put(bk::put_panel_schedule))
+        .route("/backups/panel/verify", post(bk::verify_panel))
+        .route("/backups/panel/{file}/download", get(bk::download_panel))
         .route("/sites/{name}/backups/{file}/restore", post(sites::restore_backup))
         .route("/sites/{name}/ssl", get(ssl::status).post(ssl::issue_cert).delete(ssl::disable))
         .route("/settings/acme", get(ssl::get_acme).put(ssl::put_acme))
@@ -136,6 +152,16 @@ pub fn spawn_background(st: AppState) {
         loop {
             iv.tick().await;
             routes::ssl::check_expiry(&s2).await;
+        }
+    });
+    let s5 = st.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        let mut iv = tokio::time::interval(std::time::Duration::from_secs(60));
+        iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            iv.tick().await;
+            routes::backups::tick(&s5).await;
         }
     });
     let s4 = st.clone();

@@ -36,7 +36,8 @@ fn main() -> anyhow::Result<()> {
             _ => anyhow::bail!("unknown argument {a:?}\n{USAGE}"),
         }
     }
-    let cfg = Config::load(&config)?;
+    let mut cfg = Config::load(&config)?;
+    cfg.config_path = Some(config.clone());
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

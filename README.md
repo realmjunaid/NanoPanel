@@ -4,13 +4,14 @@ A lightweight, secure hosting panel for one admin on one Ubuntu 24.04 VPS.
 Rust (Axum) backend, React frontend embedded in a single binary, and a small
 root agent that does privileged work through a fixed list of typed commands.
 
-Status: **Phase 9** (sign-in, 2FA, audit log, server overview, Telegram
+Status: **Phase 10** (sign-in, 2FA, audit log, server overview, Telegram
 alerts, privilege split, projects: static/WordPress/Laravel sites, domains,
 local backups, Let's Encrypt SSL, Node.js/Python/bot apps with zip deploy,
 zero-downtime switch and rollback, resource limits with live usage,
 MariaDB databases, one-click WordPress install and tools, file manager,
 cron jobs and log viewer, manual deploys from GitHub, monitoring with
-history charts and crash alerts). See [docs/PROGRESS.md](docs/PROGRESS.md)
+history charts and crash alerts, encrypted off-server backups with
+schedules and restore tests). See [docs/PROGRESS.md](docs/PROGRESS.md)
 and the full plan in [docs/PLAN.md](docs/PLAN.md).
 
 ## Install on a test server

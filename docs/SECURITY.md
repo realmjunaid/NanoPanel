@@ -170,3 +170,19 @@ inline styles (needed for progress bars).
   most 32 MB per sample). It changes nothing.
 - History lives in the panel database; deleting a project deletes its
   history. Charts and tables only show numbers, no log lines or IPs.
+
+## Off-server backups (Phase 10)
+- Archives are encrypted with age (X25519, authenticated) in the root agent
+  before they leave the server; the storage only ever sees ciphertext. A
+  flipped byte makes decryption fail, so restore tests detect damage.
+- The private key is stored encrypted with the master key (needed for
+  restores and restore tests) and shown to the admin once; showing it again
+  needs the password and is audit-logged. It is never sent to the storage.
+- Storage secrets (S3 keys, Drive token) are encrypted at rest, never
+  returned by the API (access key shortened), and passed to rclone only as
+  environment variables: not on a command line, not in a config file. The
+  agent does not log the `Remote` command's settings.
+- Mounted-disk folders must be under /mnt, /media, /srv or /backup, exist,
+  and still be there after resolving links. Site and file names are checked
+  against strict patterns before any rclone call.
+- Settings are saved only after a successful write, read back and delete.

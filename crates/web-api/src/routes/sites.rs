@@ -445,6 +445,7 @@ pub async fn delete(State(st): State<AppState>, user: AuthUser, Path(name): Path
     sqlx::query("DELETE FROM sites WHERE id = ?").bind(id).execute(&st.db).await?;
     sqlx::query("DELETE FROM metrics WHERE site_id = ?").bind(id).execute(&st.db).await?;
     sqlx::query("DELETE FROM metrics_hourly WHERE site_id = ?").bind(id).execute(&st.db).await?;
+    crate::routes::backups::forget(&st, &name).await;
     telegram::alert(&st, format!("Project {name} was deleted by {}. A backup was taken first.", user.username));
     Ok(Json(serde_json::json!({ "ok": true })))
 }

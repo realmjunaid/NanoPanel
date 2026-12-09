@@ -238,6 +238,7 @@ pub enum BackupReason {
     PreDelete,
     PreRestore,
     PreChange,
+    Scheduled,
 }
 
 impl BackupReason {
@@ -247,6 +248,7 @@ impl BackupReason {
             BackupReason::PreDelete => "predelete",
             BackupReason::PreRestore => "prerestore",
             BackupReason::PreChange => "prechange",
+            BackupReason::Scheduled => "scheduled",
         }
     }
     pub fn parse(s: &str) -> Option<BackupReason> {
@@ -255,6 +257,7 @@ impl BackupReason {
             "predelete" => BackupReason::PreDelete,
             "prerestore" => BackupReason::PreRestore,
             "prechange" => BackupReason::PreChange,
+            "scheduled" => BackupReason::Scheduled,
             _ => return None,
         })
     }

@@ -30,6 +30,7 @@ pub enum Prog {
     AptGet,
     Sha512sum,
     Setpriv,
+    Rclone,
 }
 
 impl Prog {
@@ -56,6 +57,7 @@ impl Prog {
             Prog::AptGet => "/usr/bin/apt-get",
             Prog::Sha512sum => "/usr/bin/sha512sum",
             Prog::Setpriv => "/usr/bin/setpriv",
+            Prog::Rclone => "/usr/bin/rclone",
         }
     }
 }
@@ -106,6 +108,9 @@ pub trait Host: Send + Sync + 'static {
     /// Returns whether it exited with success.
     fn run_as(&self, spec: &RunSpec, log: &Path) -> std::io::Result<bool>;
     fn run(&self, prog: Prog, args: &[&str]) -> std::io::Result<CmdOut>;
+    /// `run` with extra environment variables (secrets that must not be
+    /// seen in the process list).
+    fn run_env(&self, prog: Prog, args: &[&str], env: &[(String, String)]) -> std::io::Result<CmdOut>;
     /// (uid, gid) of a user.
     fn user_ids(&self, user: &str) -> Option<(u32, u32)>;
     fn group_gid(&self, group: &str) -> Option<u32>;
@@ -232,6 +237,20 @@ impl Host for RealHost {
         Ok(child.wait()?.success())
     }
 
+    fn run_env(&self, prog: Prog, args: &[&str], env: &[(String, String)]) -> std::io::Result<CmdOut> {
+        let out = Command::new(prog.path())
+            .args(args)
+            .env_clear()
+            .envs(SYS_ENV)
+            .env("HOME", "/root")
+            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+            .output()?;
+        Ok(CmdOut {
+            ok: out.status.success(),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        })
+    }
     fn run(&self, prog: Prog, args: &[&str]) -> std::io::Result<CmdOut> {
         let out = Command::new(prog.path())
             .args(args)

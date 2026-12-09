@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { ArrowLeft, Archive, CheckCircle2, Globe, Lock, LockOpen, RefreshCw, Star, Trash2, XCircle } from "lucide-react";
+import { ArrowLeft, Archive, CheckCircle2, Download, Globe, Lock, LockOpen, RefreshCw, Star, Trash2, XCircle } from "lucide-react";
 import { api, isApp, type Backup, type DnsResp, type PhpVersion, type Site, type SslView, type WebStackResp } from "../lib/api";
 import { Badge, Button, Card, CardTitle, ConfirmDialog, EmptyState, ErrorBox, Field, Input, Select, Skeleton, Toggle, useToast } from "../components/ui";
 import { KindIcon } from "../components/KindIcon";
@@ -10,6 +10,7 @@ import { cn, formatBytes, formatTime, timeAgo } from "../lib/utils";
 import { AppOverview, AppSettings, Deploy, Environment } from "./AppTabs";
 import { CronTab, EnvFileTab, FilesTab, LogsTab, type LogSel } from "./Files";
 import { Resources } from "./Resources";
+import { SiteBackupSchedule, SiteRemoteBackups, UploadBackupButton } from "./Backups";
 import { DatabaseTab, WordPressTab } from "./Databases";
 
 type Tab = "Overview" | "WordPress" | "Deploy" | "Environment" | "Files" | "Cron" | "Logs" | "Domains" | "Database" | "Resources" | "Backups" | "Settings";
@@ -173,7 +174,7 @@ function Domains({ site }: { site: Site }) {
   );
 }
 
-const REASON: Record<Backup["reason"], string> = { manual: "Manual", pre_delete: "Before delete", pre_restore: "Before restore", pre_change: "Before change" };
+const REASON: Record<Backup["reason"], string> = { manual: "Manual", pre_delete: "Before delete", pre_restore: "Before restore", pre_change: "Before change", scheduled: "Scheduled" };
 
 function Backups({ site }: { site: Site }) {
   const qc = useQueryClient();
@@ -190,7 +191,7 @@ function Backups({ site }: { site: Site }) {
   return (
     <Card>
       <CardTitle icon={<Archive className="size-4" />} action={<Button onClick={() => create.mutate()} loading={create.isPending}>Backup now</Button>}>Backups</CardTitle>
-      <p className="mb-4 text-sm text-[var(--muted)]">Local backups of the site files in /var/backups/nanopanel. Off-server backups (S3, Google Drive) come in a later phase.</p>
+      <p className="mb-4 text-sm text-[var(--muted)]">Backups on this server (files and databases), in /var/backups/nanopanel.</p>
       {q.error ? <ErrorBox error={q.error} onRetry={() => q.refetch()} /> : !q.data ? <Skeleton className="h-24" /> : q.data.length === 0 ? (
         <EmptyState icon={<Archive className="size-8" />} title="No backups yet" text="Press Backup now to make the first one." />
       ) : (
@@ -201,8 +202,10 @@ function Backups({ site }: { site: Site }) {
                 <p className="text-sm font-medium">{formatTime(b.created_at)}</p>
                 <p className="text-xs text-[var(--muted)]">{formatBytes(b.size)} · {timeAgo(b.created_at)}</p>
               </div>
-              <Badge tone={b.reason === "manual" ? "neutral" : "amber"}>{REASON[b.reason]}</Badge>
+              <Badge tone={b.reason === "manual" || b.reason === "scheduled" ? "neutral" : "amber"}>{REASON[b.reason]}</Badge>
               <Button variant="secondary" onClick={() => setRestoring(b)}>Restore</Button>
+              <a href={`/api/sites/${site.name}/backups/${b.file}/download`} download aria-label="Download backup" className="inline-flex size-11 items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10"><Download className="size-4" /></a>
+              <UploadBackupButton site={site} file={b.file} />
               <Button variant="ghost" aria-label="Delete backup" onClick={() => del.mutate(b)} loading={del.isPending && del.variables?.file === b.file}><Trash2 className="size-4" /></Button>
             </li>
           ))}
@@ -304,7 +307,13 @@ export function ProjectPage({ name }: { name: string }) {
       {tab === "Domains" && <Domains site={site} />}
       {tab === "Database" && <DatabaseTab site={site} />}
       {tab === "Resources" && <Resources site={site} />}
-      {tab === "Backups" && <Backups site={site} />}
+      {tab === "Backups" && (
+        <div className="grid gap-6 lg:grid-cols-2">
+          <div className="lg:col-span-2"><SiteBackupSchedule site={site} /></div>
+          <Backups site={site} />
+          <SiteRemoteBackups site={site} />
+        </div>
+      )}
       {tab === "Settings" && <Settings key={site.name + site.www_redirect + site.php + JSON.stringify(site.app)} site={site} />}
     </>
   );

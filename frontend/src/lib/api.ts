@@ -116,7 +116,7 @@ export interface AcmeView { email: string | null; cloudflare_token_set: boolean 
 export interface WebStackResp { agent_ok: boolean; stack: { nginx: boolean; openlitespeed: boolean; php: PhpVersion[]; node: NodeVersion[]; python: boolean } | null; server_ips: string[] }
 export interface DnsHost { host: string; addresses: string[]; points_here: boolean }
 export interface DnsResp { server_ips: string[]; hosts: DnsHost[] }
-export type BackupReason = "manual" | "pre_delete" | "pre_restore" | "pre_change";
+export type BackupReason = "manual" | "pre_delete" | "pre_restore" | "pre_change" | "scheduled";
 export interface Backup { file: string; size: number; created_at: number; reason: BackupReason }
 
 // Phase 6: MariaDB and WordPress
@@ -141,3 +141,23 @@ export interface MetricSeries {
 export interface SiteLatest { name: string; cpu: number; memory_bytes: number; disk_bytes: number | null; tasks: number; app_state: ServiceState | null; restarts: number; since: number | null; at: number }
 export interface SiteOverview { name: string; kind: SiteKind; latest: SiteLatest | null; requests_24h: number; errors_24h: number; bytes_24h: number; uptime_24h: number | null }
 export interface MonitoringOverview { interval_secs: number; sites: SiteOverview[] }
+
+// Phase 10: off-server backups
+export type Frequency = "off" | "daily" | "weekly";
+export interface BackupSchedule { frequency: Frequency; hour: number; weekday: number; keep_local: number; keep_remote: number; remote: boolean }
+export interface BackupStatus {
+  last_run_at: number | null; last_ok: boolean | null; last_error: string | null; last_file: string | null;
+  last_remote_at: number | null; verified_at: number | null; verify_ok: boolean | null; verify_message: string | null;
+}
+export interface BackupOwner { name: string; kind: SiteKind | null; schedule: BackupSchedule; next_run: number | null; status: BackupStatus }
+export type S3Provider = "aws" | "cloudflare" | "backblaze" | "wasabi" | "other";
+export type StorageKind =
+  | { type: "s3"; provider: S3Provider; endpoint: string; region: string; bucket: string; access_key: string }
+  | { type: "drive"; folder_id: string }
+  | { type: "folder"; path: string };
+export interface StorageView { configured: boolean; describe: string | null; prefix: string; kind: StorageKind | null; key_created_at: number | null }
+export interface StorageSaved { message: string; storage: StorageView; recovery_key: string | null }
+export interface BackupOverview { storage: StorageView; panel: BackupOwner; sites: BackupOwner[]; verify_every_days: number }
+export interface RemoteFile { file: string; size: number; created_at: number }
+export interface PanelFiles { local: Backup[]; remote: RemoteFile[] }
+export interface Msg { message: string }

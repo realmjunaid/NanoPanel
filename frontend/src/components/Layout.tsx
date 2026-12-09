@@ -1,6 +1,6 @@
 import { Link, Outlet, useRouterState } from "@tanstack/react-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Activity, Database, FolderGit2, Home, LogOut, Moon, Settings, Shield, Sun, Monitor } from "lucide-react";
+import { Activity, Archive, Database, FolderGit2, Home, LogOut, Moon, Settings, Shield, Sun, Monitor } from "lucide-react";
 import { NewProjectLink } from "../pages/Projects";
 import { useState } from "react";
 import { api, type Me } from "../lib/api";
@@ -13,6 +13,7 @@ const NAV = [
   { to: "/", label: "Home", icon: Home },
   { to: "/projects", label: "Projects", icon: FolderGit2 },
   { to: "/monitoring", label: "Monitoring", icon: Activity },
+  { to: "/backups", label: "Backups", icon: Archive },
   { to: "/databases", label: "Databases", icon: Database },
   { to: "/security", label: "Security", icon: Shield },
   { to: "/settings", label: "Settings", icon: Settings },
@@ -110,13 +111,13 @@ export function Layout({ me }: { me: Me }) {
         {/* mobile bottom bar */}
         <nav
           aria-label="Main mobile"
-          className="fixed inset-x-0 bottom-0 z-30 flex border-t border-[var(--border)] bg-[var(--card)]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden"
+          className="fixed inset-x-0 bottom-0 z-30 flex overflow-x-auto border-t border-[var(--border)] bg-[var(--card)]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden"
         >
           {NAV.map(({ to, label, icon: Icon }) => (
             <Link
               key={to}
               to={to}
-              className={cn("flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 text-[11px]", active(to) ? "text-accent" : "text-[var(--muted)]")}
+              className={cn("flex min-h-14 min-w-16 flex-1 flex-col items-center justify-center gap-0.5 text-[11px]", active(to) ? "text-accent" : "text-[var(--muted)]")}
             >
               <Icon className="size-5" />
               {label}

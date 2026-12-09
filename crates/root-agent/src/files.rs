@@ -19,7 +19,7 @@ fn io(what: &'static str) -> impl Fn(std::io::Error) -> String {
     move |e| format!("{what}: {e}")
 }
 
-fn random_hex(bytes: usize) -> String {
+pub(crate) fn random_hex(bytes: usize) -> String {
     let mut b = vec![0u8; bytes];
     let _ = fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b));
     b.iter().map(|x| format!("{x:02x}")).collect()
@@ -42,7 +42,7 @@ pub enum FileResult {
 }
 
 /// A file the panel wrote into the uploads folder, opened without following links.
-fn open_upload(paths: &Paths, name: &str) -> R<(fs::File, PathBuf)> {
+pub(crate) fn open_upload(paths: &Paths, name: &str) -> R<(fs::File, PathBuf)> {
     let p = paths.uploads.join(name);
     let f = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(&p).map_err(|_| "upload not found".to_string())?;
     if !f.metadata().map(|m| m.is_file()).unwrap_or(false) {

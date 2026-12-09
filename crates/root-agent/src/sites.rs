@@ -68,7 +68,7 @@ impl Paths {
     fn state_file(&self, name: &str) -> PathBuf {
         self.state.join(format!("{name}.json"))
     }
-    fn backup_dir(&self, name: &str) -> PathBuf {
+    pub(crate) fn backup_dir(&self, name: &str) -> PathBuf {
         self.backups.join(name)
     }
 }
@@ -449,7 +449,7 @@ fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-fn parse_stamp(date: &str, time: &str) -> i64 {
+pub(crate) fn parse_stamp(date: &str, time: &str) -> i64 {
     let n = |s: &str| s.parse::<i64>().unwrap_or(0);
     let days = days_from_civil(n(&date[0..4]), n(&date[4..6]) as u32, n(&date[6..8]) as u32);
     days * 86400 + n(&time[0..2]) * 3600 + n(&time[2..4]) * 60 + n(&time[4..6])
@@ -459,7 +459,7 @@ fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
-fn info_for(dir: &Path, file: &str) -> Option<BackupInfo> {
+pub(crate) fn info_for(dir: &Path, file: &str) -> Option<BackupInfo> {
     let meta = fs::symlink_metadata(dir.join(file)).ok()?;
     if !meta.is_file() {
         return None;
@@ -526,8 +526,16 @@ pub fn create_backup(host: &dyn Host, paths: &Paths, name: &str, reason: BackupR
     info_for(&dir, &file).ok_or_else(|| "backup written but unreadable".into())
 }
 
+/// A site name, or the folder of the panel's own backups.
+pub(crate) fn backup_owner(name: &str) -> R<()> {
+    if name == nanopanel_core::backup::PANEL_DIR {
+        return Ok(());
+    }
+    site::site_name(name).map_err(|e| e.to_string())
+}
+
 pub fn list_backups(paths: &Paths, name: &str) -> R<Vec<BackupInfo>> {
-    site::site_name(name).map_err(|e| e.to_string())?;
+    backup_owner(name)?;
     let dir = paths.backup_dir(name);
     let mut v: Vec<BackupInfo> = match fs::read_dir(&dir) {
         Ok(rd) => rd
@@ -542,8 +550,8 @@ pub fn list_backups(paths: &Paths, name: &str) -> R<Vec<BackupInfo>> {
     Ok(v)
 }
 
-fn checked_backup(paths: &Paths, name: &str, file: &str) -> R<PathBuf> {
-    site::site_name(name).map_err(|e| e.to_string())?;
+pub(crate) fn checked_backup(paths: &Paths, name: &str, file: &str) -> R<PathBuf> {
+    backup_owner(name)?;
     site::backup_file_name(file, name).map_err(|e| e.to_string())?;
     let p = paths.backup_dir(name).join(file);
     let m = fs::symlink_metadata(&p).map_err(|_| "backup not found".to_string())?;
@@ -559,10 +567,30 @@ pub fn delete_backup(paths: &Paths, name: &str, file: &str) -> R<String> {
     Ok("Backup deleted.".into())
 }
 
+/// lchown everything below `dir` (links are not followed); gid u32::MAX keeps the group.
+fn chown_tree(host: &dyn Host, dir: &Path, uid: u32, gid: u32) {
+    let mut stack = vec![dir.to_path_buf()];
+    let _ = host.chown(dir, uid, gid);
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&d) else { continue };
+        for e in rd.flatten() {
+            let p = e.path();
+            let _ = host.chown(&p, uid, gid);
+            if fs::symlink_metadata(&p).map(|m| m.is_dir()).unwrap_or(false) {
+                stack.push(p);
+            }
+        }
+    }
+}
+
 pub fn restore_backup(host: &dyn Host, paths: &Paths, name: &str, file: &str) -> R<String> {
     let archive = checked_backup(paths, name, file)?;
     let spec = load_specs(paths).into_iter().find(|s| s.name == name).ok_or("site not found")?;
-    create_backup(host, paths, name, BackupReason::PreRestore)?;
+    // on a new server (disaster recovery) there may be nothing to save yet
+    let had_files = paths.home(name).is_dir();
+    if had_files {
+        create_backup(host, paths, name, BackupReason::PreRestore)?;
+    }
 
     let user = spec.linux_user();
     let staging = paths.home_root.join(format!(".np-restore-{name}"));
@@ -583,13 +611,20 @@ pub fn restore_backup(host: &dyn Host, paths: &Paths, name: &str, file: &str) ->
     let _ = host.run(Prog::Tar, &["--extract", "--gzip", "--file", &a, "--directory", &s, "--wildcards", "np-db/*"]);
     let home = paths.home(name);
     let old = paths.home_root.join(format!(".np-old-{name}-{}", now()));
-    fs::rename(&home, &old).map_err(io("move current files"))?;
+    if had_files {
+        fs::rename(&home, &old).map_err(io("move current files"))?;
+    }
     if let Err(e) = fs::rename(&extracted, &home) {
         let _ = fs::rename(&old, &home);
         let _ = fs::remove_dir_all(&staging);
         return Err(format!("restore failed, nothing was changed: {e}"));
     }
     let _ = fs::remove_dir_all(&old);
+    // user ids differ on another server: the files belong to this site's
+    // user. Groups are kept (the web server groups have fixed ids).
+    if let Some((uid, _)) = host.user_ids(&user) {
+        chown_tree(host, &home, uid, u32::MAX);
+    }
     let dbs = crate::databases::restore_from_backup(host, name, &staging);
     let _ = fs::remove_dir_all(&staging);
     let dbs = dbs.map_err(|e| format!("files were restored, but: {e}"))?;

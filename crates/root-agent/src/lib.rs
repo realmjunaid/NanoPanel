@@ -10,6 +10,7 @@ pub mod files;
 pub mod fsops;
 pub mod host;
 pub mod metrics;
+pub mod remote;
 pub mod sites;
 pub mod testing;
 pub mod usage;
@@ -222,6 +223,30 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
             })
             .await
         }
+        AgentCommand::Remote { dest, op } => {
+            let a = agent.clone();
+            blocking(move || remote::remote(a.host.as_ref(), &a.paths, &dest, &op).unwrap_or_else(|message| AgentResponse::Error { message })).await
+        }
+        AgentCommand::DownloadBackup { name, file } => {
+            let a = agent.clone();
+            blocking(move || match remote::download_backup(a.host.as_ref(), &a.paths, &name, &file) {
+                Ok((file, size)) => AgentResponse::File { file, size },
+                Err(message) => AgentResponse::Error { message },
+            })
+            .await
+        }
+        AgentCommand::PruneBackups { name, keep } => {
+            let a = agent.clone();
+            blocking(move || done(remote::prune_local(&a.paths, &name, keep))).await
+        }
+        AgentCommand::StorePanelBackup { upload, reason } => {
+            let a = agent.clone();
+            blocking(move || match remote::store_panel_backup(&a.paths, &upload, reason) {
+                Ok(backup) => AgentResponse::Backup { backup },
+                Err(message) => AgentResponse::Error { message },
+            })
+            .await
+        }
         other => {
             let _guard = agent.lock.lock().await;
             let a = agent.clone();
@@ -289,6 +314,7 @@ async fn serve_conn(mut stream: UnixStream, agent: Arc<Agent>) {
                 }
                 AgentCommand::InstallWordPress { name, .. } => tracing::info!(name, "agent command: install_wordpress"),
                 AgentCommand::WpCli { name, .. } => tracing::info!(name, "agent command: wp_cli"),
+                AgentCommand::Remote { op, .. } => tracing::info!(?op, "agent command: remote backup (settings not logged)"),
                 AgentCommand::SetEnv { name, vars } => tracing::info!(name, count = vars.len(), "agent command: set_env (values not logged)"),
                 other => tracing::info!(cmd = ?other, "agent command"),
             }

@@ -362,9 +362,20 @@ impl Host for FakeHost {
             }
             Prog::Tar => {
                 let o = std::process::Command::new("tar").args(args).output()?;
-                Ok(CmdOut { ok: o.status.success(), stdout: String::new(), stderr: String::from_utf8_lossy(&o.stderr).into() })
+                Ok(CmdOut { ok: o.status.success(), stdout: String::from_utf8_lossy(&o.stdout).into(), stderr: String::from_utf8_lossy(&o.stderr).into() })
             }
             _ => ok(true),
+        }
+    }
+    fn run_env(&self, prog: Prog, args: &[&str], env: &[(String, String)]) -> std::io::Result<CmdOut> {
+        self.calls.lock().unwrap().push(format!("{prog:?} {}", args.join(" ")));
+        match prog {
+            // the real rclone; tests use its local-folder backend
+            Prog::Rclone => {
+                let o = std::process::Command::new(prog.path()).args(args).env_clear().env("PATH", "/usr/bin:/bin").env("HOME", std::env::temp_dir()).envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str()))).output()?;
+                Ok(CmdOut { ok: o.status.success(), stdout: String::from_utf8_lossy(&o.stdout).into(), stderr: String::from_utf8_lossy(&o.stderr).into() })
+            }
+            _ => self.run(prog, args),
         }
     }
     fn user_ids(&self, user: &str) -> Option<(u32, u32)> {

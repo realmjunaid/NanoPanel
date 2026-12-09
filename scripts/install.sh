@@ -109,6 +109,9 @@ if [ "$WITH_OLS" = 1 ]; then
 fi
 install -d -m 0700 -o root -g root /var/backups/nanopanel /etc/nanopanel/sites
 
+say "Installing rclone (off-server backups to S3, Google Drive or a mounted disk)"
+command -v rclone >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y -qq rclone || warn "rclone not installed: off-server backups will not work"
+
 say "Installing certbot (Let's Encrypt) with automatic renewal"
 if ! command -v certbot >/dev/null; then
   DEBIAN_FRONTEND=noninteractive apt-get install -y -qq certbot python3-certbot-dns-cloudflare
