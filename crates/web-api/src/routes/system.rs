@@ -207,21 +207,6 @@ pub async fn daily_check(st: &AppState) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn lockout_guard() {
-        let r = |l: &[&str], ts: bool| FirewallReq { panel_from: l.iter().map(|s| s.to_string()).collect(), tailscale: ts, extra: vec![] };
-        assert!(locks_out(&r(&[], false), "203.0.113.9").is_none());
-        assert!(locks_out(&r(&["203.0.113.0/24"], false), "203.0.113.9").is_none());
-        assert!(locks_out(&r(&["198.51.100.1"], false), "203.0.113.9").is_some());
-        assert!(locks_out(&r(&["198.51.100.1"], true), "100.101.102.103").is_none());
-        assert!(locks_out(&r(&["198.51.100.1"], false), "127.0.0.1").is_none());
-    }
-}
-
 /// One-click install of OpenLiteSpeed, a PHP version, Python or a Node.js
 /// version (Services page). Audit-logged and reported to Telegram.
 pub async fn install_component(State(st): State<AppState>, user: AuthUser, Json(c): Json<nanopanel_core::protocol::Component>) -> ApiResult<Json<serde_json::Value>> {
@@ -240,4 +225,19 @@ pub async fn install_component(State(st): State<AppState>, user: AuthUser, Json(
     };
     telegram::alert(&st, format!("Installed {what} on the server."));
     Ok(Json(serde_json::json!({ "ok": true, "message": message })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lockout_guard() {
+        let r = |l: &[&str], ts: bool| FirewallReq { panel_from: l.iter().map(|s| s.to_string()).collect(), tailscale: ts, extra: vec![] };
+        assert!(locks_out(&r(&[], false), "203.0.113.9").is_none());
+        assert!(locks_out(&r(&["203.0.113.0/24"], false), "203.0.113.9").is_none());
+        assert!(locks_out(&r(&["198.51.100.1"], false), "203.0.113.9").is_some());
+        assert!(locks_out(&r(&["198.51.100.1"], true), "100.101.102.103").is_none());
+        assert!(locks_out(&r(&["198.51.100.1"], false), "127.0.0.1").is_none());
+    }
 }
