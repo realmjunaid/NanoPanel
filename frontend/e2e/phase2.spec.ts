@@ -59,7 +59,7 @@ test("projects: create static site, domains, backups, restore, delete", async ({
   // settings: delete
   await page.getByRole("tab", { name: "Settings" }).click();
   await page.getByRole("switch").click();
-  await page.getByRole("button", { name: "Save" }).click();
+  await page.locator("form").filter({ has: page.getByRole("switch") }).getByRole("button", { name: "Save" }).click();
   await expect(page.getByText("Settings saved.")).toBeVisible();
   await page.getByRole("button", { name: "Delete e2esite" }).click();
   await page.getByRole("dialog").getByLabel("Type e2esite to confirm").fill("e2esite");
