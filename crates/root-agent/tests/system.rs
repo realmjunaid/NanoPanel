@@ -97,7 +97,7 @@ async fn swap_fail2ban_updates_journal_services() {
 #[tokio::test(flavor = "multi_thread")]
 async fn site_logs_are_rotated_as_the_site_user() {
     let (_d, _a, h, paths) = setup();
-    let spec = SiteSpec { name: "rot".into(), kind: SiteKind::Static, domains: vec!["rot.example.com".into()], www_redirect: false, php: None, upload_mb: 64, max_exec_secs: 60, ssl: false, app: None, limits: None };
+    let spec = SiteSpec { name: "rot".into(), kind: SiteKind::Static, domains: vec!["rot.example.com".into()], www_redirect: false, php: None, upload_mb: 64, max_exec_secs: 60, php_memory_mb: 256, ssl: false, app: None, limits: None };
     sites::apply_site(h.as_ref(), &paths, &spec).unwrap();
     let f = paths.etc.join("logrotate.d/nanopanel-rot");
     let t = std::fs::read_to_string(&f).unwrap();

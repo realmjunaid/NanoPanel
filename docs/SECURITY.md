@@ -198,3 +198,19 @@ inline styles (needed for progress bars).
 - Service control is limited to the fixed service list; the panel cannot
   restart itself from the web (that would cut the request).
 - Unattended-upgrades installs security updates only.
+
+## Redis, clone and staging (Phase 12)
+- Redis listens on localhost only, with the default (passwordless) user
+  turned off. Each project has its own ACL user limited to its key prefix
+  and without dangerous commands, so one site cannot read or flush another
+  site's cache. Key names of other sites can still be seen with SCAN (no
+  values); do not put secrets in key names.
+- Passwords never appear on a command line: the agent's admin password is
+  passed to redis-cli in REDISCLI_AUTH; site passwords reach WordPress
+  through a file written as the site user.
+- Copies read files with tar from the root-owned home folder (links are
+  stored as links, never followed) and prepare them in a root-only folder
+  before handing them to the target user. Files kept on push are read with
+  openat2 without following links.
+- Push to live always takes a backup of the live project first and is
+  audit-logged and reported to Telegram.

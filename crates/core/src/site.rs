@@ -111,6 +111,9 @@ pub struct SiteSpec {
     pub upload_mb: u32,
     /// PHP max_execution_time in seconds (Nginx proxy timeout follows it).
     pub max_exec_secs: u32,
+    /// PHP memory_limit in MB.
+    #[serde(default = "default_php_memory")]
+    pub php_memory_mb: u32,
     /// Serve HTTPS with the Let's Encrypt certificate `np-<name>`; HTTP redirects.
     #[serde(default)]
     pub ssl: bool,
@@ -120,6 +123,10 @@ pub struct SiteSpec {
     /// None means the defaults for the kind.
     #[serde(default)]
     pub limits: Option<crate::limits::ResourceLimits>,
+}
+
+fn default_php_memory() -> u32 {
+    256
 }
 
 impl SiteSpec {
@@ -192,6 +199,9 @@ impl SiteSpec {
         }
         if !(5..=3600).contains(&self.max_exec_secs) {
             return Err(ValidationError::Other("max execution time must be 5-3600 seconds".into()));
+        }
+        if !(32..=4096).contains(&self.php_memory_mb) {
+            return Err(ValidationError::Other("PHP memory limit must be 32-4096 MB".into()));
         }
         Ok(())
     }
@@ -404,6 +414,7 @@ phpIniOverride  {{
   php_admin_value upload_max_filesize {up}M
   php_admin_value post_max_size {up}M
   php_admin_value max_execution_time {exec}
+  php_admin_value memory_limit {mem}M
 }}
 
 rewrite  {{
@@ -422,6 +433,7 @@ rewrite  {{
         lsphp = php.lsphp(),
         up = spec.upload_mb,
         exec = spec.max_exec_secs,
+        mem = spec.php_memory_mb,
     )
 }
 
@@ -492,7 +504,7 @@ mod tests {
             www_redirect: true,
             php: kind.is_php().then_some(PhpVersion::Php83),
             upload_mb: 64,
-            max_exec_secs: 120,
+            max_exec_secs: 120, php_memory_mb: 256,
             ssl: false,
             app: None,
             limits: None,
@@ -606,7 +618,7 @@ mod ssl_tests {
             www_redirect: www,
             php: None,
             upload_mb: 64,
-            max_exec_secs: 60,
+            max_exec_secs: 60, php_memory_mb: 256,
             ssl,
             app: None,
             limits: None,

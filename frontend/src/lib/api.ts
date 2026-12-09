@@ -94,7 +94,8 @@ export type PhpVersion = "7.4" | "8.0" | "8.1" | "8.2" | "8.3" | "8.4";
 export interface DomainView { domain: string; primary: boolean }
 export interface Site {
   name: string; kind: SiteKind; kind_label: string; php: PhpVersion | null; www_redirect: boolean;
-  upload_mb: number; max_exec_secs: number; primary_domain: string; domains: DomainView[];
+  upload_mb: number; max_exec_secs: number; php_memory_mb: number; redis: boolean; staging_of: string | null; stagings: string[];
+  primary_domain: string; domains: DomainView[];
   linux_user: string; home: string; created_at: number; ssl: boolean; cert_expires_at: number | null;
   app: AppSpec | null;
   limits: ResourceLimits;
@@ -178,3 +179,7 @@ export interface UpdatesStatus {
   reboot_required: boolean; reboot_packages: string[]; checked_at: number | null;
 }
 export interface JournalStatus { disk_bytes: number; max_mb: number | null }
+
+// Phase 12: Redis, clone and staging
+export interface RedisStatus { installed: boolean; configured: boolean; running: boolean; max_mb: number | null; used_bytes: number | null; version: string | null; sites: string[] }
+export interface SiteRedis { enabled: boolean; host: string; port: number; username: string; prefix: string; wordpress: boolean; password: string | null; message?: string }

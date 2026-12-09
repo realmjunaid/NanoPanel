@@ -20,7 +20,7 @@ fn spec(name: &str, kind: SiteKind) -> SiteSpec {
         www_redirect: false,
         php: kind.is_php().then_some(PhpVersion::Php83),
         upload_mb: 64,
-        max_exec_secs: 60,
+        max_exec_secs: 60, php_memory_mb: 256,
         ssl: false,
         app: None,
         limits: None,

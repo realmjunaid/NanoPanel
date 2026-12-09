@@ -20,7 +20,7 @@ fn first_line(s: &str) -> String {
 }
 
 /// Write a root-owned config file atomically.
-fn write_conf(p: &Path, text: &str, mode: u32) -> R<()> {
+pub(crate) fn write_conf(p: &Path, text: &str, mode: u32) -> R<()> {
     if let Some(d) = p.parent() {
         fs::create_dir_all(d).map_err(io("config folder"))?;
     }
@@ -37,7 +37,7 @@ fn write_conf(p: &Path, text: &str, mode: u32) -> R<()> {
     fs::rename(&tmp, p).map_err(io("write config"))
 }
 
-fn run_ok(host: &dyn Host, prog: Prog, args: &[&str], what: &str) -> R<String> {
+pub(crate) fn run_ok(host: &dyn Host, prog: Prog, args: &[&str], what: &str) -> R<String> {
     let o = host.run(prog, args).map_err(|e| format!("{what}: {e}"))?;
     if !o.ok {
         return Err(format!("{what} failed: {}", first_line(if o.stderr.trim().is_empty() { &o.stdout } else { &o.stderr })));

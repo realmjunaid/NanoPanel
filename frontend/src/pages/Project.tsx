@@ -12,6 +12,7 @@ import { CronTab, EnvFileTab, FilesTab, LogsTab, type LogSel } from "./Files";
 import { Resources } from "./Resources";
 import { SiteBackupSchedule, SiteRemoteBackups, UploadBackupButton } from "./Backups";
 import { DatabaseTab, WordPressTab } from "./Databases";
+import { CopyCard, RedisCard, StagingBanner } from "./ProjectExtras";
 
 type Tab = "Overview" | "WordPress" | "Deploy" | "Environment" | "Files" | "Cron" | "Logs" | "Domains" | "Database" | "Resources" | "Backups" | "Settings";
 function tabsFor(site: Site): Tab[] {
@@ -233,9 +234,12 @@ function Settings({ site }: { site: Site }) {
   const ws = useQuery({ queryKey: ["webstack"], queryFn: () => api.get<WebStackResp>("/server/webstack"), enabled: !!site.php });
   const [www, setWww] = useState(site.www_redirect);
   const [php, setPhp] = useState<PhpVersion | null>(site.php);
+  const [upload, setUpload] = useState(site.upload_mb);
+  const [exec, setExec] = useState(site.max_exec_secs);
+  const [mem, setMem] = useState(site.php_memory_mb);
   const [del, setDel] = useState(false);
   const save = useMutation({
-    mutationFn: () => api.put<Site>(`/sites/${site.name}/settings`, { www_redirect: www, php }),
+    mutationFn: () => api.put<Site>(`/sites/${site.name}/settings`, { www_redirect: www, php, upload_mb: upload, max_exec_secs: exec, ...(site.php ? { php_memory_mb: mem } : {}) }),
     onSuccess: (s) => { qc.setQueryData(["site", site.name], s); toast("ok", "Settings saved."); },
   });
   const remove = useMutation({
@@ -256,10 +260,25 @@ function Settings({ site }: { site: Site }) {
               </Select>
             </Field>
           )}
+          <div className="grid gap-3 sm:grid-cols-3">
+            <Field label="Upload limit (MB)" htmlFor="set-upload" help={site.php ? "Also PHP post and upload size." : undefined}>
+              <Input id="set-upload" type="number" min={1} max={2048} value={upload} onChange={(e) => setUpload(Number(e.target.value))} />
+            </Field>
+            <Field label="Time limit (seconds)" htmlFor="set-exec" help={site.php ? "PHP max_execution_time." : "Proxy timeout."}>
+              <Input id="set-exec" type="number" min={5} max={3600} value={exec} onChange={(e) => setExec(Number(e.target.value))} />
+            </Field>
+            {site.php && (
+              <Field label="PHP memory (MB)" htmlFor="set-mem" help="memory_limit per request.">
+                <Input id="set-mem" type="number" min={32} max={4096} value={mem} onChange={(e) => setMem(Number(e.target.value))} />
+              </Field>
+            )}
+          </div>
           {save.error && <ErrorBox error={save.error} />}
           <Button type="submit" loading={save.isPending}>Save</Button>
         </form>
       </Card>}
+      {site.kind !== "bot" && <RedisCard site={site} />}
+      <CopyCard site={site} />
       <Card className="border-red-500/30">
         <CardTitle>Delete project</CardTitle>
         <p className="mb-4 text-sm text-[var(--muted)]">Removes the site config, its Linux user and all files. A backup is taken first and kept.</p>
@@ -289,6 +308,7 @@ export function ProjectPage({ name }: { name: string }) {
           <p className="truncate text-sm text-[var(--muted)]">{site.primary_domain ? `${site.primary_domain} · ` : ""}{site.kind_label}</p>
         </div>
       </div>
+      <StagingBanner site={site} />
       <div className="mb-6 flex gap-1 overflow-x-auto border-b border-[var(--border)]" role="tablist">
         {tabsFor(site).map((t) => (
           <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)}
@@ -314,7 +334,7 @@ export function ProjectPage({ name }: { name: string }) {
           <SiteRemoteBackups site={site} />
         </div>
       )}
-      {tab === "Settings" && <Settings key={site.name + site.www_redirect + site.php + JSON.stringify(site.app)} site={site} />}
+      {tab === "Settings" && <Settings key={[site.name, site.www_redirect, site.php, site.upload_mb, site.max_exec_secs, site.php_memory_mb, JSON.stringify(site.app)].join("|")} site={site} />}
     </>
   );
 }

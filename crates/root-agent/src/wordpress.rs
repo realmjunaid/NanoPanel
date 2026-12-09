@@ -251,3 +251,10 @@ pub fn cli(host: &dyn Host, paths: &Paths, name: &str, action: &WpAction) -> R<S
 pub fn wp_config_exists(paths: &Paths, spec: &SiteSpec) -> bool {
     Path::new(&paths.home_root.join(spec.linux_user()).join(spec.kind.docroot()).join("wp-config.php")).exists()
 }
+
+/// Run WP-CLI for a WordPress site; returns (ok, last lines of output).
+pub(crate) fn wp_run(host: &dyn Host, paths: &Paths, name: &str, args: &[&str]) -> R<(bool, String)> {
+    let spec = spec_of(paths, name)?;
+    let (ok, out) = wp(host, paths, &spec, args, None)?;
+    Ok((ok, last_lines(&out, 4)))
+}

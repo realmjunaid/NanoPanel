@@ -33,7 +33,7 @@ fn node_spec(name: &str, port: u16, start: &str) -> SiteSpec {
         www_redirect: false,
         php: None,
         upload_mb: 64,
-        max_exec_secs: 60,
+        max_exec_secs: 60, php_memory_mb: 256,
         ssl: false,
         app: Some(AppSpec {
             node: Some(NodeVersion::V22),
@@ -224,7 +224,7 @@ async fn python_bot_runs_in_venv() {
         www_redirect: false,
         php: None,
         upload_mb: 64,
-        max_exec_secs: 60,
+        max_exec_secs: 60, php_memory_mb: 256,
         ssl: false,
         app: Some(AppSpec {
             node: None,

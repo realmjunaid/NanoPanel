@@ -39,6 +39,8 @@ pub enum Prog {
     Swapoff,
     Sysctl,
     UnattendedUpgrade,
+    RedisCli,
+    Cp,
 }
 
 impl Prog {
@@ -74,6 +76,8 @@ impl Prog {
             Prog::Swapoff => "/usr/sbin/swapoff",
             Prog::Sysctl => "/usr/sbin/sysctl",
             Prog::UnattendedUpgrade => "/usr/bin/unattended-upgrade",
+            Prog::RedisCli => "/usr/bin/redis-cli",
+            Prog::Cp => "/usr/bin/cp",
         }
     }
 }

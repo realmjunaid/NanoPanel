@@ -267,7 +267,7 @@ backend could be tested here), rclone from Ubuntu's repository (1.60).
   for unattended-upgrades (security only). Daily Telegram alert when
   security updates wait and automatic updates are off, or a reboot is needed.
 - Journal size limit (journald drop-in) with "clean up now" (vacuum).
-- Project logs rotate daily, 14 kept, compressed, as the project user.
+- Project logs rotate weekly (or at 50 MB), 8 kept, compressed, as the project user.
 - Services: reload or restart Nginx, OpenLiteSpeed, MariaDB, PostgreSQL
   (the panel itself only from SSH).
 - install.sh installs ufw, fail2ban and unattended-upgrades but turns
@@ -278,3 +278,33 @@ backend could be tested here), rclone from Ubuntu's repository (1.60).
 
 Needs a real VPS: real ufw/fail2ban/apt/journalctl output and behaviour,
 swapon on the real filesystem (btrfs/ZFS need extra steps).
+
+## Phase 12: done (2026-12-09)
+- Project settings: upload limit (Nginx and PHP post/upload size), time
+  limit (PHP max_execution_time, Nginx proxy timeout) and PHP memory_limit.
+- Redis (Server page): installed on demand, localhost only, memory cap with
+  LRU eviction. The default user is off; the agent keeps an admin user
+  whose password is in a root-only file and passes it to redis-cli in the
+  environment. Each project gets its own ACL user (`np_<name>`) that can
+  only use keys and channels starting with `np_<name>:`, with dangerous
+  commands (FLUSHALL, KEYS, CONFIG, ...) blocked. Only the SHA-256 of the
+  password is in the ACL file; the password is encrypted in the panel.
+- WordPress: turning Redis on writes a marked block into wp-config.php (as
+  the site user) and turns on the Redis Object Cache plugin with selective
+  flush. Other projects get the connection details.
+- Copy a project (static, WordPress, Laravel): new Linux user, files, and
+  every database under a new name with a new password; wp-config.php /
+  .env point to the copy's database; WordPress addresses are rewritten with
+  search-replace; Redis settings of the source are never carried over.
+- Staging: one click makes `<name>stg` at `staging.<domain>`. "Push to
+  live" (type the live name) backs up live first, replaces its files and
+  databases with the staging copy's, keeps live's wp-config.php / .env,
+  rewrites addresses and flushes the cache.
+- Tests: ACL rendering, wp-config and .env edits, a real Redis server
+  (a site cannot read another site's keys, FLUSHALL refused, removed users
+  lose their keys), clone and push with real MariaDB (data, grants, kept
+  .env, links not followed), API flow, Playwright.
+
+Needs a real VPS: Ubuntu's redis-server package and its systemd unit,
+the Redis Object Cache plugin download, WordPress search-replace on a real
+site.

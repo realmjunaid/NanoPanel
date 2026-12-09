@@ -69,7 +69,7 @@ pub fn server_status(host: &dyn Host) -> DbServer {
     }
 }
 
-fn require_running(host: &dyn Host) -> R<()> {
+pub(crate) fn require_running(host: &dyn Host) -> R<()> {
     let s = server_status(host);
     if !s.installed {
         return Err("MariaDB is not installed. Install it on the Databases page.".into());
@@ -361,6 +361,34 @@ pub fn dump_for_backup(host: &dyn Host, site: &str, dir: &Path) -> R<usize> {
     Ok(names.len())
 }
 
+/// Load a `.sql.gz` dump into database `name` (created if missing), as
+/// root limited to that one database with --one-database.
+pub fn load_dump(host: &dyn Host, name: &str, gz: &Path, scratch: &Path) -> R<()> {
+    let plain = scratch.join(format!("{name}.load.sql"));
+    let o = host.run_io(Prog::Gzip, &["-dc"], Input::File(gz), Some(&plain)).map_err(io("gzip"))?;
+    if !o.ok {
+        let _ = fs::remove_file(&plain);
+        return Err(format!("could not read the dump of {name}"));
+    }
+    sql(host, &format!("CREATE DATABASE IF NOT EXISTS {} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;", ident(name)))?;
+    // --one-database only honours a database given as the last argument
+    let mut args = ROOT_ARGS.to_vec();
+    args.extend(["--one-database", "--max-allowed-packet=512M", name]);
+    let o = host.run_io(Prog::Mariadb, &args, Input::File(&plain), None).map_err(io("mariadb"));
+    let _ = fs::remove_file(&plain);
+    let o = o?;
+    if !o.ok {
+        return Err(format!("loading database {name} failed: {}", first_line(&o.stderr)));
+    }
+    Ok(())
+}
+
+/// Empty a database (drop and create it again; its user's grant stays).
+pub fn recreate(host: &dyn Host, name: &str) -> R<()> {
+    sql(host, &format!("DROP DATABASE IF EXISTS {d}; CREATE DATABASE {d} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;", d = ident(name)))?;
+    Ok(())
+}
+
 /// After a site restore: load np-db/<db>.sql.gz dumps back (as root, limited
 /// to that one database with --one-database).
 pub fn restore_from_backup(host: &dyn Host, site: &str, dir: &Path) -> R<usize> {
@@ -374,20 +402,7 @@ pub fn restore_from_backup(host: &dyn Host, site: &str, dir: &Path) -> R<usize> 
         if db::db_name(site, name).is_err() || !e.file_type().map(|t| t.is_file()).unwrap_or(false) {
             continue;
         }
-        let plain = d.join(format!("{name}.sql"));
-        let o = host.run_io(Prog::Gzip, &["-dc"], Input::File(&e.path()), Some(&plain)).map_err(io("gzip"))?;
-        if !o.ok {
-            return Err(format!("could not read the dump of {name}"));
-        }
-        sql(host, &format!("CREATE DATABASE IF NOT EXISTS {} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;", ident(name)))?;
-        // --one-database only honours a database given as the last argument
-        let mut args = ROOT_ARGS.to_vec();
-        args.extend(["--one-database", "--max-allowed-packet=512M", name]);
-        let o = host.run_io(Prog::Mariadb, &args, Input::File(&plain), None).map_err(io("mariadb"))?;
-        let _ = fs::remove_file(&plain);
-        if !o.ok {
-            return Err(format!("restoring database {name} failed: {}", first_line(&o.stderr)));
-        }
+        load_dump(host, name, &e.path(), &d)?;
         n += 1;
     }
     Ok(n)

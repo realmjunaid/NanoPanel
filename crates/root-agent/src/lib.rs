@@ -5,11 +5,13 @@
 //! separate arguments, never through a shell.
 
 pub mod apps;
+pub mod clone;
 pub mod databases;
 pub mod files;
 pub mod fsops;
 pub mod host;
 pub mod metrics;
+pub mod redis;
 pub mod remote;
 pub mod sites;
 pub mod system;
@@ -252,6 +254,10 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
             })
             .await
         }
+        AgentCommand::RedisStatus => {
+            let a = agent.clone();
+            blocking(move || AgentResponse::Redis { info: redis::status(a.host.as_ref(), &a.paths) }).await
+        }
         AgentCommand::Unban { jail, ip } => {
             let a = agent.clone();
             blocking(move || done(system::unban(a.host.as_ref(), &jail, &ip))).await
@@ -328,6 +334,10 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
                     },
                     AgentCommand::SetAutoUpdates { enabled } => done(system::set_auto_updates(h, p, enabled)),
                     AgentCommand::SetJournal { max_mb, vacuum } => done(system::set_journal(h, p, max_mb, vacuum)),
+                    AgentCommand::SetupRedis { max_mb } => done(redis::setup(h, p, max_mb)),
+                    AgentCommand::SetRedisSite { site, password_hash } => done(redis::set_site(h, p, &site, password_hash.as_deref())),
+                    AgentCommand::WpRedis { site, password } => done(redis::wp_redis(h, p, &site, password.as_deref())),
+                    AgentCommand::CloneSite { from, to, dbs, mode } => done(clone::clone_site(h, p, &from, &to, &dbs, mode)),
                     AgentCommand::ServiceControl { service, action } => done(system::service_control(h, service, action)),
                     _ => AgentResponse::Error { message: "unsupported".into() },
                 }

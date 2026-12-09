@@ -31,7 +31,7 @@ fn now() -> i64 {
 }
 
 /// 24 letters and digits.
-fn gen_password() -> String {
+pub(crate) fn gen_password() -> String {
     use rand::Rng;
     const SET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
     let mut r = rand::rngs::OsRng;

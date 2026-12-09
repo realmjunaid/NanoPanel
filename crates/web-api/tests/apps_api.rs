@@ -111,8 +111,13 @@ fn zip(files: &[(&str, &str)]) -> Vec<u8> {
     z.finish().unwrap().into_inner()
 }
 
+/// Every test panel hands out app ports from 20000: tests that start real
+/// servers take turns.
+static PORTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tokio::test(flavor = "multi_thread")]
 async fn node_app_through_the_api() {
+    let _ports = PORTS.lock().await;
     let t = T::new().await;
     // shell tricks are refused up front
     let (s, v) = t.call("POST", "/api/sites", Some(json!({"name": "api1", "kind": "node", "domain": "api.example.com",
@@ -294,6 +299,7 @@ async fn fake_github(zip_body: Vec<u8>) -> String {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn github_deploys() {
+    let _ports = PORTS.lock().await;
     let server = "require('http').createServer((q,r)=>r.end('gh')).listen(+process.env.PORT,'127.0.0.1')";
     // GitHub zipballs have one top folder
     let gh = fake_github(zip(&[("octocat-app-2222222/server.js", server)])).await;

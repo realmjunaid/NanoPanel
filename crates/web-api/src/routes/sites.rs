@@ -26,6 +26,13 @@ pub struct SiteView {
     pub www_redirect: bool,
     pub upload_mb: u32,
     pub max_exec_secs: u32,
+    pub php_memory_mb: u32,
+    /// Redis access is set up for this project.
+    pub redis: bool,
+    /// For a staging copy: the live project's name.
+    pub staging_of: Option<String>,
+    /// Staging copies made from this project.
+    pub stagings: Vec<String>,
     pub primary_domain: String,
     pub domains: Vec<DomainView>,
     pub linux_user: String,
@@ -52,6 +59,9 @@ struct SiteRow {
     www_redirect: bool,
     upload_mb: i64,
     max_exec_secs: i64,
+    php_memory_mb: i64,
+    redis_enc: Option<Vec<u8>>,
+    staging_of: Option<i64>,
     created_at: i64,
     ssl: bool,
     cert_expires_at: Option<i64>,
@@ -67,10 +77,10 @@ fn parse_php(s: &Option<String>) -> Result<Option<PhpVersion>, ApiError> {
         .map(|v| serde_json::from_value(serde_json::Value::String(v.clone())).map_err(|_| ApiError::internal("bad php in db")))
         .transpose()
 }
-fn kind_str(k: SiteKind) -> String {
+pub(crate) fn kind_str(k: SiteKind) -> String {
     serde_json::to_value(k).unwrap().as_str().unwrap().to_string()
 }
-fn php_str(p: Option<PhpVersion>) -> Option<String> {
+pub(crate) fn php_str(p: Option<PhpVersion>) -> Option<String> {
     p.map(|v| v.label().to_string())
 }
 
@@ -84,7 +94,7 @@ pub(crate) fn spec_pub(v: &SiteView) -> SiteSpec {
 
 async fn load(st: &AppState, name: &str) -> ApiResult<(i64, SiteView)> {
     site::site_name(name).map_err(|_| ApiError::not_found())?;
-    let row: SiteRow = sqlx::query_as("SELECT id, name, kind, php_version, www_redirect, upload_mb, max_exec_secs, created_at, ssl, cert_expires_at, app_json, limits_json FROM sites WHERE name = ?")
+    let row: SiteRow = sqlx::query_as("SELECT id, name, kind, php_version, www_redirect, upload_mb, max_exec_secs, php_memory_mb, redis_enc, staging_of, created_at, ssl, cert_expires_at, app_json, limits_json FROM sites WHERE name = ?")
         .bind(name)
         .fetch_optional(&st.db)
         .await?
@@ -94,6 +104,11 @@ async fn load(st: &AppState, name: &str) -> ApiResult<(i64, SiteView)> {
         .fetch_all(&st.db)
         .await?;
     let kind = parse_kind(&row.kind)?;
+    let staging_of: Option<(String,)> = match row.staging_of {
+        Some(pid) => sqlx::query_as("SELECT name FROM sites WHERE id = ?").bind(pid).fetch_optional(&st.db).await?,
+        None => None,
+    };
+    let stagings: Vec<(String,)> = sqlx::query_as("SELECT name FROM sites WHERE staging_of = ? ORDER BY name").bind(row.id).fetch_all(&st.db).await?;
     let view = SiteView {
         linux_user: site::linux_user_for(&row.name),
         home: format!("{}/{}", site::HOME_ROOT, site::linux_user_for(&row.name)),
@@ -104,6 +119,10 @@ async fn load(st: &AppState, name: &str) -> ApiResult<(i64, SiteView)> {
         www_redirect: row.www_redirect,
         upload_mb: row.upload_mb as u32,
         max_exec_secs: row.max_exec_secs as u32,
+        php_memory_mb: row.php_memory_mb as u32,
+        redis: row.redis_enc.is_some(),
+        staging_of: staging_of.map(|x| x.0),
+        stagings: stagings.into_iter().map(|x| x.0).collect(),
         primary_domain: doms.first().map(|d| d.0.clone()).unwrap_or_default(),
         domains: doms.into_iter().map(|(domain, primary)| DomainView { domain, primary }).collect(),
         created_at: row.created_at,
@@ -118,7 +137,7 @@ async fn load(st: &AppState, name: &str) -> ApiResult<(i64, SiteView)> {
     Ok((row.id, view))
 }
 
-fn spec_of(v: &SiteView) -> SiteSpec {
+pub(crate) fn spec_of(v: &SiteView) -> SiteSpec {
     SiteSpec {
         name: v.name.clone(),
         kind: v.kind,
@@ -126,7 +145,7 @@ fn spec_of(v: &SiteView) -> SiteSpec {
         www_redirect: v.www_redirect,
         php: v.php,
         upload_mb: v.upload_mb,
-        max_exec_secs: v.max_exec_secs,
+        max_exec_secs: v.max_exec_secs, php_memory_mb: v.php_memory_mb,
         ssl: v.ssl,
         app: v.app.clone(),
         limits: Some(v.limits.clone()),
@@ -134,7 +153,7 @@ fn spec_of(v: &SiteView) -> SiteSpec {
 }
 
 /// Check that no other site uses any host of `spec` (including www aliases).
-async fn check_domains_free(st: &AppState, spec: &SiteSpec) -> ApiResult<()> {
+pub(crate) async fn check_domains_free(st: &AppState, spec: &SiteSpec) -> ApiResult<()> {
     let names: Vec<(String,)> = sqlx::query_as("SELECT name FROM sites WHERE name != ?").bind(&spec.name).fetch_all(&st.db).await?;
     for (n,) in names {
         let (_, other) = load(st, &n).await?;
@@ -256,7 +275,7 @@ pub async fn create(State(st): State<AppState>, user: AuthUser, Json(req): Json<
         www_redirect: req.www_redirect && req.kind.is_web(),
         php: if req.kind.is_php() { Some(req.php.unwrap_or(PhpVersion::Php83)) } else { None },
         upload_mb: 64,
-        max_exec_secs: if req.kind.is_php() { 120 } else { 60 },
+        max_exec_secs: if req.kind.is_php() { 120 } else { 60 }, php_memory_mb: 256,
         ssl: false,
         app,
         limits: Some(ResourceLimits::default_for(req.kind)),
@@ -313,6 +332,13 @@ pub async fn create(State(st): State<AppState>, user: AuthUser, Json(req): Json<
 pub struct SettingsReq {
     pub www_redirect: bool,
     pub php: Option<PhpVersion>,
+    /// Upload limit (Nginx and PHP), MB.
+    #[serde(default)]
+    pub upload_mb: Option<u32>,
+    #[serde(default)]
+    pub max_exec_secs: Option<u32>,
+    #[serde(default)]
+    pub php_memory_mb: Option<u32>,
 }
 
 pub async fn update_settings(State(st): State<AppState>, user: AuthUser, Path(name): Path<String>, Json(req): Json<SettingsReq>) -> ApiResult<Json<SiteView>> {
@@ -321,18 +347,30 @@ pub async fn update_settings(State(st): State<AppState>, user: AuthUser, Path(na
     spec.www_redirect = req.www_redirect;
     if spec.kind.is_php() {
         spec.php = Some(req.php.ok_or_else(|| ApiError::bad_request("choose a PHP version"))?);
+        if let Some(m) = req.php_memory_mb {
+            spec.php_memory_mb = m;
+        }
+    }
+    if let Some(u) = req.upload_mb {
+        spec.upload_mb = u;
+    }
+    if let Some(t) = req.max_exec_secs {
+        spec.max_exec_secs = t;
     }
     spec.validate()?;
     check_domains_free(&st, &spec).await?;
     apply(&st, &spec).await?;
-    sqlx::query("UPDATE sites SET www_redirect = ?, php_version = ?, updated_at = ? WHERE id = ?")
+    sqlx::query("UPDATE sites SET www_redirect = ?, php_version = ?, upload_mb = ?, max_exec_secs = ?, php_memory_mb = ?, updated_at = ? WHERE id = ?")
         .bind(spec.www_redirect)
         .bind(php_str(spec.php))
+        .bind(spec.upload_mb as i64)
+        .bind(spec.max_exec_secs as i64)
+        .bind(spec.php_memory_mb as i64)
         .bind(now())
         .bind(id)
         .execute(&st.db)
         .await?;
-    audit::record(&st.db, Entry { actor: &user.username, action: "site.settings", target: &name, ip: &user.ip, ok: true, detail: &format!("www_redirect={} php={:?}", spec.www_redirect, php_str(spec.php)) }).await;
+    audit::record(&st.db, Entry { actor: &user.username, action: "site.settings", target: &name, ip: &user.ip, ok: true, detail: &format!("www_redirect={} php={:?} upload={}MB exec={}s memory={}MB", spec.www_redirect, php_str(spec.php), spec.upload_mb, spec.max_exec_secs, spec.php_memory_mb) }).await;
     if spec.ssl {
         crate::routes::ssl::refresh_cert_in_background(&st, &name, &user.username);
     }

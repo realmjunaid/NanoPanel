@@ -2,9 +2,9 @@
 // restarting the services the panel manages.
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Ban, BrickWall, HardDrive, Plus, RefreshCw, RotateCw, ScrollText, ServerCog, ShieldAlert, Trash2 } from "lucide-react";
+import { Ban, BrickWall, Database, HardDrive, Plus, RefreshCw, RotateCw, ScrollText, ServerCog, ShieldAlert, Trash2 } from "lucide-react";
 import {
-  api, type Fail2banStatus, type FirewallReq, type FirewallView, type JournalStatus, type Msg, type OpenPort, type ServicesResp,
+  api, type Fail2banStatus, type FirewallReq, type FirewallView, type JournalStatus, type Msg, type OpenPort, type RedisStatus, type ServicesResp,
   type SwapStatus, type UpdatesStatus,
 } from "../lib/api";
 import { Badge, Button, Card, CardTitle, Dialog, ErrorBox, Field, Input, Select, Skeleton, Toggle, useToast } from "../components/ui";
@@ -255,6 +255,37 @@ function ServicesCard() {
   );
 }
 
+function RedisServerCard() {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const q = useQuery({ queryKey: ["redis"], queryFn: () => api.get<RedisStatus>("/server/redis") });
+  const [mb, setMb] = useState(128);
+  useEffect(() => { if (q.data?.max_mb) setMb(q.data.max_mb); }, [q.data]);
+  const setup = useMutation({
+    mutationFn: () => api.post<RedisStatus>("/server/redis/setup", { max_mb: mb }),
+    onSuccess: (v) => { qc.setQueryData(["redis"], v); toast("ok", "Redis is ready."); },
+  });
+  return (
+    <Card>
+      <CardTitle icon={<Database className="size-5" />} action={q.data && (q.data.running ? <Badge tone="green">Running</Badge> : q.data.configured ? <Badge tone="red">Not running</Badge> : <Badge>Not set up</Badge>)}>Redis</CardTitle>
+      <Loading q={q}>{(v) => (
+        <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); setup.mutate(); }} data-testid="redis-server">
+          <p className="text-sm text-[var(--muted)]">
+            A cache shared by projects, each with its own login and key prefix. Localhost only.
+            {v.version ? ` Version ${v.version}.` : ""}{v.used_bytes != null ? ` Using ${formatBytes(v.used_bytes)}.` : ""}
+            {v.sites.length ? ` Used by: ${v.sites.join(", ")}.` : ""}
+          </p>
+          <Field label="Memory for Redis (MB)" htmlFor="redis-mb" help="When full, the least used keys are dropped.">
+            <Input id="redis-mb" type="number" min={32} max={16384} value={mb} onChange={(e) => setMb(Number(e.target.value))} />
+          </Field>
+          {setup.error && <ErrorBox error={setup.error} />}
+          <Button type="submit" loading={setup.isPending}>{v.configured ? "Save" : v.installed ? "Set up Redis" : "Install and set up Redis"}</Button>
+        </form>
+      )}</Loading>
+    </Card>
+  );
+}
+
 export function ServerPage() {
   return (
     <div className="space-y-6">
@@ -264,6 +295,7 @@ export function ServerPage() {
         <div className="space-y-6"><Fail2banCard /><UpdatesCard /></div>
         <SwapCard />
         <JournalCard />
+        <RedisServerCard />
         <ServicesCard />
       </div>
     </div>

@@ -406,6 +406,7 @@ pub fn remove_site(host: &dyn Host, paths: &Paths, name: &str) -> R<String> {
     }
     crate::files::remove_cron(host, paths, name);
     crate::databases::drop_all(host, name);
+    crate::redis::forget_site(host, paths, name);
     let user = spec.linux_user();
     let _ = host.run(Prog::Pkill, &["-KILL", "-u", &user]);
     if host.user_ids(&user).is_some() {

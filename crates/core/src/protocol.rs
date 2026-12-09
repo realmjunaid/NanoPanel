@@ -98,6 +98,16 @@ pub enum AgentCommand {
     JournalStatus,
     SetJournal { max_mb: u32, vacuum: bool },
     ServiceControl { service: ManagedService, action: crate::system::ServiceAction },
+    // Phase 12: Redis, clone and staging
+    RedisStatus,
+    /// Install Redis if needed and put NanoPanel's settings in place.
+    SetupRedis { max_mb: u32 },
+    /// Give a site a Redis user (SHA-256 of its password) or remove it (None).
+    SetRedisSite { site: String, password_hash: Option<String> },
+    /// Point WordPress at Redis (object cache plugin) or turn it off (None).
+    WpRedis { site: String, password: Option<String> },
+    /// Copy a site's files and databases (see `clone::CloneMode`).
+    CloneSite { from: String, to: SiteSpec, dbs: Vec<crate::clone::DbCopy>, mode: crate::clone::CloneMode },
     /// Off-server copies through rclone, encrypted with age.
     Remote { dest: crate::backup::RemoteDest, op: crate::backup::RemoteOp },
     /// Get or renew the Let's Encrypt certificate for every host of the site,
@@ -291,6 +301,9 @@ impl AgentCommand {
             | AgentCommand::Unban { .. } | AgentCommand::SetAutoUpdates { .. } => 30,
             AgentCommand::SetFirewall { .. } | AgentCommand::SetJournal { .. } | AgentCommand::ServiceControl { .. } => 120,
             AgentCommand::SetSwap { .. } => 600,
+            AgentCommand::RedisStatus | AgentCommand::SetRedisSite { .. } => 30,
+            AgentCommand::SetupRedis { .. } | AgentCommand::WpRedis { .. } => 900,
+            AgentCommand::CloneSite { .. } => 6 * 3600,
             AgentCommand::SetupFail2ban { .. } | AgentCommand::UpdatesStatus { .. } => 900,
             AgentCommand::Remote { op, .. } => match op {
                 crate::backup::RemoteOp::Upload { .. } | crate::backup::RemoteOp::Download { .. } | crate::backup::RemoteOp::Verify { .. } => 6 * 3600,
@@ -374,6 +387,7 @@ pub enum AgentResponse {
     Swap { info: crate::system::SwapStatus },
     Updates { info: crate::system::UpdatesStatus },
     Journal { info: crate::system::JournalStatus },
+    Redis { info: crate::redis::RedisStatus },
     DbServer { server: DbServer },
     Databases { dbs: Vec<DbInfo> },
     Tables { tables: Vec<TableInfo> },

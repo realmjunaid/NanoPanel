@@ -3,12 +3,14 @@
 
 pub mod app;
 pub mod backup;
+pub mod clone;
 pub mod cron;
 pub mod db;
 pub mod files;
 pub mod git;
 pub mod limits;
 pub mod protocol;
+pub mod redis;
 pub mod site;
 pub mod system;
 pub mod validate;
