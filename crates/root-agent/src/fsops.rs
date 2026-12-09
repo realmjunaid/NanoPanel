@@ -518,3 +518,64 @@ pub fn helper_main(args: &[String]) -> i32 {
         }
     }
 }
+
+/// Root writes a file inside a folder that a site user controls (for
+/// example wp-config.php at install). Every step stays below `root` and
+/// refuses symlinks, so a planted link cannot point the write elsewhere.
+pub(crate) fn write_beneath(root: &Path, rel: &str, content: &str, mode: u32) -> std::io::Result<()> {
+    let rc = CString::new(root.as_os_str().as_bytes()).map_err(|_| std::io::Error::from_raw_os_error(libc::EINVAL))?;
+    let fd = unsafe { libc::open(rc.as_ptr(), libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_RDONLY) };
+    if fd < 0 {
+        return Err(errno());
+    }
+    let root_fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    let (dir, name) = match rel.rsplit_once('/') {
+        Some((d, n)) => (d, n),
+        None => ("", rel),
+    };
+    if name.is_empty() || name.starts_with('.') || name.contains('\0') {
+        return Err(std::io::Error::from_raw_os_error(libc::EINVAL));
+    }
+    let dir_fd = open_beneath(root_fd.as_raw_fd(), dir, libc::O_DIRECTORY | libc::O_RDONLY, 0)?;
+    let tmp = format!(".{name}.np-tmp");
+    let tmp_c = CString::new(tmp.as_str()).map_err(|_| std::io::Error::from_raw_os_error(libc::EINVAL))?;
+    let name_c = CString::new(name).map_err(|_| std::io::Error::from_raw_os_error(libc::EINVAL))?;
+    unsafe { libc::unlinkat(dir_fd.as_raw_fd(), tmp_c.as_ptr(), 0) };
+    let f = open_beneath(dir_fd.as_raw_fd(), &tmp, libc::O_CREAT | libc::O_EXCL | libc::O_WRONLY, mode)?;
+    let mut f = File::from(f);
+    f.set_permissions(std::fs::Permissions::from_mode(mode))?;
+    f.write_all(content.as_bytes())?;
+    f.sync_all()?;
+    let r = unsafe { libc::renameat(dir_fd.as_raw_fd(), tmp_c.as_ptr(), dir_fd.as_raw_fd(), name_c.as_ptr()) };
+    if r != 0 {
+        let e = errno();
+        unsafe { libc::unlinkat(dir_fd.as_raw_fd(), tmp_c.as_ptr(), 0) };
+        return Err(e);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod write_beneath_tests {
+    use super::write_beneath;
+
+    #[test]
+    fn writes_and_refuses_symlinks() {
+        let t = std::env::temp_dir().join(format!("np-wb-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        std::fs::create_dir_all(t.join("home/public_html")).unwrap();
+        std::fs::create_dir_all(t.join("elsewhere")).unwrap();
+        write_beneath(&t.join("home"), "public_html/wp-config.php", "x", 0o640).unwrap();
+        assert_eq!(std::fs::read_to_string(t.join("home/public_html/wp-config.php")).unwrap(), "x");
+        // a symlinked folder is refused
+        std::os::unix::fs::symlink(t.join("elsewhere"), t.join("home/link")).unwrap();
+        assert!(write_beneath(&t.join("home"), "link/wp-config.php", "x", 0o640).is_err());
+        assert!(!t.join("elsewhere/wp-config.php").exists());
+        // a symlinked target is replaced, not followed
+        std::os::unix::fs::symlink(t.join("elsewhere/target"), t.join("home/public_html/f.php")).unwrap();
+        write_beneath(&t.join("home"), "public_html/f.php", "y", 0o600).unwrap();
+        assert!(!t.join("elsewhere/target").exists());
+        assert!(!std::fs::symlink_metadata(t.join("home/public_html/f.php")).unwrap().file_type().is_symlink());
+        let _ = std::fs::remove_dir_all(&t);
+    }
+}

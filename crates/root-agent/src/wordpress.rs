@@ -192,7 +192,8 @@ pub fn install(
     }
     let salts: [String; 8] = std::array::from_fn(|_| random_salt());
     let cfg = docroot.join("wp-config.php");
-    sites::write_atomic(&cfg, &db::render_wp_config(dbname, password, &salts), 0o640)?;
+    let rel = format!("{}/wp-config.php", spec.kind.docroot());
+    crate::fsops::write_beneath(&home, &rel, &db::render_wp_config(dbname, password, &salts), 0o640).map_err(io("write wp-config.php"))?;
     let web_gid = host.group_gid("nogroup").unwrap_or(uid);
     host.chown(&cfg, uid, web_gid).map_err(io("chown"))?;
 

@@ -585,15 +585,29 @@ pub fn delete_backup(paths: &Paths, name: &str, file: &str) -> R<String> {
 }
 
 /// lchown everything below `dir` (links are not followed); gid u32::MAX keeps the group.
-fn chown_tree(host: &dyn Host, dir: &Path, uid: u32, gid: u32) {
+/// Give a restored tree to the site user. A backup archive may have been
+/// crafted (anyone with the public key can encrypt one), so anything that
+/// is not a file, folder or symlink (device nodes, fifos, sockets) is
+/// deleted, and setuid/setgid bits are cleared.
+pub(crate) fn chown_tree(host: &dyn Host, dir: &Path, uid: u32, gid: u32) {
+    use std::os::unix::fs::FileTypeExt;
     let mut stack = vec![dir.to_path_buf()];
     let _ = host.chown(dir, uid, gid);
     while let Some(d) = stack.pop() {
         let Ok(rd) = fs::read_dir(&d) else { continue };
         for e in rd.flatten() {
             let p = e.path();
+            let Ok(m) = fs::symlink_metadata(&p) else { continue };
+            let ft = m.file_type();
+            if ft.is_block_device() || ft.is_char_device() || ft.is_fifo() || ft.is_socket() {
+                let _ = fs::remove_file(&p);
+                continue;
+            }
             let _ = host.chown(&p, uid, gid);
-            if fs::symlink_metadata(&p).map(|m| m.is_dir()).unwrap_or(false) {
+            if !ft.is_symlink() && m.permissions().mode() & 0o6000 != 0 {
+                let _ = fs::set_permissions(&p, fs::Permissions::from_mode(m.permissions().mode() & 0o1777));
+            }
+            if ft.is_dir() {
                 stack.push(p);
             }
         }
@@ -626,6 +640,12 @@ pub fn restore_backup(host: &dyn Host, paths: &Paths, name: &str, file: &str) ->
     }
     // databases, when the backup has them (older backups do not)
     let _ = host.run(Prog::Tar, &["--extract", "--gzip", "--file", &a, "--directory", &s, "--wildcards", "np-db/*"]);
+    // user ids differ on another server: the files belong to this site's
+    // user. Groups are kept (the web server groups have fixed ids). Done
+    // while the tree is still in the root-only staging folder.
+    if let Some((uid, _)) = host.user_ids(&user) {
+        chown_tree(host, &extracted, uid, u32::MAX);
+    }
     let home = paths.home(name);
     let old = paths.home_root.join(format!(".np-old-{name}-{}", now()));
     if had_files {
@@ -637,11 +657,6 @@ pub fn restore_backup(host: &dyn Host, paths: &Paths, name: &str, file: &str) ->
         return Err(format!("restore failed, nothing was changed: {e}"));
     }
     let _ = fs::remove_dir_all(&old);
-    // user ids differ on another server: the files belong to this site's
-    // user. Groups are kept (the web server groups have fixed ids).
-    if let Some((uid, _)) = host.user_ids(&user) {
-        chown_tree(host, &home, uid, u32::MAX);
-    }
     let dbs = crate::databases::restore_from_backup(host, name, &staging);
     let _ = fs::remove_dir_all(&staging);
     let dbs = dbs.map_err(|e| format!("files were restored, but: {e}"))?;
@@ -784,5 +799,25 @@ mod tests {
         let (d, t) = s.split_once('-').unwrap();
         assert_eq!(parse_stamp(d, t), ts);
         assert_eq!(stamp(0), "19700101-000000");
+    }
+}
+
+#[cfg(test)]
+mod chown_tree_tests {
+    #[test]
+    fn strips_special_files_and_setuid() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = std::env::temp_dir().join(format!("np-ct-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        std::fs::create_dir_all(t.join("a")).unwrap();
+        std::fs::write(t.join("a/x"), "x").unwrap();
+        std::fs::set_permissions(t.join("a/x"), std::fs::Permissions::from_mode(0o4755)).unwrap();
+        let fifo = std::ffi::CString::new(t.join("a/p").to_string_lossy().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o644) }, 0);
+        let host = crate::testing::FakeHost::new(false);
+        super::chown_tree(&host, &t, 1000, u32::MAX);
+        assert!(!t.join("a/p").exists());
+        assert_eq!(std::fs::metadata(t.join("a/x")).unwrap().permissions().mode() & 0o7777, 0o755);
+        let _ = std::fs::remove_dir_all(&t);
     }
 }

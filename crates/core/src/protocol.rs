@@ -285,7 +285,35 @@ pub struct CertInfo {
     pub names: Vec<String>,
 }
 
+/// Keys whose values never go to a log.
+const SECRET_KEYS: &[&str] = &["password", "pass", "token", "secret", "hash", "key", "vars", "settings", "credentials", "content", "text"];
+
+fn redact(v: &mut serde_json::Value) {
+    match v {
+        serde_json::Value::Object(m) => {
+            for (k, val) in m.iter_mut() {
+                let lk = k.to_ascii_lowercase();
+                if SECRET_KEYS.iter().any(|s| lk.contains(s)) && !val.is_null() {
+                    *val = serde_json::Value::String("***".into());
+                } else {
+                    redact(val);
+                }
+            }
+        }
+        serde_json::Value::Array(a) => a.iter_mut().for_each(redact),
+        _ => {}
+    }
+}
+
 impl AgentCommand {
+    /// The command as JSON with every secret-looking value replaced by
+    /// `***`, for the agent's log.
+    pub fn redacted(&self) -> String {
+        let mut v = serde_json::to_value(self).unwrap_or(serde_json::Value::Null);
+        redact(&mut v);
+        v.to_string()
+    }
+
     /// How long the web panel waits for an answer.
     pub fn timeout_secs(&self) -> u64 {
         match self {
@@ -454,6 +482,17 @@ pub async fn read_frame_max<R: AsyncRead + Unpin, T: for<'de> Deserialize<'de>>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn redacted_hides_secrets() {
+        let c = AgentCommand::CreateDatabase { site: "a".into(), db: "a_db".into(), password: "hunter2hunter2".into() };
+        let r = c.redacted();
+        assert!(!r.contains("hunter2"), "{r}");
+        assert!(r.contains("a_db"), "{r}");
+        let w = AgentCommand::WpRedis { site: "s".into(), password: Some("topsecretvalue".into()) };
+        assert!(!w.redacted().contains("topsecretvalue"));
+        let h = AgentCommand::SetRedisSite { site: "s".into(), password_hash: Some("abcdef".into()) };
+        assert!(!h.redacted().contains("abcdef"));
+    }
     use super::*;
 
     #[test]

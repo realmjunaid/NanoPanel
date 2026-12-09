@@ -228,3 +228,8 @@ inline styles (needed for progress bars).
   and only ELF binaries; it installs with rename (no half-written files).
 - Updating and going back need the admin password, are audit-logged and
   reported to Telegram. A panel backup is taken first.
+
+## Security review (Phase 14)
+See docs/SECURITY-REVIEW.md for the full list. In short: agent logs hide
+secrets, root writes into site folders refuse symlinks, and restored
+backups are cleaned of device files and setuid bits.

@@ -337,3 +337,11 @@ site.
 Needs a real VPS: the systemd restart of both services and a real release
 built with package.sh. A signature on releases (not only a checksum) is
 still to do.
+
+## Phase 14: security review (done)
+- Full review written up in docs/SECURITY-REVIEW.md.
+- Fixed: secrets in the agent log (generic redaction), wp-config.php
+  written as root through a symlink-safe path, restored backups cleaned of
+  device nodes / fifos / setuid bits before they reach the site folder.
+- All 14 planned phases are built. What is left is testing on a real VPS
+  (list at the end of SECURITY-REVIEW.md) and release signing.

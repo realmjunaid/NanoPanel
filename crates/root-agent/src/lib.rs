@@ -377,7 +377,7 @@ async fn serve_conn(mut stream: UnixStream, agent: Arc<Agent>) {
                 AgentCommand::WpCli { name, .. } => tracing::info!(name, "agent command: wp_cli"),
                 AgentCommand::Remote { op, .. } => tracing::info!(?op, "agent command: remote backup (settings not logged)"),
                 AgentCommand::SetEnv { name, vars } => tracing::info!(name, count = vars.len(), "agent command: set_env (values not logged)"),
-                other => tracing::info!(cmd = ?other, "agent command"),
+                other => tracing::info!(cmd = %other.redacted(), "agent command"),
             }
             handle(cmd, &agent).await
         }
