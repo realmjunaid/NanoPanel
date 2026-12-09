@@ -1,0 +1,4 @@
+# sqlx embeds migration bytes at compile time; CRLF changes the checksum
+# and breaks updates on servers that already applied the LF version.
+crates/web-api/migrations/*.sql text eol=lf
+*.sh text eol=lf
