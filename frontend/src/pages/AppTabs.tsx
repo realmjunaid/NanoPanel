@@ -123,9 +123,15 @@ function LiveDeploy({ site, id, onDone }: { site: Site; id: string; onDone: () =
     refetchInterval: (qq) => (qq.state.data?.release.state === "running" || !qq.state.data ? 1000 : false),
   });
   const pre = useRef<HTMLPreElement>(null);
+  const told = useRef(false);
   const state = q.data?.release.state;
   useEffect(() => { if (pre.current) pre.current.scrollTop = pre.current.scrollHeight; }, [q.data?.log]);
-  useEffect(() => { if (state && state !== "running") onDone(); }, [state, onDone]);
+  useEffect(() => {
+    if (state && state !== "running" && !told.current) {
+      told.current = true;
+      onDone();
+    }
+  }, [state, onDone]);
   const steps = stepStates(q.data, site);
   return (
     <Card>
@@ -244,7 +250,12 @@ export function parseEnv(text: string): { vars: EnvVar[]; error: string | null }
 }
 
 export const envText = (vars: EnvVar[]) => vars.map((v) => `${v.key}=${v.value}`).join("\n");
-const envMasked = (vars: EnvVar[]) => vars.map((v) => `${v.key}=${v.value ? "\u2022".repeat(Math.min(v.value.length, 12)) : ""}`).join("\n");
+const maskEnvText = (raw: string) => raw.split("\n").map((line) => {
+  const eq = line.indexOf("=");
+  if (eq < 1) return line;
+  const val = line.slice(eq + 1);
+  return `${line.slice(0, eq)}=${val ? "\u2022".repeat(Math.min(val.length, 12)) : ""}`;
+}).join("\n");
 
 export function Environment({ site }: { site: Site }) {
   const toast = useToast();
@@ -283,7 +294,7 @@ export function Environment({ site }: { site: Site }) {
             />
           ) : (
             <textarea
-              aria-label="Environment variables (values hidden)" data-testid="env-hidden" value={envMasked(q.data)} rows={Math.max(4, Math.min(14, q.data.length + 1))} readOnly
+              aria-label="Environment variables (values hidden)" data-testid="env-hidden" value={maskEnvText(value)} rows={Math.max(4, Math.min(14, value.split("\n").length))} readOnly
               onClick={() => setShow(true)} placeholder="No variables yet. Press the eye to add some."
               className="w-full cursor-pointer rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 font-mono text-sm leading-relaxed text-[var(--muted)] outline-none"
             />

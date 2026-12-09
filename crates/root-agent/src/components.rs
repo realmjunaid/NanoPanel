@@ -24,9 +24,16 @@ pub fn lockdown_ols_conf(text: &str) -> String {
     let mut have_proxy_header = false;
     for line in text.lines() {
         let t = line.trim_start();
+        // `{` may sit on this line or the next. Skip until the block's closing `}` at column 0.
         let starts_block = |kw: &str, name: &str| {
             let mut w = t.split_whitespace();
-            w.next() == Some(kw) && w.next().map(|n| n.trim_end_matches('{')) == Some(name) && t.ends_with('{')
+            if w.next() != Some(kw) {
+                return false;
+            }
+            let Some(raw) = w.next() else { return false };
+            let block_name = raw.trim_end_matches('{');
+            let extra = w.next();
+            block_name == name && (extra.is_none() || extra == Some("{"))
         };
         if !skip && (starts_block("listener", "Default") || starts_block("virtualhost", "Example")) {
             skip = true;
@@ -192,6 +199,10 @@ mod tests {
         assert!(s.find("useIpInProxyHeader        2").unwrap() < s.find("serverName").unwrap());
         // running it twice changes nothing
         assert_eq!(lockdown_ols_conf(&s), s);
+        let split = "virtualhost Example\n{\n  vhRoot                  Example/\n}\nlistener Default\n{\n  address                 *:8088\n}\nserverName                lsws\n";
+        let split = lockdown_ols_conf(split);
+        assert!(!split.contains("Example") && !split.contains("*:8088"), "{split}");
+        assert!(split.contains("serverName"));
         let a = lockdown_admin_conf("listener adminListener{\n  address                 *:7080\n  secure 1\n}\n");
         assert!(a.contains("127.0.0.1:7080") && !a.contains("*:7080"));
     }

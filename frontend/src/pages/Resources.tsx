@@ -1,5 +1,5 @@
 // Resources tab: presets, custom limits, live usage next to each limit.
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Cpu, Gauge, HardDrive, Info, MemoryStick, RefreshCw, Workflow } from "lucide-react";
 import { api, isApp, type LimitsView, type Preset, type ResourceLimits, type ResourceUsage, type Site } from "../lib/api";
@@ -28,10 +28,15 @@ function UsageRow({ icon, label, used, limit, text }: { icon: React.ReactNode; l
 }
 
 function Usage({ site }: { site: Site }) {
-  const [refresh, setRefresh] = useState(false);
+  const disk = useRef(false);
+  const [measuring, setMeasuring] = useState(false);
   const q = useQuery({
-    queryKey: ["usage", site.name, refresh],
-    queryFn: () => api.get<ResourceUsage>(`/sites/${site.name}/usage${refresh ? "?refresh_disk=true" : ""}`),
+    queryKey: ["usage", site.name],
+    queryFn: () => {
+      const once = disk.current;
+      disk.current = false;
+      return api.get<ResourceUsage>(`/sites/${site.name}/usage${once ? "?refresh_disk=true" : ""}`);
+    },
     refetchInterval: 5000,
   });
   const l = site.limits;
@@ -39,7 +44,7 @@ function Usage({ site }: { site: Site }) {
   const mb = (n: number) => (n === 0 ? "no limit" : n >= 1024 ? `${n / 1024} GB` : `${n} MB`);
   return (
     <Card>
-      <CardTitle icon={<Gauge className="size-4" />} action={<Button variant="ghost" aria-label="Measure disk again" onClick={() => { setRefresh(true); q.refetch(); }} loading={q.isFetching && refresh}><RefreshCw className="size-4" /></Button>}>
+      <CardTitle icon={<Gauge className="size-4" />} action={<Button variant="ghost" aria-label="Measure disk again" onClick={async () => { disk.current = true; setMeasuring(true); try { await q.refetch(); } finally { setMeasuring(false); } }} loading={measuring}><RefreshCw className="size-4" /></Button>}>
         Live usage
       </CardTitle>
       {q.error ? <ErrorBox error={q.error} onRetry={() => q.refetch()} /> : !u ? <Skeleton className="h-40" /> : (

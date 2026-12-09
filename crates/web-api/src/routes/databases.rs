@@ -251,13 +251,17 @@ async fn create_db(st: &AppState, actor: &str, ip: &str, site: &str, site_id: i6
     let r = call_api(&st.cfg.agent_socket, &AgentCommand::CreateDatabase { site: site.to_string(), db: name.to_string(), password: password.clone() }).await;
     audit::record(&st.db, Entry { actor, action: "db.create", target: site, ip, ok: r.is_ok(), detail: name }).await;
     r?;
-    sqlx::query("INSERT INTO databases (site_id, name, password_enc, created_at) VALUES (?, ?, ?, ?)")
+    if let Err(e) = sqlx::query("INSERT INTO databases (site_id, name, password_enc, created_at) VALUES (?, ?, ?, ?)")
         .bind(site_id)
         .bind(name)
         .bind(st.secrets.seal(password.as_bytes()))
         .bind(now())
         .execute(&st.db)
-        .await?;
+        .await
+    {
+        let _ = call_api(&st.cfg.agent_socket, &AgentCommand::DropDatabase { site: site.to_string(), db: name.to_string() }).await;
+        return Err(e.into());
+    }
     Ok(password)
 }
 
@@ -280,21 +284,31 @@ pub async fn reveal_password(State(st): State<AppState>, user: AuthUser, Path((s
 }
 
 pub async fn reset_password(State(st): State<AppState>, user: AuthUser, Path((site, db)): Path<(String, String)>) -> ApiResult<Json<PasswordResp>> {
-    let (id, _) = owned(&st, &site, &db).await?;
+    let (id, old) = owned(&st, &site, &db).await?;
     let password = gen_password();
-    let cmd = match engine_of(&st, &site, &db).await? {
+    let engine = engine_of(&st, &site, &db).await?;
+    let cmd = match engine {
         Engine::Mysql => AgentCommand::SetDbPassword { site: site.clone(), db: db.clone(), password: password.clone() },
         Engine::Postgres => AgentCommand::PgSetPassword { db: db.clone(), password: password.clone() },
     };
     let r = call_api(&st.cfg.agent_socket, &cmd).await;
     audit::record(&st.db, Entry { actor: &user.username, action: "db.password.reset", target: &site, ip: &user.ip, ok: r.is_ok(), detail: &db }).await;
     r?;
-    if id == 0 {
-        sqlx::query("UPDATE standalone_databases SET password_enc = ? WHERE name = ?").bind(st.secrets.seal(password.as_bytes())).bind(&db).execute(&st.db).await?;
-        // a connected project keeps working: its variables get the new password
-        refresh_connection(&st, &db, &password).await;
+    let saved = if id == 0 {
+        sqlx::query("UPDATE standalone_databases SET password_enc = ? WHERE name = ?").bind(st.secrets.seal(password.as_bytes())).bind(&db).execute(&st.db).await
     } else {
-        sqlx::query("UPDATE databases SET password_enc = ? WHERE site_id = ? AND name = ?").bind(st.secrets.seal(password.as_bytes())).bind(id).bind(&db).execute(&st.db).await?;
+        sqlx::query("UPDATE databases SET password_enc = ? WHERE site_id = ? AND name = ?").bind(st.secrets.seal(password.as_bytes())).bind(id).bind(&db).execute(&st.db).await
+    };
+    if let Err(e) = saved {
+        let revert = match engine {
+            Engine::Mysql => AgentCommand::SetDbPassword { site: site.clone(), db: db.clone(), password: old },
+            Engine::Postgres => AgentCommand::PgSetPassword { db: db.clone(), password: old },
+        };
+        let _ = call_api(&st.cfg.agent_socket, &revert).await;
+        return Err(e.into());
+    }
+    if id == 0 {
+        refresh_connection(&st, &db, &password).await;
     }
     Ok(Json(PasswordResp { password }))
 }
@@ -432,13 +446,21 @@ pub async fn create_standalone(State(st): State<AppState>, user: AuthUser, Json(
     let r = call_api(&st.cfg.agent_socket, &cmd).await;
     audit::record(&st.db, Entry { actor: &user.username, action: "db.create", target: cdb::STANDALONE, ip: &user.ip, ok: r.is_ok(), detail: &name }).await;
     r?;
-    sqlx::query("INSERT INTO standalone_databases (name, password_enc, created_at, engine) VALUES (?, ?, ?, ?)")
+    if let Err(e) = sqlx::query("INSERT INTO standalone_databases (name, password_enc, created_at, engine) VALUES (?, ?, ?, ?)")
         .bind(&name)
         .bind(st.secrets.seal(password.as_bytes()))
         .bind(now())
         .bind(if engine == Engine::Postgres { "postgres" } else { "mysql" })
         .execute(&st.db)
-        .await?;
+        .await
+    {
+        let drop = match engine {
+            Engine::Mysql => AgentCommand::DropDatabase { site: cdb::STANDALONE.to_string(), db: name.clone() },
+            Engine::Postgres => AgentCommand::PgDrop { db: name.clone() },
+        };
+        let _ = call_api(&st.cfg.agent_socket, &drop).await;
+        return Err(e.into());
+    }
     Ok(Json(Created { user: name.clone(), url: engine.url(&name, &password, &name), name, password, host: "127.0.0.1", port: engine.port() }))
 }
 
@@ -494,7 +516,10 @@ async fn write_connection(st: &AppState, project: &str, vars: Option<Vec<(String
 async fn refresh_connection(st: &AppState, db: &str, password: &str) {
     let c: Option<(Option<String>,)> = sqlx::query_as("SELECT connected_site FROM standalone_databases WHERE name = ?").bind(db).fetch_optional(&st.db).await.ok().flatten();
     if let Some(project) = c.and_then(|c| c.0) {
-        let engine = engine_of(st, cdb::STANDALONE, db).await.unwrap_or(Engine::Mysql);
+        let Ok(engine) = engine_of(st, cdb::STANDALONE, db).await else {
+            tracing::warn!("could not update the connection of {project}: the database engine could not be read");
+            return;
+        };
         if let Err(e) = write_connection(st, &project, Some(connection_vars(engine, db, password))).await {
             tracing::warn!("could not update the connection of {project}: {}", e.message);
         }

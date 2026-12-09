@@ -134,10 +134,11 @@ export function NewProjectPage() {
         }
         setStep("Downloading and installing WordPress");
         const user = wp.user.trim() || `admin_${site.name}`;
+        const password = wp.password;
         const r = await api.post<{ url: string }>(`/sites/${site.name}/wordpress/install`, {
-          title: wp.title.trim() || site.display_name, admin_user: user, admin_email: wp.email.trim(), admin_password: wp.password,
+          title: wp.title.trim() || site.display_name, admin_user: user, admin_email: wp.email.trim(), admin_password: password,
         });
-        return { site, wp: { url: r.url, user } };
+        return { site, wp: { url: r.url, user, password } };
       } catch (e) {
         // the project stays; WordPress can be installed again from its WordPress tab
         throw new Error(`The project ${site.name} was created, but WordPress was not installed: ${e instanceof Error ? e.message : e}. Open the project and try again from its WordPress tab.`);
@@ -145,7 +146,7 @@ export function NewProjectPage() {
     },
     onSuccess: ({ site, wp: w }) => {
       qc.invalidateQueries({ queryKey: ["sites"] });
-      if (w) setDone({ site, url: w.url, user: w.user, password: wp.password });
+      if (w) setDone({ site, url: w.url, user: w.user, password: w.password });
       else nav({ to: "/projects/$name", params: { name: site.name } });
     },
     onSettled: () => setStep(""),

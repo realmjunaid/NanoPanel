@@ -405,7 +405,8 @@ async fn fake_github_app(pem: String, public_der: Vec<u8>) -> String {
     use axum::http::HeaderMap;
     use axum::routing::{get, post};
     use base64::Engine;
-    const INSTALL_TOKEN: &str = "ghs_INSTALLTOKEN0123456789abcdef";
+    // Stateless 2026 shape (ghs_APPID_JWT): longer than 255 chars, with `.` and `-`.
+    const INSTALL_TOKEN: &str = "ghs_4242_eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJpbnN0YWxsYXRpb25faWQiOjc3N30.signature-padding_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789ABCDEF";
     let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
     let check_jwt = move |h: &HeaderMap| {
         let tok = h.get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("").to_string();

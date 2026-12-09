@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use nanopanel_core::protocol::{BackupInfo, CertInfo, CertMethod, WebStack};
 use nanopanel_core::site::{self, BackupReason, PhpVersion, SiteKind, SiteSpec};
 
-use crate::host::{Host, Prog};
+use crate::host::{CmdOut, Host, Prog};
 
 /// Filesystem locations. `Paths::system()` in production, temp dirs in tests.
 #[derive(Debug, Clone)]
@@ -127,6 +127,23 @@ fn restore(path: &Path, old: Option<String>) {
 
 fn first_lines(s: &str, n: usize) -> String {
     s.lines().filter(|l| !l.trim().is_empty()).take(n).collect::<Vec<_>>().join(" | ")
+}
+
+/// `openlitespeed -t` exits non-zero for the stock Example vhost's uid/gid
+/// warnings, even though the server keeps running. Those lines are not a
+/// rejected config. Anything else is.
+fn ols_config_rejected(t: &CmdOut) -> Option<String> {
+    if t.ok {
+        return None;
+    }
+    let text = format!("{}\n{}", t.stderr, t.stdout);
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let harmless = !lines.is_empty()
+        && lines.iter().all(|l| {
+            let u = l.to_ascii_lowercase();
+            u.contains("[warn]") && u.contains("example") && (u.contains("uid") || u.contains("gid"))
+        });
+    if harmless { None } else { Some(first_lines(&text, 3)) }
 }
 
 pub fn load_specs(paths: &Paths) -> Vec<SiteSpec> {
@@ -304,13 +321,16 @@ fn apply_ols(host: &dyn Host, paths: &Paths, sites: &[SiteSpec], removed: Option
             }
         }
         let section = site::render_ols_section(sites);
-        write_atomic(&main, &site::splice_ols_section(&old_main, &section), 0o640)?;
+        // Drop the stock Example vhost on every apply. Its docroot is root-owned,
+        // so `openlitespeed -t` exits non-zero and a resource save would roll back.
+        let base = crate::components::lockdown_ols_conf(&old_main);
+        write_atomic(&main, &site::splice_ols_section(&base, &section), 0o640)?;
         if let Some((uid, gid)) = lsadm {
             let _ = host.chown(&main, uid, gid);
         }
         let t = host.run(Prog::Openlitespeed, &["-t"]).map_err(io("openlitespeed -t"))?;
-        if !t.ok {
-            return Err(format!("OpenLiteSpeed rejected the config: {}", first_lines(&format!("{}\n{}", t.stderr, t.stdout), 3)));
+        if let Some(why) = ols_config_rejected(&t) {
+            return Err(format!("OpenLiteSpeed rejected the config: {why}"));
         }
         let r = host.run(Prog::Lswsctrl, &["restart"]).map_err(io("lswsctrl"))?;
         if !r.ok {
@@ -802,6 +822,15 @@ mod tests {
         let (d, t) = s.split_once('-').unwrap();
         assert_eq!(parse_stamp(d, t), ts);
         assert_eq!(stamp(0), "19700101-000000");
+    }
+
+    #[test]
+    fn example_vhost_warnings_do_not_reject_the_config() {
+        let warn = "[WARN] [22219] [config:server:vhosts:vhost:Example] Uid of /usr/local/lsws/Example/html/ is 0, smaller than minimum requirement 11, use server uid!\n[WARN] [22219] [config:server:vhosts:vhost:Example] Gid of /usr/local/lsws/Example/html/ is 65534, smaller than minimum requirement 10, use server gid!\n";
+        assert!(ols_config_rejected(&CmdOut { ok: false, stdout: String::new(), stderr: warn.into() }).is_none());
+        assert!(ols_config_rejected(&CmdOut { ok: true, stdout: String::new(), stderr: "ERROR something".into() }).is_none());
+        let bad = ols_config_rejected(&CmdOut { ok: false, stdout: String::new(), stderr: "[ERROR] unknown listener\n".into() }).unwrap();
+        assert!(bad.contains("unknown listener"), "{bad}");
     }
 }
 

@@ -272,11 +272,30 @@ fn copy(host: &dyn Host, paths: &Paths, src: &SiteSpec, dst: &SiteSpec, dbs: &[D
         _ => {}
     }
     if dst.kind == SiteKind::Wordpress && !dbs.is_empty() && crate::wordpress::wp_config_exists(paths, dst) {
-        let (a, b) = (format!("//{}", src.primary()), format!("//{}", dst.primary()));
-        let mut ok = crate::wordpress::wp_run(host, paths, &dst.name, &["search-replace", &a, &b, "--all-tables-with-prefix", "--precise", "--skip-columns=guid"])?.0;
+        let mut ok = true;
+        let mut froms = src.all_hosts();
+        froms.sort_by_key(|h| std::cmp::Reverse(h.len()));
+        for from in froms {
+            let to = if from == src.primary() {
+                dst.primary().to_string()
+            } else if src.www_domain().as_deref() == Some(from.as_str()) {
+                dst.www_domain().unwrap_or_else(|| dst.primary().to_string())
+            } else if dst.all_hosts().iter().any(|h| h == &from) {
+                from.clone()
+            } else {
+                dst.primary().to_string()
+            };
+            if from == to {
+                continue;
+            }
+            let (a, b) = (format!("//{from}"), format!("//{to}"));
+            ok &= crate::wordpress::wp_run(host, paths, &dst.name, &["search-replace", &a, &b, "--all-tables-with-prefix", "--precise", "--skip-columns=guid"])?.0;
+        }
         let (from_s, to_s) = if dst.ssl { ("http://", "https://") } else { ("https://", "http://") };
-        let (a, b) = (format!("{from_s}{}", dst.primary()), format!("{to_s}{}", dst.primary()));
-        ok &= crate::wordpress::wp_run(host, paths, &dst.name, &["search-replace", &a, &b, "--all-tables-with-prefix", "--precise", "--skip-columns=guid"])?.0;
+        for host_name in dst.all_hosts() {
+            let (a, b) = (format!("{from_s}{host_name}"), format!("{to_s}{host_name}"));
+            ok &= crate::wordpress::wp_run(host, paths, &dst.name, &["search-replace", &a, &b, "--all-tables-with-prefix", "--precise", "--skip-columns=guid"])?.0;
+        }
         let _ = crate::wordpress::wp_run(host, paths, &dst.name, &["cache", "flush"]);
         if !ok {
             notes.push("the address change in the database did not finish; run search-replace in the WordPress tab");

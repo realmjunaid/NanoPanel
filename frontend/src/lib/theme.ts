@@ -12,6 +12,7 @@ export function applyTheme(t: Theme = getTheme()) {
 export function setTheme(t: Theme) {
   localStorage.setItem("np-theme", t);
   applyTheme(t);
+  window.dispatchEvent(new Event("np-theme"));
 }
 
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => applyTheme());

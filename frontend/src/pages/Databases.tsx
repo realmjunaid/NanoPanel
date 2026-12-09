@@ -1,5 +1,5 @@
 // MariaDB: server card, all-databases page, per-project Database tab, WordPress tab.
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Copy, Database, Download, Eye, KeyRound, LogIn, Plus, RefreshCw, Table2, Trash2, Upload } from "lucide-react";
@@ -88,22 +88,31 @@ function ConnectBox({ d, onChanged }: { d: DbView; onChanged: () => void }) {
 
 function NewDatabase({ onCreated }: { onCreated: () => void }) {
   const toast = useToast();
+  const mysql = useDbServer();
   const [name, setName] = useState("");
   const [engine, setEngine] = useState<"mysql" | "postgres">("mysql");
   const [created, setCreated] = useState<DbCreated | null>(null);
   const pg = useQuery({ queryKey: ["pg-server"], queryFn: () => api.get<DbServer>("/databases/postgres") });
+  const mysqlOn = !!mysql.data?.running;
+  const pgOn = !!pg.data?.running;
+  useEffect(() => {
+    if (!mysql.isFetched) return;
+    if (!mysqlOn && pgOn && engine === "mysql") setEngine("postgres");
+    else if (mysqlOn && !pgOn && engine === "postgres") setEngine("mysql");
+  }, [mysql.isFetched, mysqlOn, pgOn, engine]);
   const create = useMutation({
     mutationFn: () => api.post<DbCreated>("/databases", { name, engine }),
     onSuccess: (r) => { setCreated(r); setName(""); onCreated(); toast("ok", "Database created."); },
   });
+  if (!mysqlOn && !pgOn) return null;
   return (
     <Card>
       <CardTitle icon={<Plus className="size-4" />}>New database</CardTitle>
       <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); create.mutate(); }}>
         <Field label="Type" htmlFor="sa-engine">
           <select id="sa-engine" className="min-h-11 rounded-xl border border-[var(--border)] bg-transparent px-3 text-sm" value={engine} onChange={(e) => setEngine(e.target.value as "mysql" | "postgres")}>
-            <option value="mysql">MySQL / MariaDB</option>
-            <option value="postgres" disabled={!pg.data?.running}>PostgreSQL{pg.data?.running ? "" : " (install it on the Services page first)"}</option>
+            <option value="mysql" disabled={!mysqlOn}>MySQL / MariaDB{mysqlOn ? "" : " (install it on the Services page first)"}</option>
+            <option value="postgres" disabled={!pgOn}>PostgreSQL{pgOn ? "" : " (install it on the Services page first)"}</option>
           </select>
         </Field>
         <Field label="Name" htmlFor="sa-name" help="Lowercase letters, digits and _. It is not tied to a project, so you can connect it to any Node.js, Python or bot project, or copy the details into WordPress or Laravel. The user gets the same name and only this database.">
@@ -113,7 +122,7 @@ function NewDatabase({ onCreated }: { onCreated: () => void }) {
           </div>
         </Field>
         {create.error ? <ErrorBox error={create.error} /> : null}
-        <Button type="submit" loading={create.isPending} disabled={!name || (engine === "postgres" && !pg.data?.running)}>Create database</Button>
+        <Button type="submit" loading={create.isPending} disabled={!name || (engine === "postgres" ? !pgOn : !mysqlOn)}>Create database</Button>
       </form>
       {created && (
         <div className="mt-4 space-y-1 rounded-xl border border-[var(--border)] p-3 text-sm" data-testid="db-created">
@@ -134,7 +143,6 @@ function NewDatabase({ onCreated }: { onCreated: () => void }) {
 
 export function DatabasesPage() {
   const qc = useQueryClient();
-  const server = useDbServer();
   const q = useQuery({ queryKey: ["databases"], queryFn: () => api.get<DbView[]>("/databases") });
   const changed = () => { q.refetch(); qc.invalidateQueries({ queryKey: ["tables"] }); };
   const mine = (q.data ?? []).filter((d) => d.standalone);
@@ -143,7 +151,7 @@ export function DatabasesPage() {
     <div className="space-y-4">
       <h1 className="text-2xl font-semibold">Databases</h1>
       <DbServerCard />
-      {server.data?.running && <NewDatabase onCreated={changed} />}
+      <NewDatabase onCreated={changed} />
       <Card>
         <CardTitle icon={<Database className="size-4" />}>Your databases</CardTitle>
         {q.error ? <ErrorBox error={q.error} onRetry={() => q.refetch()} /> : !q.data ? <Skeleton className="h-16" /> : mine.length === 0 ? (

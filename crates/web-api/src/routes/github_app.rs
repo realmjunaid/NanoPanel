@@ -136,6 +136,17 @@ async fn api_call(req: reqwest::RequestBuilder, what: &str) -> ApiResult<reqwest
     }
 }
 
+/// GitHub App installation tokens used to be a 40-character `ghs_…` string.
+/// Since the 2026 rollout they are a longer opaque `ghs_APPID_JWT` (~520
+/// characters, with `.` and `-`). Accept both; do not parse the JWT.
+fn installation_token_ok(t: &str) -> bool {
+    const MAX: usize = 2048;
+    t.len() >= 40
+        && t.len() <= MAX
+        && t.starts_with("ghs_")
+        && t[4..].chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
 /// A read-only token for the installation, valid for an hour.
 pub async fn installation_token(st: &AppState, c: &AppCreds) -> ApiResult<String> {
     let id = c.installation.as_deref().ok_or_else(|| ApiError::bad_request("GitHub is not installed yet.").hint("Press Install on GitHub in Settings."))?;
@@ -148,7 +159,7 @@ pub async fn installation_token(st: &AppState, c: &AppCreds) -> ApiResult<String
         token: String,
     }
     let t: Tok = r.json().await.map_err(|e| ApiError::bad_request(format!("Unexpected answer from GitHub: {e}")))?;
-    if t.token.is_empty() || t.token.len() > 255 || !t.token.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+    if !installation_token_ok(&t.token) {
         return Err(ApiError::bad_request("GitHub sent an unexpected token."));
     }
     Ok(t.token)
@@ -404,5 +415,21 @@ mod tests {
         assert_eq!(m["setup_url"], "https://203.0.113.5:8443/api/github/app/installed");
         assert_eq!(m["public"], false);
         assert!(m.get("hook_attributes").is_none() && m.get("default_events").is_none());
+    }
+
+    #[test]
+    fn installation_tokens_accept_legacy_and_stateless_shapes() {
+        // Legacy opaque 40-char ghs_ token.
+        assert!(installation_token_ok("ghs_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij"));
+        // Stateless 2026 format: ghs_APPID_JWT (~520 chars, dots and hyphens).
+        let jwt = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJpbnN0YWxsYXRpb25faWQiOjc3NywiZXhwIjoxODkzNDU2MDAwfQ.signature-padding_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        let modern = format!("ghs_4242_{jwt}{jwt}");
+        assert!(modern.len() > 255 && modern.contains('.'), "fixture must exercise the new length/charset");
+        assert!(installation_token_ok(&modern));
+        assert!(!installation_token_ok(""));
+        assert!(!installation_token_ok("ghs_short"));
+        assert!(!installation_token_ok("ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij"));
+        assert!(!installation_token_ok(&format!("ghs_{}", "a".repeat(2100))));
+        assert!(!installation_token_ok("ghs_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefg!"));
     }
 }

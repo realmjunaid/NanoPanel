@@ -153,6 +153,10 @@ function SourcePicker({ site, current, onSaved }: { site: Site; current: GitStat
   const repos = useQuery({ queryKey: ["gh-repos"], queryFn: () => api.get<Repo[]>("/github/repos") });
   const [repo, setRepo] = useState(current?.repo ?? "");
   const [branch, setBranch] = useState(current?.branch ?? "");
+  useEffect(() => {
+    setRepo(current?.repo ?? "");
+    setBranch(current?.branch ?? "");
+  }, [current?.repo, current?.branch]);
   const [owner, name] = repo.split("/");
   const branches = useQuery({ queryKey: ["gh-branches", repo], queryFn: () => api.get<string[]>(`/github/repos/${owner}/${name}/branches`), enabled: !!owner && !!name });
   const save = useMutation({ mutationFn: () => api.put(`/sites/${site.name}/git`, { repo, branch }), onSuccess: () => { onSaved(); toast("ok", "Repository saved."); } });

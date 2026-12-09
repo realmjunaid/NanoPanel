@@ -88,8 +88,8 @@ if [ "$WITH_OLS" = 1 ]; then
   [ -f "$CONF.nanopanel-orig" ] || cp -p "$CONF" "$CONF.nanopanel-orig"
   # remove the stock public listener on *:8088 and the Example vhost
   awk '
-    /^listener[ \t]+Default[ \t]*\{/ {skip=1}
-    /^virtualhost[ \t]+Example[ \t]*\{/ {skip=1}
+    /^listener[ \t]+Default[ \t]*(\{|$)/ {skip=1; if ($0 !~ /\{/) next}
+    /^virtualhost[ \t]+Example[ \t]*(\{|$)/ {skip=1; if ($0 !~ /\{/) next}
     skip && /^\}/ {skip=0; next}
     !skip
   ' "$CONF" > "$CONF.new" && mv "$CONF.new" "$CONF"

@@ -349,7 +349,15 @@ fn zip_add(z: &mut zip::ZipWriter<File>, dir: &OwnedFd, name: &CString, prefix: 
     Ok(())
 }
 
+/// True when `dest` is one of `paths` or a file inside one of them.
+fn zip_nests(paths: &[String], dest: &str) -> bool {
+    paths.iter().any(|p| p == dest || dest.starts_with(&format!("{p}/")))
+}
+
 fn zip_paths(root: &Root, paths: &[String], dest: &str) -> R<()> {
+    if zip_nests(paths, dest) {
+        return Err("choose a zip name outside the files you are zipping".into());
+    }
     let (ddir, dname) = root.parent(dest)?;
     let fd = unsafe { libc::openat(ddir.as_raw_fd(), dname.as_ptr(), libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC, 0o644) };
     if fd < 0 {
@@ -557,7 +565,7 @@ pub(crate) fn write_beneath(root: &Path, rel: &str, content: &str, mode: u32) ->
 
 #[cfg(test)]
 mod write_beneath_tests {
-    use super::write_beneath;
+    use super::{write_beneath, zip_nests};
 
     #[test]
     fn writes_and_refuses_symlinks() {
@@ -577,5 +585,13 @@ mod write_beneath_tests {
         assert!(!t.join("elsewhere/target").exists());
         assert!(!std::fs::symlink_metadata(t.join("home/public_html/f.php")).unwrap().file_type().is_symlink());
         let _ = std::fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn zip_archive_must_sit_outside_its_sources() {
+        assert!(zip_nests(&["public/styles".into()], "public/styles/out.zip"));
+        assert!(zip_nests(&["public/styles".into()], "public/styles"));
+        assert!(!zip_nests(&["public/styles".into()], "public/styles.zip"));
+        assert!(!zip_nests(&["a".into()], "a-file.zip"));
     }
 }

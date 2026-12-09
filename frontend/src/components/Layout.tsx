@@ -2,7 +2,7 @@ import { Link, Outlet, useRouterState } from "@tanstack/react-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Activity, Archive, Boxes, Database, FolderGit2, Home, LogOut, Moon, ServerCog, Settings, Shield, Sun, Monitor } from "lucide-react";
 import { NewProjectLink } from "../pages/Projects";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, type Me } from "../lib/api";
 import { getTheme, setTheme, type Theme } from "../lib/theme";
 import { cn } from "../lib/utils";
@@ -23,6 +23,11 @@ const NAV = [
 
 function ThemeToggle() {
   const [t, setT] = useState<Theme>(getTheme());
+  useEffect(() => {
+    const sync = () => setT(getTheme());
+    window.addEventListener("np-theme", sync);
+    return () => window.removeEventListener("np-theme", sync);
+  }, []);
   const next: Record<Theme, Theme> = { system: "light", light: "dark", dark: "system" };
   const Icon = t === "light" ? Sun : t === "dark" ? Moon : Monitor;
   return (

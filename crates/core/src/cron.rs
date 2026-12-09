@@ -108,8 +108,18 @@ pub fn on_calendar(schedule: &str) -> Result<String, ValidationError> {
     let hour = field(f[1], 0, 23, "hour", None)?;
     let dom = field(f[2], 1, 31, "day", None)?;
     let mon = field(f[3], 1, 12, "month", Some(&MONTHS))?;
-    // 7 is Sunday too
-    let dow = field(&f[4].replace('7', "0"), 0, 6, "weekday", Some(&DOW))?;
+    // 7 is Sunday, same as 0. Map the value; do not rewrite the text
+    // ("1-7" is Monday through Sunday, not a backwards range).
+    let dow = field(f[4], 0, 7, "weekday", Some(&DOW))?.map(|mut days| {
+        for d in &mut days {
+            if *d == 7 {
+                *d = 0;
+            }
+        }
+        days.sort_unstable();
+        days.dedup();
+        days
+    });
     if dom.is_some() && dow.is_some() {
         return err("use either a day of the month or a weekday, not both");
     }
@@ -242,6 +252,10 @@ mod tests {
         assert_eq!(on_calendar("0 9 * * 1-5").unwrap(), "Mon,Tue,Wed,Thu,Fri *-*-* 09:00:00");
         assert_eq!(on_calendar("0 0 1 */3 *").unwrap(), "*-01,04,07,10-01 00:00:00");
         assert_eq!(on_calendar("0 0 * * 7").unwrap(), "Sun *-*-* 00:00:00");
+        assert_eq!(on_calendar("0 0 * * 1-7").unwrap(), "Sun,Mon,Tue,Wed,Thu,Fri,Sat *-*-* 00:00:00");
+        assert_eq!(on_calendar("0 0 * * 5-7").unwrap(), "Sun,Fri,Sat *-*-* 00:00:00");
+        assert_eq!(on_calendar("0 0 * * 0-7").unwrap(), "Sun,Mon,Tue,Wed,Thu,Fri,Sat *-*-* 00:00:00");
+        assert_eq!(on_calendar("0 0 * * */7").unwrap(), "Sun *-*-* 00:00:00");
         assert_eq!(on_calendar("0 0 * * sun,sat").unwrap(), "Sun,Sat *-*-* 00:00:00");
         assert_eq!(on_calendar("@daily").unwrap(), "*-*-* 00:00:00");
         assert_eq!(on_calendar("5 4 * jan mon").unwrap(), "Mon *-01-* 04:05:00");

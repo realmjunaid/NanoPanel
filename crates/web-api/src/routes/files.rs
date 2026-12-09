@@ -112,9 +112,39 @@ pub async fn upload(State(st): State<AppState>, user: AuthUser, Path(name): Path
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
+/// The file list joins a folder and an empty name as `folder/`. That means
+/// "this folder" (extract here); drop one trailing slash so the path rules accept it.
+fn trim_trailing_slash(p: &mut String) {
+    if p.len() > 1 && p.ends_with('/') && !p.ends_with("//") {
+        p.pop();
+    }
+}
+
+fn normalize_paths(op: &mut FileOp) {
+    let one = trim_trailing_slash;
+    match op {
+        FileOp::List { path } | FileOp::Read { path } | FileOp::Write { path, .. } | FileOp::Mkdir { path } | FileOp::Create { path } | FileOp::Download { path } | FileOp::Chmod { path, .. } => one(path),
+        FileOp::Rename { from, to } => {
+            one(from);
+            one(to);
+        }
+        FileOp::Delete { paths } => paths.iter_mut().for_each(one),
+        FileOp::Zip { paths, dest } => {
+            paths.iter_mut().for_each(one);
+            one(dest);
+        }
+        FileOp::Unzip { path, dest } => {
+            one(path);
+            one(dest);
+        }
+    }
+}
+
 /// mkdir, create, rename, delete, chmod, zip, unzip.
 pub async fn op(State(st): State<AppState>, user: AuthUser, Path(name): Path<String>, Json(op): Json<FileOp>) -> ApiResult<Json<serde_json::Value>> {
     sites::load_pub(&st, &name).await?;
+    let mut op = op;
+    normalize_paths(&mut op);
     if !op.mutates() || matches!(op, FileOp::Write { .. }) {
         return Err(ApiError::bad_request("Use the list, read, upload or download routes for this."));
     }
@@ -168,5 +198,21 @@ pub async fn download_log(State(st): State<AppState>, _u: AuthUser, Path(name): 
     match call_api(&st.cfg.agent_socket, &AgentCommand::DownloadLog { name: name.clone(), source: src }).await? {
         AgentResponse::File { file, size } => send_file(&st, &file, size, &format!("{name}-{label}.log"), "text/plain; charset=utf-8").await,
         _ => Err(unexpected()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_here_drops_the_trailing_slash() {
+        let mut op = FileOp::Unzip { path: "public/pack.zip".into(), dest: "public/".into() };
+        normalize_paths(&mut op);
+        assert_eq!(op, FileOp::Unzip { path: "public/pack.zip".into(), dest: "public".into() });
+        assert!(op.validate().is_ok());
+        let mut rooted = FileOp::Unzip { path: "pack.zip".into(), dest: String::new() };
+        normalize_paths(&mut rooted);
+        assert!(rooted.validate().is_ok());
     }
 }

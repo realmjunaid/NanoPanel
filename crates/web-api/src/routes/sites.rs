@@ -494,16 +494,23 @@ pub struct DnsResp {
     pub hosts: Vec<netinfo::DnsResult>,
 }
 
-pub fn server_ips(st: &AppState) -> Vec<std::net::IpAddr> {
-    if st.cfg.public_ips.is_empty() { netinfo::local_public_ips() } else { st.cfg.public_ips.clone() }
+pub async fn server_ips(st: &AppState) -> Vec<std::net::IpAddr> {
+    if !st.cfg.public_ips.is_empty() {
+        return st.cfg.public_ips.clone();
+    }
+    let local = netinfo::local_public_ips();
+    if !local.is_empty() {
+        return local;
+    }
+    netinfo::discover_public_ips(&st.http).await
 }
 
 pub async fn dns(State(st): State<AppState>, _u: AuthUser, Path(name): Path<String>) -> ApiResult<Json<DnsResp>> {
     let (_, v) = load(&st, &name).await?;
-    let ips = server_ips(&st);
+    let ips = server_ips(&st).await;
     let mut hosts = Vec::new();
     for h in spec_of(&v).all_hosts() {
-        hosts.push(netinfo::check(&h, &ips).await);
+        hosts.push(netinfo::check(&st.http, &h, &ips).await);
     }
     Ok(Json(DnsResp { server_ips: ips, hosts }))
 }
@@ -587,5 +594,5 @@ pub async fn webstack(State(st): State<AppState>, _u: AuthUser) -> Json<WebStack
         Ok(AgentResponse::WebStack { stack }) => Some(stack),
         _ => None,
     };
-    Json(WebStackResp { agent_ok: stack.is_some(), stack, server_ips: server_ips(&st) })
+    Json(WebStackResp { agent_ok: stack.is_some(), stack, server_ips: server_ips(&st).await })
 }

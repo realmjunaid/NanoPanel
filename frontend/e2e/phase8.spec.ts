@@ -8,7 +8,8 @@ import { signIn, watchErrors } from "./helpers";
 
 // A stand-in for the GitHub REST API on the port the e2e panel is configured with.
 const TOKEN = "github_pat_E2ETOKEN0123456789abcdef";
-const INSTALL_TOKEN = "ghs_E2EINSTALLTOKEN0123456789abcdef";
+// Stateless 2026 shape (ghs_APPID_JWT): longer than 255 chars, with `.` and `-`.
+const INSTALL_TOKEN = "ghs_4242_eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJpbnN0YWxsYXRpb25faWQiOjc3N30.signature-padding_abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789ABCDEF";
 // the "GitHub App" the stand-in hands out; the panel signs with its key
 const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048, publicKeyEncoding: { type: "spki", format: "pem" }, privateKeyEncoding: { type: "pkcs1", format: "pem" } });
 function appJwtOk(header?: string) {

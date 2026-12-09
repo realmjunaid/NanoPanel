@@ -75,12 +75,10 @@ async fn issue(st: &AppState, name: &str, method: CertMethod) -> ApiResult<Strin
         AgentResponse::Done { message } => message,
         _ => String::new(),
     };
+    // The certificate is already on the server. Record that even if the expiry lookup fails.
+    sqlx::query("UPDATE sites SET ssl = 1, cert_alerted_at = NULL WHERE name = ?").bind(name).execute(&st.db).await?;
     if let Ok(AgentResponse::Cert { cert }) = crate::agent_client::call(&st.cfg.agent_socket, &AgentCommand::CertStatus { name: name.to_string() }).await {
-        sqlx::query("UPDATE sites SET ssl = 1, cert_expires_at = ?, cert_alerted_at = NULL WHERE name = ?")
-            .bind(cert.not_after)
-            .bind(name)
-            .execute(&st.db)
-            .await?;
+        sqlx::query("UPDATE sites SET cert_expires_at = ? WHERE name = ?").bind(cert.not_after).bind(name).execute(&st.db).await?;
     }
     Ok(msg)
 }
@@ -88,10 +86,10 @@ async fn issue(st: &AppState, name: &str, method: CertMethod) -> ApiResult<Strin
 pub async fn issue_cert(State(st): State<AppState>, user: AuthUser, Path(name): Path<String>, Json(req): Json<IssueReq>) -> ApiResult<Json<SiteView>> {
     let (_, v) = load_pub(&st, &name).await?;
     if req.method == CertMethod::Http && !req.skip_dns_check {
-        let ips = server_ips(&st);
+        let ips = server_ips(&st).await;
         let mut bad = Vec::new();
         for h in spec_pub(&v).all_hosts() {
-            let r = netinfo::check(&h, &ips).await;
+            let r = netinfo::check(&st.http, &h, &ips).await;
             if !r.points_here {
                 bad.push(h);
             }

@@ -40,7 +40,211 @@ fn ident(name: &str) -> String {
 }
 
 fn check(name: &str) -> R<()> {
-    db::db_name(db::STANDALONE, name).map_err(|e| e.to_string())
+    db::db_name(db::STANDALONE, name).map_err(|e| e.to_string())?;
+    // PostgreSQL truncates identifiers at 63 bytes and still reports success.
+    // The panel would then hand out a name that does not connect.
+    if name.len() > 63 {
+        return Err("PostgreSQL names can be at most 63 characters.".into());
+    }
+    Ok(())
+}
+
+/// psql runs `\` as its own command outside quotes and comments (`\!` is a
+/// shell, `\c` switches database, `\copy` and `\i` read files). A dump is
+/// SQL, so those are refused. The same bytes inside quotes, comments, or
+/// `COPY ... FROM stdin` data are not commands, and `\.` only ends that copy.
+fn reject_client_commands(sql: &[u8]) -> R<()> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum St {
+        Code,
+        LineComment,
+        BlockComment,
+        Single { escape: bool },
+        Double,
+        Dollar,
+    }
+    let mut st = St::Code;
+    let mut dollar = Vec::<u8>::new();
+    let mut i = 0;
+    let n = sql.len();
+    let mut word = Vec::<u8>::new();
+    let mut in_word = false;
+    let mut first: Option<Vec<u8>> = None;
+    let mut prev = Vec::<u8>::new();
+    let mut last = Vec::<u8>::new();
+    while i < n {
+        let c = sql[i];
+        match st {
+            St::LineComment => {
+                if c == b'\n' {
+                    st = St::Code;
+                }
+                i += 1;
+            }
+            St::BlockComment => {
+                if c == b'*' && sql.get(i + 1) == Some(&b'/') {
+                    st = St::Code;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            St::Single { escape } => {
+                if escape && c == b'\\' && i + 1 < n {
+                    i += 2;
+                } else if c == b'\'' && sql.get(i + 1) == Some(&b'\'') {
+                    i += 2;
+                } else if c == b'\'' {
+                    st = St::Code;
+                    i += 1;
+                } else {
+                    i += 1;
+                }
+            }
+            St::Double => {
+                if c == b'"' && sql.get(i + 1) == Some(&b'"') {
+                    i += 2;
+                } else if c == b'"' {
+                    st = St::Code;
+                    i += 1;
+                } else {
+                    i += 1;
+                }
+            }
+            St::Dollar => {
+                if c == b'$' && sql[i + 1..].starts_with(&dollar) && sql.get(i + 1 + dollar.len()) == Some(&b'$') {
+                    i += dollar.len() + 2;
+                    st = St::Code;
+                } else {
+                    i += 1;
+                }
+            }
+            St::Code if c == b'\\' => {
+                let start = i;
+                while i < n && sql[i] != b'\n' {
+                    i += 1;
+                }
+                let mut line = &sql[start..i];
+                if line.last() == Some(&b'\r') {
+                    line = &line[..line.len() - 1];
+                }
+                if line != b"\\." {
+                    return Err("import refused: the file contains a psql command. Import plain SQL.".into());
+                }
+            }
+            St::Code => {
+                if c == b'-' && sql.get(i + 1) == Some(&b'-') {
+                    finish_word(&mut word, &mut in_word, &mut first, &mut prev, &mut last);
+                    st = St::LineComment;
+                    i += 2;
+                    continue;
+                }
+                if c == b'/' && sql.get(i + 1) == Some(&b'*') {
+                    finish_word(&mut word, &mut in_word, &mut first, &mut prev, &mut last);
+                    st = St::BlockComment;
+                    i += 2;
+                    continue;
+                }
+                if c == b'\'' {
+                    let escape = i > 0 && sql[i - 1].eq_ignore_ascii_case(&b'e') && (i == 1 || {
+                        let p = sql[i - 2];
+                        !p.is_ascii_alphanumeric() && p != b'_' && p != b'$'
+                    });
+                    if in_word && !(escape && word.eq_ignore_ascii_case(b"e")) {
+                        finish_word(&mut word, &mut in_word, &mut first, &mut prev, &mut last);
+                    } else {
+                        word.clear();
+                        in_word = false;
+                    }
+                    st = St::Single { escape };
+                    i += 1;
+                    continue;
+                }
+                if c == b'"' {
+                    finish_word(&mut word, &mut in_word, &mut first, &mut prev, &mut last);
+                    st = St::Double;
+                    i += 1;
+                    continue;
+                }
+                if c == b'$' && !in_word {
+                    if let Some(tag) = dollar_tag(&sql[i + 1..]) {
+                        finish_word(&mut word, &mut in_word, &mut first, &mut prev, &mut last);
+                        i += tag.len() + 2;
+                        dollar = tag;
+                        st = St::Dollar;
+                        continue;
+                    }
+                }
+                if c == b';' {
+                    finish_word(&mut word, &mut in_word, &mut first, &mut prev, &mut last);
+                    let enter_copy = first.as_ref().is_some_and(|w| w.eq_ignore_ascii_case(b"COPY"))
+                        && prev.eq_ignore_ascii_case(b"FROM")
+                        && last.eq_ignore_ascii_case(b"STDIN");
+                    first = None;
+                    prev.clear();
+                    last.clear();
+                    i += 1;
+                    if enter_copy {
+                        while i < n && sql[i] != b'\n' {
+                            if !sql[i].is_ascii_whitespace() {
+                                return Err("import refused: the file contains a psql command. Import plain SQL.".into());
+                            }
+                            i += 1;
+                        }
+                        while i < n {
+                            let start = i;
+                            while i < n && sql[i] != b'\n' {
+                                i += 1;
+                            }
+                            let mut line = &sql[start..i];
+                            if line.last() == Some(&b'\r') {
+                                line = &line[..line.len() - 1];
+                            }
+                            if i < n {
+                                i += 1;
+                            }
+                            if line == b"\\." {
+                                break;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if c.is_ascii_whitespace() {
+                    finish_word(&mut word, &mut in_word, &mut first, &mut prev, &mut last);
+                } else {
+                    in_word = true;
+                    word.push(c);
+                }
+                i += 1;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn finish_word(word: &mut Vec<u8>, in_word: &mut bool, first: &mut Option<Vec<u8>>, prev: &mut Vec<u8>, last: &mut Vec<u8>) {
+    if *in_word {
+        if first.is_none() {
+            *first = Some(std::mem::take(word));
+        } else {
+            *prev = std::mem::take(last);
+            *last = std::mem::take(word);
+        }
+        *in_word = false;
+    }
+}
+
+/// `$tag$` or `$$` starting at the byte after the opening `$`. Returns the tag
+/// without the dollar signs.
+fn dollar_tag(after: &[u8]) -> Option<Vec<u8>> {
+    let end = after.iter().position(|&c| c == b'$')?;
+    let tag = &after[..end];
+    if tag.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_') {
+        Some(tag.to_vec())
+    } else {
+        None
+    }
 }
 
 fn random_hex(bytes: usize) -> String {
@@ -297,6 +501,7 @@ pub fn import(host: &dyn Host, paths: &Paths, name: &str, password: &str, upload
                 fs::copy(&src, &sql_file).map_err(io("copy"))?;
             }
             fs::set_permissions(&sql_file, fs::Permissions::from_mode(0o644)).map_err(io("sql file"))?;
+            reject_client_commands(&fs::read(&sql_file).map_err(io("read sql"))?)?;
             // the password goes in a file only `nobody` can read, never on the command line
             let pgpass = work.join("pgpass");
             sites::write_atomic(&pgpass, &format!("127.0.0.1:5432:{name}:{name}:{password}\n"), 0o600)?;
@@ -335,5 +540,31 @@ mod tests {
         assert_eq!(shared_buffers_mb(1000), 64);
         assert_eq!(shared_buffers_mb(8000), 512);
         assert!(conf_text(2048).contains("listen_addresses = '127.0.0.1'"));
+        let ok = format!("sa_{}", "a".repeat(60));
+        assert_eq!(ok.len(), 63);
+        assert!(check(&ok).is_ok());
+        assert!(check(&format!("sa_{}", "a".repeat(61))).is_err());
+    }
+
+    #[test]
+    fn import_refuses_psql_commands() {
+        let no = |s: &str| assert!(reject_client_commands(s.as_bytes()).is_err(), "{s:?}");
+        let yes = |s: &str| assert!(reject_client_commands(s.as_bytes()).is_ok(), "{s:?}");
+        no("\\! touch /tmp/x\n");
+        no("\\c postgres\nDROP TABLE posts;\n");
+        no("\\copy posts TO '/tmp/x'\n");
+        no("\\i /etc/passwd\n");
+        no("SELECT 1; \\! id\n");
+        no("SELECT 1 \\g\n");
+        no("/*x*/ \\! id\n");
+        yes("INSERT INTO posts VALUES (2, 'two');\n");
+        yes("SELECT '\\! not a command';\n");
+        yes("SELECT '\n\\! still a string\n';\n");
+        yes("-- \\! comment\nSELECT 1;\n");
+        yes("/* \\! comment */\nSELECT 1;\n");
+        yes("CREATE FUNCTION f() RETURNS text LANGUAGE sql AS $$\n\\! echo hi\n$$;\n");
+        yes("CREATE FUNCTION g() RETURNS text LANGUAGE sql AS $fn$\n\\c postgres\n$fn$;\n");
+        yes("COPY public.posts (id, body) FROM stdin;\n1\tone\n\\! kept as data\n\\.\nALTER TABLE ONLY public.posts ADD CONSTRAINT posts_pkey PRIMARY KEY (id);\n");
+        yes("copy t from stdin;\n\\.\n");
     }
 }

@@ -113,7 +113,14 @@ export function FilesTab({ site }: { site: Site }) {
       case "mkdir": return op.mutate({ op: "mkdir", path: join(dir, v) });
       case "create": return op.mutate({ op: "create", path: join(dir, v) });
       case "rename": return op.mutate({ op: "rename", from: join(dir, e!.name), to: join(dir, v) });
-      case "chmod": return op.mutate({ op: "chmod", path: join(dir, e!.name), mode: parseInt(v, 8) });
+      case "chmod": {
+        const mode = /^[0-7]{3,4}$/.test(v) ? parseInt(v, 8) : NaN;
+        if (!Number.isInteger(mode) || mode > 0o777) {
+          toast("error", "Use an octal mode from 000 to 777, for example 644.");
+          return;
+        }
+        return op.mutate({ op: "chmod", path: join(dir, e!.name), mode });
+      }
       case "zip": return op.mutate({ op: "zip", paths: e ? [join(dir, e.name)] : [...sel].map((n) => join(dir, n)), dest: join(dir, v) });
       case "unzip": return op.mutate({ op: "unzip", path: join(dir, e!.name), dest: join(dir, v) });
     }
@@ -391,7 +398,16 @@ function sourcesFor(site: Site, jobs: CronJobView[]): { key: string; label: stri
 export function LogsTab({ site, initial }: { site: Site; initial?: LogSel }) {
   const jobs = useQuery({ queryKey: ["cron", site.name], queryFn: () => api.get<CronJobView[]>(`/sites/${site.name}/cron`) });
   const sources = useMemo(() => sourcesFor(site, jobs.data ?? []), [site, jobs.data]);
-  const [key, setKey] = useState(initial ? (initial.source === "cron" ? `cron-${initial.id}` : initial.source) : sources[0]?.key ?? "nginx_access");
+  const want = initial ? (initial.source === "cron" ? `cron-${initial.id}` : initial.source) : null;
+  const [key, setKey] = useState(want ?? sources[0]?.key ?? "nginx_access");
+  const applied = useRef(false);
+  useEffect(() => {
+    if (applied.current || !want) return;
+    if (sources.some((s) => s.key === want)) {
+      setKey(want);
+      applied.current = true;
+    }
+  }, [want, sources]);
   const src = sources.find((s) => s.key === key) ?? sources[0];
   const [lines, setLines] = useState(200);
   const [follow, setFollow] = useState(true);

@@ -203,38 +203,66 @@ pub fn install(
         return Err(format!("the site folder is not empty ({}). Delete the files first or restore a backup.", others.join(", ")));
     }
     let placeholder = docroot.join("index.html");
+    let saved_index = fs::read(&placeholder).ok();
     if placeholder.exists() {
-        let _ = fs::remove_file(&placeholder);
+        fs::remove_file(&placeholder).map_err(io("remove placeholder"))?;
     }
+    // a failed download or core install must not leave wp-settings.php behind,
+    // or the next attempt is refused as "already installed"
+    let finish = (|| -> R<String> {
+        let (ok, out) = wp(host, paths, &spec, &["core", "download", "--locale=en_US"], None)?;
+        if !ok {
+            return Err(format!("downloading WordPress failed: {}", last_lines(&out, 3)));
+        }
+        let salts: [String; 8] = std::array::from_fn(|_| random_salt());
+        let cfg = docroot.join("wp-config.php");
+        let rel = format!("{}/wp-config.php", spec.kind.docroot());
+        crate::fsops::write_beneath(&home, &rel, &db::render_wp_config(dbname, password, &salts), 0o640).map_err(io("write wp-config.php"))?;
+        let web_gid = host.group_gid("nogroup").unwrap_or(uid);
+        host.chown(&cfg, uid, web_gid).map_err(io("chown"))?;
 
-    let (ok, out) = wp(host, paths, &spec, &["core", "download", "--locale=en_US"], None)?;
-    if !ok {
-        return Err(format!("downloading WordPress failed: {}", last_lines(&out, 3)));
+        let url_arg = format!("--url={url}");
+        let title_arg = format!("--title={title}");
+        let user_arg = format!("--admin_user={admin_user}");
+        let email_arg = format!("--admin_email={admin_email}");
+        let (ok, out) = wp(
+            host,
+            paths,
+            &spec,
+            &["core", "install", &url_arg, &title_arg, &user_arg, &email_arg, "--skip-email", "--prompt=admin_password"],
+            Some(format!("{admin_password}\n")),
+        )?;
+        if !ok {
+            // WP-CLI logs the prompted password back on stdout
+            return Err(format!("WordPress install failed: {}", last_lines(&out.replace(admin_password, "*****"), 3)));
+        }
+        let (ok, _) = wp(host, paths, &spec, &["plugin", "install", "litespeed-cache", "--activate"], None)?;
+        let cache = if ok { " LiteSpeed Cache is active." } else { " (LiteSpeed Cache could not be installed; add it later from the WordPress admin.)" };
+        Ok(format!("WordPress is installed. Sign in at {url}/wp-admin as {admin_user}.{cache}"))
+    })();
+    if finish.is_err() {
+        clear_docroot(&docroot);
+        if let Some(bytes) = saved_index {
+            if fs::write(&placeholder, bytes).is_ok() {
+                let _ = host.chown(&placeholder, uid, host.group_gid("nogroup").unwrap_or(uid));
+            }
+        }
     }
-    let salts: [String; 8] = std::array::from_fn(|_| random_salt());
-    let cfg = docroot.join("wp-config.php");
-    let rel = format!("{}/wp-config.php", spec.kind.docroot());
-    crate::fsops::write_beneath(&home, &rel, &db::render_wp_config(dbname, password, &salts), 0o640).map_err(io("write wp-config.php"))?;
-    let web_gid = host.group_gid("nogroup").unwrap_or(uid);
-    host.chown(&cfg, uid, web_gid).map_err(io("chown"))?;
+    finish
+}
 
-    let url_arg = format!("--url={url}");
-    let title_arg = format!("--title={title}");
-    let user_arg = format!("--admin_user={admin_user}");
-    let email_arg = format!("--admin_email={admin_email}");
-    let (ok, out) = wp(
-        host,
-        paths,
-        &spec,
-        &["core", "install", &url_arg, &title_arg, &user_arg, &email_arg, "--skip-email", "--prompt=admin_password"],
-        Some(format!("{admin_password}\n")),
-    )?;
-    if !ok {
-        return Err(format!("WordPress install failed: {}", last_lines(&out, 3)));
+/// Remove everything in `docroot` without following symlinks.
+fn clear_docroot(docroot: &Path) {
+    let Ok(rd) = fs::read_dir(docroot) else { return };
+    for ent in rd.flatten() {
+        let p = ent.path();
+        let Ok(meta) = fs::symlink_metadata(&p) else { continue };
+        if meta.file_type().is_symlink() || meta.is_file() {
+            let _ = fs::remove_file(&p);
+        } else {
+            let _ = fs::remove_dir_all(&p);
+        }
     }
-    let (ok, _) = wp(host, paths, &spec, &["plugin", "install", "litespeed-cache", "--activate"], None)?;
-    let cache = if ok { " LiteSpeed Cache is active." } else { " (LiteSpeed Cache could not be installed; add it later from the WordPress admin.)" };
-    Ok(format!("WordPress is installed. Sign in at {url}/wp-admin as {admin_user}.{cache}"))
 }
 
 fn last_lines(s: &str, n: usize) -> String {
@@ -261,7 +289,8 @@ pub fn cli(host: &dyn Host, paths: &Paths, name: &str, action: &WpAction) -> R<S
         WpAction::CoreUpdate => wp(host, paths, &spec, &["core", "update"], None)?,
         WpAction::PluginUpdateAll => wp(host, paths, &spec, &["plugin", "update", "--all"], None)?,
         WpAction::ResetPassword { user, password } => {
-            wp(host, paths, &spec, &["user", "update", user.as_str(), "--prompt=user_pass"], Some(format!("{password}\n")))?
+            let (ok, out) = wp(host, paths, &spec, &["user", "update", user.as_str(), "--prompt=user_pass"], Some(format!("{password}\n")))?;
+            (ok, out.replace(password, "*****"))
         }
         WpAction::ListAdmins => wp(host, paths, &spec, &["user", "list", "--role=administrator", "--field=user_login"], None)?,
     };

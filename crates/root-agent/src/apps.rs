@@ -360,6 +360,11 @@ pub fn set_env(host: &dyn Host, paths: &Paths, name: &str, vars: &[(String, Stri
         if !seen.insert(k) {
             return Err(format!("{k} is set twice"));
         }
+        // systemd EnvironmentFile= overrides Environment=, so these would
+        // replace the port, bind address, search path, or home the unit sets.
+        if matches!(k.as_str(), "PORT" | "HOST" | "PATH" | "HOME") {
+            return Err(format!("{k} is reserved; the panel sets it for the app"));
+        }
     }
     let text = app::render_env(vars).map_err(|e| e.to_string())?;
     if text.len() > 48 * 1024 {
@@ -575,54 +580,101 @@ fn activate(lock: Option<&tokio::sync::Mutex<()>>, ctx: &Ctx, id: &str, log: &Lo
     }
 
     log.step("Switch traffic");
+    // prepare the current link before nginx moves, so a failure here still has the old version
+    let cur = ctx.home().join("current");
+    let tmp = ctx.home().join(".current.tmp");
+    let _ = fs::remove_file(&tmp);
+    if fs::symlink_metadata(&cur).map(|m| m.is_dir() && !m.file_type().is_symlink()).unwrap_or(false) {
+        return Err(restore_old("current is a folder; remove it".into()));
+    }
+    if let Err(e) = std::os::unix::fs::symlink(format!("releases/{id}"), &tmp) {
+        return Err(restore_old(format!("symlink: {e}")));
+    }
+    let _ = ctx.host.chown(&tmp, ctx.uid, ctx.gid);
     // nginx and site state change under the global lock
     let _g = lock.map(|l| l.blocking_lock());
-    let mut spec = sites::load_specs(ctx.paths).into_iter().find(|s| &s.name == name).ok_or("site was removed")?;
+    let mut spec = sites::load_specs(ctx.paths).into_iter().find(|s| &s.name == name).ok_or_else(|| {
+        let _ = fs::remove_file(&tmp);
+        restore_old("site was removed".into())
+    })?;
     if let Some(a) = spec.app.as_mut() {
         a.active = new;
     }
     if spec.kind.is_web() {
         if let Err(e) = sites::apply_nginx_for(ctx.host, ctx.paths, &spec) {
+            let _ = fs::remove_file(&tmp);
             return Err(restore_old(e));
         }
         log.line(&format!("Nginx now sends traffic to port {}", ctx.app.port(new)));
     }
-    sites::save_spec(ctx.paths, &spec)?;
+    if let Err(e) = sites::save_spec(ctx.paths, &spec) {
+        // nginx already points at the new slot; put it back before stopping that slot
+        if ctx.spec.kind.is_web() {
+            let _ = sites::apply_nginx_for(ctx.host, ctx.paths, ctx.spec);
+        }
+        let _ = fs::remove_file(&tmp);
+        return Err(restore_old(e));
+    }
     let _ = ctx.host.run(Prog::Systemctl, &["enable", "--quiet", &new_unit]);
     if had_live && new != old {
         let _ = ctx.host.run(Prog::Systemctl, &["disable", "--now", "--quiet", &old_unit]);
         log.line(&format!("Stopped slot {}", old.tag()));
     }
-    // current -> live release
-    let cur = ctx.home().join("current");
-    let tmp = ctx.home().join(".current.tmp");
-    let _ = fs::remove_file(&tmp);
-    std::os::unix::fs::symlink(format!("releases/{id}"), &tmp).map_err(io("symlink"))?;
-    let _ = ctx.host.chown(&tmp, ctx.uid, ctx.gid);
-    if fs::symlink_metadata(&cur).map(|m| m.is_dir() && !m.file_type().is_symlink()).unwrap_or(false) {
-        return Err("current is a folder; remove it".into());
+    // current -> live release. Traffic is already here, so a link error must not fail the deploy.
+    if let Err(e) = fs::rename(&tmp, &cur) {
+        log.line(&format!("could not update the current link: {e}"));
     }
-    fs::rename(&tmp, &cur).map_err(io("switch current"))?;
     let mut list = load_releases(ctx.paths, name);
     for r in list.iter_mut() {
         r.live = r.id == id;
     }
-    save_releases(ctx.paths, name, &list)?;
+    // traffic is already on this release; losing the bookkeeping write must not fail the deploy
+    if let Err(e) = save_releases(ctx.paths, name, &list) {
+        log.line(&format!("could not record the live release: {e}"));
+    }
     Ok(())
 }
 
-/// Remove old releases beyond the newest KEEP_RELEASES (never the live one).
+/// Release id the `current` symlink points at, if it is one of ours.
+fn current_release_id(paths: &Paths, name: &str) -> Option<String> {
+    let target = fs::read_link(home(paths, name).join("current")).ok()?;
+    let id = target.file_name()?.to_str()?;
+    release_id(id).ok().map(|_| id.to_string())
+}
+
+/// True when this release is already what the site is serving, so a later
+/// error must not delete its files. A unit that is merely starting does not count:
+/// the live flag and the `current` link are set only after traffic has moved.
+fn release_is_serving(paths: &Paths, name: &str, id: &str) -> bool {
+    current_release_id(paths, name).as_deref() == Some(id) || load_releases(paths, name).iter().any(|r| r.id == id && r.live)
+}
+
+/// Remove old releases beyond the newest KEEP_RELEASES successful ones
+/// (never the live one). Failed records have no files; they must not use up
+/// the slots or the previous good release is deleted and cannot be restored.
 fn prune(paths: &Paths, name: &str) {
     let mut list = load_releases(paths, name);
     list.sort_by(|a, b| b.id.cmp(&a.id));
-    let mut kept = 0;
+    let mut kept_ok = 0;
+    let mut kept_failed = 0;
     let mut out = Vec::new();
     for r in list {
-        let keep = r.live || r.state == ReleaseState::Running || kept < KEEP_RELEASES;
-        if keep {
-            if !r.live {
-                kept += 1;
+        let keep = if r.live || r.state == ReleaseState::Running {
+            true
+        } else if r.state == ReleaseState::Ok {
+            let keep = kept_ok < KEEP_RELEASES;
+            if keep {
+                kept_ok += 1;
             }
+            keep
+        } else {
+            let keep = kept_failed < KEEP_RELEASES;
+            if keep {
+                kept_failed += 1;
+            }
+            keep
+        };
+        if keep {
             out.push(r);
         } else {
             let _ = fs::remove_dir_all(releases_dir(paths, name).join(&r.id));
@@ -691,12 +743,26 @@ pub fn start_deploy(agent: &Arc<Agent>, name: &str, upload: &str, commit: Option
             }
             Err(e) => {
                 log.line(&format!("\nDeploy failed: {e}"));
-                update_release(&a.paths, &n, &id, |r| {
-                    r.state = ReleaseState::Failed;
-                    r.message = e.clone();
-                });
-                // free the space; the log stays
-                let _ = fs::remove_dir_all(releases_dir(&a.paths, &n).join(&id));
+                if release_is_serving(&a.paths, &n, &id) {
+                    // traffic already moved; deleting the folder would take the site down
+                    log.line("The new release is already in service; it was left in place.");
+                    let mut list = load_releases(&a.paths, &n);
+                    for r in list.iter_mut() {
+                        if r.id == id {
+                            r.state = ReleaseState::Ok;
+                            r.message = "Live".into();
+                        }
+                        r.live = r.id == id;
+                    }
+                    let _ = save_releases(&a.paths, &n, &list);
+                } else {
+                    update_release(&a.paths, &n, &id, |r| {
+                        r.state = ReleaseState::Failed;
+                        r.message = e.clone();
+                    });
+                    // free the space; the log stays
+                    let _ = fs::remove_dir_all(releases_dir(&a.paths, &n).join(&id));
+                }
             }
         }
         a.deploys.lock().unwrap().remove(&n);
@@ -907,11 +973,24 @@ pub fn recover_interrupted(paths: &Paths) {
     for spec in sites::load_specs(paths).into_iter().filter(|s| s.kind.is_app()) {
         let mut list = load_releases(paths, &spec.name);
         let mut changed = false;
+        let mut promoted: Option<String> = None;
         for r in list.iter_mut().filter(|r| r.state == ReleaseState::Running) {
-            r.state = ReleaseState::Failed;
-            r.message = "interrupted (the agent restarted)".into();
-            let _ = fs::remove_dir_all(releases_dir(paths, &spec.name).join(&r.id));
+            let serving = r.live || current_release_id(paths, &spec.name).as_deref() == Some(r.id.as_str());
+            if serving {
+                r.state = ReleaseState::Ok;
+                r.message = "Live".into();
+                promoted = Some(r.id.clone());
+            } else {
+                r.state = ReleaseState::Failed;
+                r.message = "interrupted (the agent restarted)".into();
+                let _ = fs::remove_dir_all(releases_dir(paths, &spec.name).join(&r.id));
+            }
             changed = true;
+        }
+        if let Some(id) = promoted {
+            for r in list.iter_mut() {
+                r.live = r.id == id;
+            }
         }
         if changed {
             let _ = save_releases(paths, &spec.name, &list);
@@ -1034,5 +1113,37 @@ mod tests {
         assert!(release_id("20261209-101500").is_ok());
         assert!(release_id("../../etc/passwd").is_err());
         assert!(release_id("20261209_101500").is_err());
+    }
+
+    #[test]
+    fn failed_deploys_do_not_drop_rollback_releases() {
+        let d = tempfile::tempdir().unwrap();
+        let paths = crate::testing::temp_paths(d.path(), false);
+        let name = "shop";
+        let mk = |id: &str, state: ReleaseState, live: bool| ReleaseInfo {
+            id: id.into(),
+            created_at: 0,
+            state,
+            message: String::new(),
+            live,
+            commit: None,
+        };
+        let mut list = vec![
+            mk("20260101-000007", ReleaseState::Ok, true),
+            mk("20260101-000001", ReleaseState::Ok, false),
+        ];
+        for i in 2..=6 {
+            list.push(mk(&format!("20260101-00000{i}"), ReleaseState::Failed, false));
+        }
+        for r in &list {
+            std::fs::create_dir_all(releases_dir(&paths, name).join(&r.id)).unwrap();
+        }
+        save_releases(&paths, name, &list).unwrap();
+        prune(&paths, name);
+        assert!(releases_dir(&paths, name).join("20260101-000001").is_dir(), "previous good release was deleted");
+        assert!(releases_dir(&paths, name).join("20260101-000007").is_dir());
+        let kept = load_releases(&paths, name);
+        assert!(kept.iter().any(|r| r.id == "20260101-000001" && r.state == ReleaseState::Ok));
+        assert!(kept.iter().any(|r| r.state == ReleaseState::Failed));
     }
 }

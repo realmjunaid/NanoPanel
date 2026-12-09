@@ -166,6 +166,11 @@ function Certificates() {
 
 function Appearance() {
   const [t, setT] = useState<Theme>(getTheme());
+  useEffect(() => {
+    const sync = () => setT(getTheme());
+    window.addEventListener("np-theme", sync);
+    return () => window.removeEventListener("np-theme", sync);
+  }, []);
   return (
     <Card>
       <CardTitle icon={<Palette className="size-4" />}>Appearance</CardTitle>

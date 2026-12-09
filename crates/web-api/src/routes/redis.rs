@@ -85,12 +85,17 @@ pub struct Enabled {
 
 pub async fn enable(State(st): State<AppState>, user: AuthUser, Path(name): Path<String>) -> ApiResult<Json<Enabled>> {
     let (id, old, kind) = secret(&st, &name).await?;
+    let had = old.is_some();
     let password = old.unwrap_or_else(gen);
     let hash = hex::encode(Sha256::digest(password.as_bytes()));
     let r = call_api(&st.cfg.agent_socket, &AgentCommand::SetRedisSite { site: name.clone(), password_hash: Some(hash) }).await;
     audit::record(&st.db, Entry { actor: &user.username, action: "redis.enable", target: &name, ip: &user.ip, ok: r.is_ok(), detail: "" }).await;
     r?;
-    sqlx::query("UPDATE sites SET redis_enc = ? WHERE id = ?").bind(st.secrets.seal(password.as_bytes())).bind(id).execute(&st.db).await?;
+    if let Err(e) = sqlx::query("UPDATE sites SET redis_enc = ? WHERE id = ?").bind(st.secrets.seal(password.as_bytes())).bind(id).execute(&st.db).await {
+        let revert = had.then(|| hex::encode(Sha256::digest(password.as_bytes())));
+        let _ = call_api(&st.cfg.agent_socket, &AgentCommand::SetRedisSite { site: name.clone(), password_hash: revert }).await;
+        return Err(e.into());
+    }
     let mut message = format!("Redis is on. Keys must start with {}.", rd::prefix_for(&name));
     if kind == SiteKind::Wordpress {
         let wp = call_api(&st.cfg.agent_socket, &AgentCommand::WpRedis { site: name.clone(), password: Some(password.clone()) }).await;

@@ -113,14 +113,15 @@ fn cron_files(paths: &Paths, name: &str) -> Vec<PathBuf> {
 }
 
 /// What a job's command runs: `php` and `wp` map to the site's PHP.
-fn cron_exec(paths: &Paths, spec: &SiteSpec, words: Vec<String>) -> R<Vec<String>> {
+fn cron_exec(host: &dyn Host, paths: &Paths, spec: &SiteSpec, words: Vec<String>) -> R<Vec<String>> {
     let php = spec.php.map(|v| paths.ols_root.join(v.lsphp()).join("bin/lsphp").to_string_lossy().into_owned());
     let mut w = words;
     match w[0].as_str() {
         "php" => w[0] = php.ok_or("php commands only work in PHP projects")?,
         "wp" => {
             let php = php.ok_or("wp commands only work in WordPress projects")?;
-            w[0] = paths.runtimes.join("wp-cli.phar").to_string_lossy().into_owned();
+            let phar = crate::wordpress::ensure_wp_cli(host, paths)?;
+            w[0] = phar.to_string_lossy().into_owned();
             w.insert(0, php);
         }
         _ => {}
@@ -166,7 +167,7 @@ pub fn set_cron(host: &dyn Host, paths: &Paths, name: &str, jobs: &[CronJob]) ->
     let mut wanted = std::collections::HashSet::new();
     for j in jobs {
         let words = nanopanel_core::app::command_words(&j.command)?;
-        let exec = cron_exec(paths, &spec, words)?;
+        let exec = cron_exec(host, paths, &spec, words)?;
         let base = cron::unit_base(name, j.id);
         let svc = cron::render_service(j, &CronCtx { site: name, user: &user, home: &home, workdir: &workdir, path: &path, exec: &exec, read_only: &ro, limits: &limits, env_file: spec.kind.is_app() });
         let tmr = cron::render_timer(j, name).map_err(|e| e.to_string())?;
