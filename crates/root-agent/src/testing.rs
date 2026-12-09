@@ -41,6 +41,8 @@ pub struct FakeHost {
     pub packages: Mutex<Vec<String>>,
     /// `pg_dumpall` fails.
     pub pg_dumpall_fails: Mutex<bool>,
+    /// When systemd says OpenLiteSpeed last started (unix seconds); None: unknown.
+    pub ols_started: Mutex<Option<u64>>,
 }
 
 impl Drop for FakeHost {
@@ -387,17 +389,23 @@ impl Host for FakeHost {
                 self.packages.lock().unwrap().retain(|n| !args[3..].contains(&n.as_str()));
                 ok(true)
             }
-            Prog::Lswsctrl if args == ["stop"] => {
-                // a full stop closes OpenLiteSpeed's port 8088 sockets
+            Prog::Systemctl if args == ["restart", "lshttpd.service"] => {
+                // a full restart closes OpenLiteSpeed's old 8088 and 7080 sockets
                 if let (Some(dir), false) = (self.proc_net.lock().unwrap().clone(), *self.ols_socket_sticks.lock().unwrap()) {
                     for f in ["tcp", "tcp6"] {
                         if let Ok(t) = std::fs::read_to_string(dir.join(f)) {
-                            let kept: String = t.lines().filter(|l| !l.contains(":1F98 ")).map(|l| format!("{l}\n")).collect();
+                            let kept: String = t.lines().filter(|l| !l.contains(":1F98 ") && !l.contains(":1BA8 ")).map(|l| format!("{l}\n")).collect();
                             std::fs::write(dir.join(f), kept)?;
                         }
                     }
                 }
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                *self.ols_started.lock().unwrap() = Some(now);
                 ok(true)
+            }
+            Prog::Systemctl if args.first() == Some(&"show") && args.last() == Some(&"lshttpd.service") => {
+                let out = self.ols_started.lock().unwrap().map(|t| format!("@{t}\n")).unwrap_or_default();
+                Ok(CmdOut { ok: true, stdout: out, stderr: String::new() })
             }
             Prog::Certbot => self.fake_certbot(args),
             Prog::Openssl => {

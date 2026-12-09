@@ -79,11 +79,11 @@ async fn main() -> anyhow::Result<()> {
             Ok(false) => {}
             Err(e) => tracing::warn!("could not repair nanopanel-agent.service: {e}"),
         }
-        // OpenLiteSpeed may still hold the stock public port 8088 listener
+        // OpenLiteSpeed may hold a public 8088/7080 listener, or run an old config
         std::thread::spawn(|| match nanopanel_root_agent::sites::secure_ols_on_start(&RealHost, &Paths::system()) {
-            Ok(true) => tracing::warn!("OpenLiteSpeed listened on port 8088 for every address; restarted it on 127.0.0.1 only"),
+            Ok(true) => tracing::warn!("OpenLiteSpeed was public or ran an old config; rewrote it and restarted it fully"),
             Ok(false) => {}
-            Err(e) => tracing::warn!("could not secure OpenLiteSpeed's port 8088: {e}"),
+            Err(e) => tracing::warn!("could not repair OpenLiteSpeed: {e}"),
         });
     }
     let listener = bind(&cfg)?;

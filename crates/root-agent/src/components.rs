@@ -135,13 +135,22 @@ fn install_ols(host: &dyn Host, paths: &Paths) -> R<String> {
             let _ = host.chown(&conf, uid, gid);
         }
     }
-    let admin = paths.ols_root.join("admin/conf/admin_config.conf");
-    if let Ok(text) = fs::read_to_string(&admin) {
-        sites::write_atomic(&admin, &lockdown_admin_conf(&text), 0o640)?;
-    }
+    lock_admin(paths)?;
     let _ = host.run(Prog::Systemctl, &["enable", "lsws"]);
     sites::restart_ols(host, paths)?;
     Ok("OpenLiteSpeed is installed, listens on 127.0.0.1 only and sits behind Nginx. Install a PHP version next.".into())
+}
+
+/// Keep OpenLiteSpeed's WebAdmin (port 7080) on 127.0.0.1.
+pub fn lock_admin(paths: &Paths) -> R<()> {
+    let admin = paths.ols_root.join("admin/conf/admin_config.conf");
+    if let Ok(text) = fs::read_to_string(&admin) {
+        let locked = lockdown_admin_conf(&text);
+        if locked != text {
+            sites::write_atomic(&admin, &locked, 0o640)?;
+        }
+    }
+    Ok(())
 }
 
 fn install_php(host: &dyn Host, paths: &Paths, v: PhpVersion) -> R<String> {
@@ -156,8 +165,7 @@ fn install_php(host: &dyn Host, paths: &Paths, v: PhpVersion) -> R<String> {
             missing.push(ext);
         }
     }
-    let _ = host.run(Prog::Lswsctrl, &["restart"]);
-    let _ = paths;
+    let _ = sites::restart_ols(host, paths);
     let extra = if missing.is_empty() { String::new() } else { format!(" (not available: {})", missing.join(", ")) };
     Ok(format!("PHP {} is installed{extra}.", v.label()))
 }
@@ -200,7 +208,7 @@ pub fn uninstall(host: &dyn Host, paths: &Paths, c: Removable) -> R<String> {
     let what = c.label();
     match c {
         Removable::OpenLiteSpeed => {
-            let _ = host.run(Prog::Lswsctrl, &["stop"]);
+            let _ = host.run(Prog::Systemctl, &["disable", "--now", sites::OLS_UNIT]);
             purge_matching(host, &["openlitespeed", "lsphp*"], &what)?;
             let _ = fs::remove_dir_all(&paths.ols_root);
             pkg::remove_sources_named(paths, "lst_");

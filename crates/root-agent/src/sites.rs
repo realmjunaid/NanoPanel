@@ -351,7 +351,7 @@ fn apply_ols(host: &dyn Host, paths: &Paths, sites: &[SiteSpec], removed: Option
             for (p, old) in touched {
                 restore(&p, old);
             }
-            let _ = host.run(Prog::Lswsctrl, &["restart"]);
+            let _ = host.run(Prog::Systemctl, &["reload", OLS_UNIT]);
             Err(e)
         }
     }
@@ -393,47 +393,67 @@ fn proc_tcp(paths: &Paths) -> String {
     t
 }
 
-/// Restart OpenLiteSpeed so the managed 127.0.0.1 listener is live.
-/// A graceful restart keeps the listening sockets it already has: on a
-/// server that once ran the stock `*:8088` listener, that public socket
-/// survives, holds the port, and the managed listener never starts (Nginx
-/// then reaches the Example site). In that case stop and start it fully.
+/// OpenLiteSpeed's systemd unit (`lsws.service` is an alias).
+pub const OLS_UNIT: &str = "lshttpd.service";
+/// OpenLiteSpeed's WebAdmin port; must stay on 127.0.0.1.
+const OLS_ADMIN_PORT: u16 = 7080;
+
+fn ols_public(paths: &Paths) -> bool {
+    let t = proc_tcp(paths);
+    listens_publicly_on(&t, site::OLS_PORT) || listens_publicly_on(&t, OLS_ADMIN_PORT)
+}
+
+/// Load a changed OpenLiteSpeed config. Always through systemd, never by
+/// running `lswsctrl` here: the agent has a private /tmp, so lswsctrl cannot
+/// see OpenLiteSpeed's pid file (/tmp/lshttpd), thinks it is down and starts
+/// a second copy, which dies on "address already in use" while the old one
+/// keeps serving the old config (new sites answer 404). A graceful reload
+/// first; a full restart when it fails or a public listener is left over.
 pub fn restart_ols(host: &dyn Host, paths: &Paths) -> R<()> {
-    let r = host.run(Prog::Lswsctrl, &["restart"]).map_err(io("lswsctrl"))?;
-    if !r.ok {
-        return Err(format!("OpenLiteSpeed restart failed: {}", first_lines(&r.stderr, 2)));
-    }
-    let port = site::OLS_PORT;
-    if !listens_publicly_on(&proc_tcp(paths), port) {
+    let r = host.run(Prog::Systemctl, &["reload", OLS_UNIT]).map_err(io("systemctl"))?;
+    if r.ok && !ols_public(paths) {
         return Ok(());
     }
-    let _ = host.run(Prog::Lswsctrl, &["stop"]);
-    for _ in 0..20 {
-        if !listens_on(&proc_tcp(paths), port) {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(250));
-    }
-    let r = host.run(Prog::Lswsctrl, &["start"]).map_err(io("lswsctrl"))?;
+    full_restart_ols(host, paths)
+}
+
+fn full_restart_ols(host: &dyn Host, paths: &Paths) -> R<()> {
+    let r = host.run(Prog::Systemctl, &["restart", OLS_UNIT]).map_err(io("systemctl"))?;
     if !r.ok {
         return Err(format!("OpenLiteSpeed did not start: {}", first_lines(&r.stderr, 2)));
     }
-    if listens_publicly_on(&proc_tcp(paths), port) {
-        return Err(format!(
-            "OpenLiteSpeed still listens on port {port} for every address. Run `sudo systemctl restart lsws` and check /usr/local/lsws/conf/httpd_config.conf for a listener other than NanoPanel."
-        ));
+    for _ in 0..20 {
+        if !ols_public(paths) {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
     }
-    Ok(())
+    Err(format!(
+        "OpenLiteSpeed still listens on port {} or {OLS_ADMIN_PORT} for every address. Run `sudo systemctl restart lsws` and check /usr/local/lsws/conf/httpd_config.conf for a listener other than NanoPanel.",
+        site::OLS_PORT
+    ))
 }
 
-/// At agent start: when OpenLiteSpeed still listens on port 8088 for every
-/// address (servers set up before v0.1.9), rewrite its config and restart it
-/// fully. Returns whether it had to.
+/// The running OpenLiteSpeed started before its config last changed, so it
+/// may be serving an old config. Unknown (no systemd answer) counts as no.
+fn ols_older_than_config(host: &dyn Host, paths: &Paths) -> bool {
+    let Ok(o) = host.run(Prog::Systemctl, &["show", "--timestamp=unix", "-p", "ActiveEnterTimestamp", "--value", OLS_UNIT]) else { return false };
+    let Some(started) = o.stdout.trim().strip_prefix('@').and_then(|s| s.split('.').next()?.parse::<u64>().ok()) else { return false };
+    let changed = fs::metadata(paths.ols_main()).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+    changed.is_some_and(|c| c.as_secs() > started)
+}
+
+/// At agent start: when OpenLiteSpeed still listens on 8088 or 7080 for every
+/// address, or runs a config older than the one on disk (servers where
+/// earlier versions' restarts silently failed), rewrite its config and
+/// restart it fully. Returns whether it had to.
 pub fn secure_ols_on_start(host: &dyn Host, paths: &Paths) -> R<bool> {
-    if !host.exists(Prog::Lswsctrl) || !listens_publicly_on(&proc_tcp(paths), site::OLS_PORT) {
+    if !host.exists(Prog::Lswsctrl) || (!ols_public(paths) && !ols_older_than_config(host, paths)) {
         return Ok(false);
     }
+    crate::components::lock_admin(paths)?;
     apply_ols(host, paths, &load_specs(paths), None)?;
+    full_restart_ols(host, paths)?;
     Ok(true)
 }
 

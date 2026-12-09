@@ -216,13 +216,12 @@ fn apply_panel_domain_writes_and_removes_nginx() {
 
 const TCP_HEADER: &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
 // 0.0.0.0:8088 LISTEN (the stock OpenLiteSpeed listener) and 127.0.0.1:8443 LISTEN
+// 0.0.0.0:7080 LISTEN (OpenLiteSpeed WebAdmin open to the internet)
+const TCP_ADMIN: &str = "   0: 00000000:1BA8 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1 1 0 100 0 0 10 0\n";
 const TCP_STALE: &str = "   0: 00000000:1F98 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1 1 0 100 0 0 10 0\n   1: 0100007F:20FB 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 2 1 0 100 0 0 10 0\n";
 
 #[test]
 fn ols_gets_a_full_restart_when_the_old_public_listener_survives() {
-    // Seen on a real VPS: a graceful `lswsctrl restart` kept the stock
-    // 0.0.0.0:8088 socket, so the new 127.0.0.1:8088 listener never started,
-    // Nginx reached the Example site and port 8088 was open to the internet.
     let (_d, paths, h) = setup(true);
     std::fs::create_dir_all(&paths.proc_net).unwrap();
     let tcp = paths.proc_net.join("tcp");
@@ -230,13 +229,15 @@ fn ols_gets_a_full_restart_when_the_old_public_listener_survives() {
     sites::apply_site(&h, &paths, &spec("wpsite", SiteKind::Wordpress, "wp.example.com")).unwrap();
     let calls = h.calls.lock().unwrap().clone();
     let at = |c: &str| calls.iter().position(|x| x == c).unwrap_or_else(|| panic!("{c} not run: {calls:?}"));
-    assert!(at("Lswsctrl restart") < at("Lswsctrl stop") && at("Lswsctrl stop") < at("Lswsctrl start"), "{calls:?}");
+    assert!(at("Systemctl reload lshttpd.service") < at("Systemctl restart lshttpd.service"), "{calls:?}");
     assert!(!std::fs::read_to_string(&tcp).unwrap().contains(":1F98"));
 
-    // a healthy server keeps the cheap graceful restart
+    // a healthy server keeps the cheap graceful reload
     h.calls.lock().unwrap().clear();
     sites::apply_site(&h, &paths, &spec("wpsite", SiteKind::Wordpress, "wp.example.com")).unwrap();
-    assert!(!h.calls.lock().unwrap().iter().any(|c| c == "Lswsctrl stop"));
+    let calls = h.calls.lock().unwrap().clone();
+    assert!(calls.iter().any(|c| c == "Systemctl reload lshttpd.service"), "{calls:?}");
+    assert!(!calls.iter().any(|c| c == "Systemctl restart lshttpd.service"), "{calls:?}");
 
     // if the public socket will not go away, say so instead of reporting success
     std::fs::write(&tcp, format!("{TCP_HEADER}{TCP_STALE}")).unwrap();
@@ -246,20 +247,47 @@ fn ols_gets_a_full_restart_when_the_old_public_listener_survives() {
 }
 
 #[test]
+fn ols_is_never_restarted_with_lswsctrl() {
+    // Seen on the real VPS: the agent's private /tmp hides OpenLiteSpeed's pid
+    // file, so `lswsctrl restart` started a second copy that died ("address
+    // already in use") and the old one kept the old config: new sites got 404.
+    let (_d, paths, h) = setup(true);
+    sites::apply_site(&h, &paths, &spec("wpsite", SiteKind::Wordpress, "wp.example.com")).unwrap();
+    sites::remove_site(&h, &paths, "wpsite").unwrap();
+    let calls = h.calls.lock().unwrap().clone();
+    assert!(!calls.iter().any(|c| c.starts_with("Lswsctrl")), "{calls:?}");
+}
+
+#[test]
 fn agent_start_repairs_a_public_ols_listener_once() {
     let (_d, paths, h) = setup(true);
     sites::apply_site(&h, &paths, &spec("wpsite", SiteKind::Wordpress, "wp.example.com")).unwrap();
+    let restarted = |h: &nanopanel_root_agent::testing::FakeHost| h.calls.lock().unwrap().iter().any(|c| c == "Systemctl restart lshttpd.service");
     // nothing to do on a healthy server
     h.calls.lock().unwrap().clear();
     assert_eq!(sites::secure_ols_on_start(&h, &paths), Ok(false));
-    assert!(h.calls.lock().unwrap().is_empty());
-    // the stale public listener from before the update: rewrite and fully restart
+    assert!(!restarted(&h));
+    // the stale public listener (8088 or the 7080 WebAdmin): rewrite and fully restart
     std::fs::create_dir_all(&paths.proc_net).unwrap();
-    std::fs::write(paths.proc_net.join("tcp"), format!("{TCP_HEADER}{TCP_STALE}")).unwrap();
+    std::fs::write(paths.proc_net.join("tcp"), format!("{TCP_HEADER}{TCP_ADMIN}")).unwrap();
     assert_eq!(sites::secure_ols_on_start(&h, &paths), Ok(true));
-    assert!(h.calls.lock().unwrap().iter().any(|c| c == "Lswsctrl start"));
+    assert!(restarted(&h));
     let main = std::fs::read_to_string(paths.ols_root.join("conf/httpd_config.conf")).unwrap();
     assert!(main.contains("map                     np_wpsite wp.example.com"), "{main}");
+    assert_eq!(sites::secure_ols_on_start(&h, &paths), Ok(false));
+}
+
+#[test]
+fn agent_start_restarts_ols_running_an_old_config() {
+    let (_d, paths, h) = setup(true);
+    sites::apply_site(&h, &paths, &spec("wpsite", SiteKind::Wordpress, "wp.example.com")).unwrap();
+    // OpenLiteSpeed started an hour before its config last changed
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    *h.ols_started.lock().unwrap() = Some(now - 3600);
+    h.calls.lock().unwrap().clear();
+    assert_eq!(sites::secure_ols_on_start(&h, &paths), Ok(true));
+    assert!(h.calls.lock().unwrap().iter().any(|c| c == "Systemctl restart lshttpd.service"));
+    // started after the change now: left alone
     assert_eq!(sites::secure_ols_on_start(&h, &paths), Ok(false));
 }
 
