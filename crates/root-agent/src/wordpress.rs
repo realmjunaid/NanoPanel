@@ -82,31 +82,48 @@ fn spec_of(paths: &Paths, name: &str) -> R<SiteSpec> {
 
 /// Run `php wp-cli.phar <args>` as the site user in the docroot; returns the output.
 fn wp(host: &dyn Host, paths: &Paths, spec: &SiteSpec, args: &[&str], stdin: Option<String>) -> R<(bool, String)> {
-    let (uid, gid) = host.user_ids(&spec.linux_user()).ok_or("site user not found")?;
     let php = php_cli(paths, spec)?;
     let cli = ensure_wp_cli(host, paths)?;
     let home = paths.home_root.join(spec.linux_user());
     let docroot = home.join(spec.kind.docroot());
-    // output goes to a root-only folder (never into the site user's folders)
-    fs::create_dir_all(&paths.deploy_logs).map_err(io("log dir"))?;
-    let log = paths.deploy_logs.join(format!("wp-{}-{}.log", spec.name, random_salt().chars().filter(|c| c.is_ascii_alphanumeric()).take(12).collect::<String>()));
-    let _ = fs::remove_file(&log);
     let mut argv = vec![php.to_string_lossy().into_owned(), cli.to_string_lossy().into_owned()];
     argv.extend(args.iter().map(|a| a.to_string()));
     argv.push("--no-color".into());
+    let env = vec![("WP_CLI_CACHE_DIR".to_string(), home.join("tmp/wp-cli-cache").to_string_lossy().into_owned())];
+    run_captured(host, paths, spec, argv, docroot, env, stdin)
+}
+
+/// Run a program as the site user (memory/CPU capped, 10 minutes max) and
+/// return (ok, the last 32 KB of its output). The output file lives in a
+/// root-only folder, never in the site user's folders.
+pub(crate) fn run_captured(
+    host: &dyn Host,
+    paths: &Paths,
+    spec: &SiteSpec,
+    argv: Vec<String>,
+    cwd: PathBuf,
+    extra_env: Vec<(String, String)>,
+    stdin: Option<String>,
+) -> R<(bool, String)> {
+    let (uid, gid) = host.user_ids(&spec.linux_user()).ok_or("site user not found")?;
+    let home = paths.home_root.join(spec.linux_user());
+    fs::create_dir_all(&paths.deploy_logs).map_err(io("log dir"))?;
+    let log = paths.deploy_logs.join(format!("run-{}-{}.log", spec.name, random_salt().chars().filter(|c| c.is_ascii_alphanumeric()).take(12).collect::<String>()));
+    let _ = fs::remove_file(&log);
+    let mut env = vec![
+        ("PATH".to_string(), "/usr/local/bin:/usr/bin:/bin".to_string()),
+        ("HOME".to_string(), home.to_string_lossy().into_owned()),
+    ];
+    env.extend(extra_env);
     let ok = host
         .run_as(
             &RunSpec {
                 uid,
                 gid,
                 home: home.clone(),
-                cwd: docroot,
+                cwd,
                 argv,
-                env: vec![
-                    ("PATH".into(), "/usr/local/bin:/usr/bin:/bin".into()),
-                    ("HOME".into(), home.to_string_lossy().into_owned()),
-                    ("WP_CLI_CACHE_DIR".into(), home.join("tmp/wp-cli-cache").to_string_lossy().into_owned()),
-                ],
+                env,
                 env_file: None,
                 memory_mb: 512,
                 cpu_percent: 100,
@@ -116,7 +133,7 @@ fn wp(host: &dyn Host, paths: &Paths, spec: &SiteSpec, args: &[&str], stdin: Opt
             },
             &log,
         )
-        .map_err(io("wp-cli"))?;
+        .map_err(io("run"))?;
     let mut out = String::new();
     if let Ok(mut f) = fs::File::open(&log) {
         let _ = f.read_to_string(&mut out);
@@ -131,6 +148,10 @@ fn wp(host: &dyn Host, paths: &Paths, spec: &SiteSpec, args: &[&str], stdin: Opt
         out = out[i..].to_string();
     }
     Ok((ok, out.trim().to_string()))
+}
+
+pub(crate) fn php_cli_pub(paths: &Paths, spec: &SiteSpec) -> R<PathBuf> {
+    php_cli(paths, spec)
 }
 
 fn random_salt() -> String {

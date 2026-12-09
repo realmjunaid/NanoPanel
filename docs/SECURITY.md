@@ -233,3 +233,15 @@ inline styles (needed for progress bars).
 See docs/SECURITY-REVIEW.md for the full list. In short: agent logs hide
 secrets, root writes into site folders refuse symlinks, and restored
 backups are cleaned of device files and setuid bits.
+
+## One-click sign-in (after phase 14)
+- WordPress and app admin sign-in links carry a random 256-bit token that
+  works once and for 60 seconds. The server side stores only its SHA-256;
+  any attempt (right or wrong) ends the link. Every use is audit-logged.
+- The WordPress side is a must-use plugin written by the site user; it
+  signs in only users with `manage_options`.
+- Laravel/Node/Python reset helpers run as the site user, never as root,
+  and get passwords on stdin, never on a command line.
+- One-click installs from the Services page run fixed package lists only;
+  OpenLiteSpeed's repository script is fetched over https (same trust as
+  install.sh).

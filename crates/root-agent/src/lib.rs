@@ -4,8 +4,10 @@
 //! `nanopanel_core::protocol::AgentCommand`. Commands are spawned with
 //! separate arguments, never through a shell.
 
+pub mod app_admin;
 pub mod apps;
 pub mod clone;
+pub mod components;
 pub mod databases;
 pub mod files;
 pub mod fsops;
@@ -333,6 +335,8 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
                     }
                     AgentCommand::WpCli { name, action } => done(wordpress::cli(h, p, &name, &action)),
                     AgentCommand::WpLogin { name, user, token_hash } => done(wordpress::arm_login(h, p, &name, &user, &token_hash)),
+                    AgentCommand::AppAdmin { name, action } => done(app_admin::run(h, p, &name, &action)),
+                    AgentCommand::InstallComponent { component } => done(components::install(h, p, component)),
                     AgentCommand::SetCronJobs { name, jobs } => done(files::set_cron(h, p, &name, &jobs)),
                     AgentCommand::SetFirewall { config } => done(system::set_firewall(h, p, &config)),
                     AgentCommand::SetupFail2ban { panel_port } => done(system::setup_fail2ban(h, p, panel_port)),

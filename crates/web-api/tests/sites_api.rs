@@ -299,3 +299,54 @@ async fn folders_group_projects() {
     let (_, v) = t.call("GET", "/api/folders", None).await;
     assert_eq!(v, json!([]));
 }
+
+#[tokio::test]
+async fn app_admin_login_and_settings() {
+    let t = T::new(true).await;
+    let (s, v) = t.call("POST", "/api/sites", Some(json!({"name": "lara", "kind": "laravel", "domain": "lara.com", "php": "8.3"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = t.call("GET", "/api/sites/lara/admin", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(v["connector"].as_str().unwrap().contains("/_nanopanel/login"));
+    // one-time link: the browser gets the token, the site only its hash
+    let (s, v) = t.call("POST", "/api/sites/lara/admin/login", Some(json!({"user": "me@example.com"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let url = v["url"].as_str().unwrap();
+    assert!(url.starts_with("http://lara.com/_nanopanel/login?token="), "{url}");
+    let token = url.rsplit('=').next().unwrap();
+    let rec = std::fs::read_to_string(t.paths.home_root.join("np_lara/.nanopanel/admin-login")).unwrap();
+    assert!(!rec.contains(token));
+    use sha2::Digest;
+    let hash: String = sha2::Sha256::digest(token.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    assert!(rec.starts_with(&format!("{hash}|me@example.com|")));
+    // bad input
+    let (s, _) = t.call("POST", "/api/sites/lara/admin/login", Some(json!({"user": "a b"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = t.call("POST", "/api/sites/lara/admin/password", Some(json!({"user": "me@example.com", "password": "short"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    // Laravel needs no reset command
+    let (s, _) = t.call("PUT", "/api/sites/lara/admin", Some(json!({"reset_cmd": "node r.js"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    // not for static sites
+    let (s, _) = t.call("POST", "/api/sites", Some(json!({"name": "plain", "kind": "static", "domain": "plain.com"}))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = t.call("GET", "/api/sites/plain/admin", None).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn services_install_components() {
+    let t = T::new(true).await;
+    let (s, v) = t.call("POST", "/api/server/components/install", Some(json!({"component": "python"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let calls = t.host.calls.lock().unwrap().clone();
+    assert!(calls.iter().any(|c| c.contains("AptGet install -y -q python3 python3-venv python3-pip")), "{calls:?}");
+    let (s, v) = t.call("POST", "/api/server/components/install", Some(json!({"component": "php", "version": "8.3"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(t.host.calls.lock().unwrap().iter().any(|c| c.contains("install -y -q lsphp83 lsphp83-common lsphp83-mysql")));
+    // only known components and versions
+    let (s, _) = t.call("POST", "/api/server/components/install", Some(json!({"component": "php", "version": "5.6"}))).await;
+    assert!(s.is_client_error());
+    let (s, _) = t.call("POST", "/api/server/components/install", Some(json!({"component": "apache"}))).await;
+    assert!(s.is_client_error());
+}

@@ -2,11 +2,12 @@
 import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Copy, Database, Download, Eye, KeyRound, LogIn, Plus, RefreshCw, Table2, Trash2, Upload, Wrench } from "lucide-react";
+import { Copy, Database, Download, Eye, KeyRound, LogIn, Plus, RefreshCw, Table2, Trash2, Upload } from "lucide-react";
 import { api, upload, type DbCreated, type DbServer, type DbView, type OkMsg, type Site, type TableInfo, type WpAction } from "../lib/api";
 import { Badge, Button, Card, CardTitle, ConfirmDialog, EmptyState, ErrorBox, Field, Input, Meter, Skeleton, Toggle, useToast } from "../components/ui";
 import { formatBytes, formatTime, genPassword } from "../lib/utils";
 import { useWpLogin } from "../lib/wpLogin";
+import { Logo } from "../components/KindIcon";
 
 function useDbServer() {
   return useQuery({ queryKey: ["db-server"], queryFn: () => api.get<DbServer>("/databases/server") });
@@ -26,7 +27,7 @@ export function DbServerCard() {
   const s = q.data;
   return (
     <Card>
-      <CardTitle icon={<Database className="size-4" />}>MariaDB server</CardTitle>
+      <CardTitle icon={<Logo name="mariadb" className="size-4" />}>MariaDB server</CardTitle>
       {q.error ? <ErrorBox error={q.error} onRetry={() => q.refetch()} /> : !s ? <Skeleton className="h-12" /> : (
         <div className="space-y-3" data-testid="db-server">
           <div className="flex flex-wrap items-center gap-2 text-sm">
@@ -229,7 +230,7 @@ function WpInstall({ site, onDone }: { site: Site; onDone: () => void }) {
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: e.target.value });
   return (
     <Card>
-      <CardTitle icon={<Wrench className="size-4" />}>Install WordPress</CardTitle>
+      <CardTitle icon={<Logo name="wordpress" className="size-4" />}>Install WordPress</CardTitle>
       <p className="mb-3 text-sm text-[var(--muted)]">
         Downloads the latest WordPress, creates the database <code className="font-mono">{site.name}_wp</code>, writes wp-config.php with fresh keys and sets up the admin account at {site.ssl ? "https" : "http"}://{site.primary_domain}.
       </p>
@@ -267,7 +268,7 @@ function WpTools({ site, st }: { site: Site; st: WpStatus }) {
   return (
     <div className="space-y-4">
       <Card>
-        <CardTitle icon={<Wrench className="size-4" />}>WordPress</CardTitle>
+        <CardTitle icon={<Logo name="wordpress" className="size-4" />}>WordPress</CardTitle>
         <div className="space-y-3 text-sm" data-testid="wp-status">
           <p>Version <span className="font-mono">{st.version}</span>{st.db && <> · database <span className="font-mono">{st.db}</span></>}</p>
           <div className="flex flex-wrap items-center gap-2">
@@ -332,7 +333,7 @@ export function WordPressTab({ site }: { site: Site }) {
   if (server.data && !server.data.running) {
     return (
       <Card>
-        <CardTitle icon={<Wrench className="size-4" />}>WordPress</CardTitle>
+        <CardTitle icon={<Logo name="wordpress" className="size-4" />}>WordPress</CardTitle>
         <p className="text-sm text-[var(--muted)]">WordPress needs MariaDB. <Link to="/databases" className="text-accent">Install it on the Databases page</Link></p>
       </Card>
     );

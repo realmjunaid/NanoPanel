@@ -241,3 +241,74 @@ require $argv[3];
         assert!(out.contains("DIE") && !out.contains("COOKIE"), "{t} {o}: {out}");
     }
 }
+
+#[test]
+fn app_admin_login_and_reset_rules() {
+    use nanopanel_core::admin::AdminAction;
+    use nanopanel_root_agent::app_admin;
+    let d = tempfile::tempdir().unwrap();
+    let paths = temp_paths(d.path(), true);
+    let host = FakeHost::with_paths(true, &paths);
+    sites::apply_site(&host, &paths, &spec("lara", SiteKind::Laravel)).unwrap();
+    sites::apply_site(&host, &paths, &spec("plain", SiteKind::Static)).unwrap();
+    let arm = AdminAction::ArmLogin { user: "me@example.com".into(), token_hash: "b".repeat(64) };
+    app_admin::run(&host, &paths, "lara", &arm).unwrap();
+    let rec = std::fs::read_to_string(paths.home_root.join("np_lara/.nanopanel/admin-login")).unwrap();
+    assert!(rec.starts_with(&format!("{}|me@example.com|", "b".repeat(64))), "{rec}");
+    // a second arm replaces the first
+    app_admin::run(&host, &paths, "lara", &AdminAction::ArmLogin { user: "other".into(), token_hash: "c".repeat(64) }).unwrap();
+    assert!(std::fs::read_to_string(paths.home_root.join("np_lara/.nanopanel/admin-login")).unwrap().contains("|other|"));
+    // not for static sites or WordPress; bad input refused
+    assert!(app_admin::run(&host, &paths, "plain", &arm).is_err());
+    assert!(app_admin::run(&host, &paths, "lara", &AdminAction::ArmLogin { user: "x y".into(), token_hash: "b".repeat(64) }).is_err());
+    let reset = AdminAction::ResetPassword { user: "admin".into(), password: "a long new password".into(), command: Some("node r.js; rm -rf /".into()) };
+    assert!(app_admin::run(&host, &paths, "lara", &reset).is_err());
+}
+
+/// Runs the Laravel helper under plain PHP against a tiny stand-in for
+/// Laravel (autoload + bootstrap + a User model).
+#[test]
+fn laravel_admin_script_lists_and_resets() {
+    if std::process::Command::new("php").arg("-v").output().is_err() {
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let app = d.path();
+    std::fs::create_dir_all(app.join("vendor")).unwrap();
+    std::fs::create_dir_all(app.join("bootstrap")).unwrap();
+    std::fs::write(app.join("vendor/autoload.php"), r#"<?php
+namespace Illuminate\Contracts\Console { interface Kernel {} }
+namespace Illuminate\Support\Facades {
+  class Hash { static function make($p) { return 'hashed:' . $p; } }
+  class Schema { static function hasColumn($t, $c) { return $c === 'name'; } }
+}
+namespace {
+  function config($k) { return 'User'; }
+  class Q { public $w = []; function where($c, $v) { $this->w[] = [$c, $v]; return $this; }
+    function orderBy($c) { return $this; } function limit($n) { return $this; }
+    function get() { return User::$all; }
+    function first() { foreach (User::$all as $u) { foreach ($this->w as [$c, $v]) { if ($u->$c === $v) return $u; } } return null; } }
+  class User { static $all = []; public $email; public $name; public $password = 'old';
+    function __construct($e = null, $n = null) { $this->email = $e; $this->name = $n; }
+    static function query() { return new Q(); } function getTable() { return 'users'; } function getKeyName() { return 'id'; } function getKey() { return 1; }
+    function save() { file_put_contents(getcwd() . '/saved', $this->email . ' ' . $this->password); } }
+  User::$all = [new User('a@x.com', 'alice'), new User('b@x.com', 'bob')];
+}
+"#).unwrap();
+    std::fs::write(app.join("bootstrap/app.php"), "<?php return new class { function make($c) { return new class { function bootstrap() {} }; } };").unwrap();
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/src/laravel_admin.php");
+    let run = |input: &str| {
+        use std::io::Write;
+        let mut c = std::process::Command::new("php").arg(script).current_dir(app).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        c.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        let o = c.wait_with_output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr))
+    };
+    let (ok, out) = run(r#"{"action":"list"}"#);
+    assert!(ok && out.contains("a@x.com") && out.contains("b@x.com"), "{out}");
+    let (ok, out) = run(r#"{"action":"reset","user":"bob","password":"a long new password"}"#);
+    assert!(ok, "{out}");
+    assert_eq!(std::fs::read_to_string(app.join("saved")).unwrap(), "b@x.com hashed:a long new password");
+    let (ok, out) = run(r#"{"action":"reset","user":"nobody","password":"a long new password"}"#);
+    assert!(!ok && out.contains("No user"), "{out}");
+}

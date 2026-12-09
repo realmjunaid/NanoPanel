@@ -1,3 +1,4 @@
+pub mod app_admin;
 pub mod apps;
 pub mod backups;
 pub mod databases;

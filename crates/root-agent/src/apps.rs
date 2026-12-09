@@ -970,6 +970,54 @@ pub fn remove_units(host: &dyn Host, paths: &Paths, name: &str) {
     }
 }
 
+/// Run the owner's admin command (for example a password reset script) in
+/// the live release, as the site user, with the app's environment file.
+pub(crate) fn run_admin_command(host: &dyn Host, paths: &Paths, spec: &SiteSpec, cmd: &str, extra_env: Vec<(String, String)>, stdin: String) -> R<(bool, String)> {
+    let app = spec.app.as_ref().ok_or("this project is not an app")?;
+    let cur = home(paths, &spec.name).join("current");
+    if !cur.is_dir() {
+        return Err("deploy the app first".into());
+    }
+    let words = app::command_words(cmd)?;
+    let cur_real = fs::canonicalize(&cur).map_err(io("current release"))?;
+    if !cur_real.starts_with(home(paths, &spec.name)) {
+        return Err("the live release is outside the project folder".into());
+    }
+    let search = app::app_path(app, &cur_real.to_string_lossy(), &paths.runtimes.to_string_lossy());
+    let argv = resolve(&words, &cur_real, &search)?;
+    let mut env = vec![("PATH".to_string(), search), ("LANG".to_string(), "C.UTF-8".to_string())];
+    env.extend(extra_env);
+    let (uid, gid) = host.user_ids(&spec.linux_user()).ok_or("site user not found")?;
+    fs::create_dir_all(&paths.deploy_logs).map_err(io("log dir"))?;
+    let log = paths.deploy_logs.join(format!("admin-{}-{}.log", spec.name, std::process::id()));
+    let _ = fs::remove_file(&log);
+    let mut full_env = vec![("HOME".to_string(), home(paths, &spec.name).to_string_lossy().into_owned())];
+    full_env.extend(env);
+    let ok = host
+        .run_as(
+            &RunSpec {
+                uid,
+                gid,
+                home: home(paths, &spec.name),
+                cwd: cur_real,
+                argv,
+                env: full_env,
+                env_file: Some(env_file(paths, &spec.name)),
+                memory_mb: 512,
+                cpu_percent: 100,
+                timeout_secs: 120,
+                read_only: vec![paths.runtimes.clone()],
+                stdin: Some(stdin),
+            },
+            &log,
+        )
+        .map_err(io("run"))?;
+    let out = fs::read_to_string(&log).unwrap_or_default();
+    let _ = fs::remove_file(&log);
+    let tail: String = out.chars().rev().take(4000).collect::<Vec<_>>().into_iter().rev().collect();
+    Ok((ok, tail.trim().to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

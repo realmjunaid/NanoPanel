@@ -30,3 +30,12 @@ export async function signIn(page: Page) {
   await page.getByRole("button", { name: "Verify" }).click();
   await expect(page.getByRole("heading", { name: "Home" })).toBeVisible();
 }
+
+/** Delete a project through the API (cleanup, so later specs start empty). */
+export async function deleteProject(page: Page, name: string) {
+  const r = await page.evaluate(async (n) => {
+    const res = await fetch(`/api/sites/${n}`, { method: "DELETE", headers: { "content-type": "application/json", "x-nanopanel": "1" }, body: JSON.stringify({ confirm: n }) });
+    return res.status;
+  }, name);
+  expect(r).toBe(200);
+}

@@ -1,6 +1,7 @@
 //! Shared types for NanoPanel: product constants, validators and the
 //! root-agent protocol. Nothing in here runs commands.
 
+pub mod admin;
 pub mod app;
 pub mod backup;
 pub mod clone;

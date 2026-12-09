@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { signIn, watchErrors } from "./helpers";
+import { deleteProject, signIn, watchErrors } from "./helpers";
 
 test("folders: create, add a project inside, move, rename, delete", async ({ page }, info) => {
   test.skip(info.project.name !== "desktop");
@@ -48,5 +48,6 @@ test("folders: create, add a project inside, move, rename, delete", async ({ pag
   await page.getByRole("dialog").getByRole("button", { name: "Delete folder" }).click();
   await expect(page.getByTestId("folder-Client B")).toHaveCount(0);
   await expect(page.getByTestId("projects")).toContainText("foldersite");
+  await deleteProject(page, "foldersite");
   expect(errors).toEqual([]);
 });

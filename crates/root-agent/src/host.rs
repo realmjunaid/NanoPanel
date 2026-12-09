@@ -41,6 +41,7 @@ pub enum Prog {
     UnattendedUpgrade,
     RedisCli,
     Cp,
+    Bash,
 }
 
 impl Prog {
@@ -78,6 +79,7 @@ impl Prog {
             Prog::UnattendedUpgrade => "/usr/bin/unattended-upgrade",
             Prog::RedisCli => "/usr/bin/redis-cli",
             Prog::Cp => "/usr/bin/cp",
+            Prog::Bash => "/usr/bin/bash",
         }
     }
 }

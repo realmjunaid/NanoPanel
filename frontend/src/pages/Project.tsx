@@ -12,15 +12,16 @@ import { CronTab, EnvFileTab, FilesTab, LogsTab, type LogSel } from "./Files";
 import { Resources } from "./Resources";
 import { SiteBackupSchedule, SiteRemoteBackups, UploadBackupButton } from "./Backups";
 import { DatabaseTab, WordPressTab } from "./Databases";
+import { AppAdminTab } from "./AppAdmin";
 import { CopyCard, RedisCard, StagingBanner } from "./ProjectExtras";
 
-type Tab = "Overview" | "WordPress" | "Deploy" | "Environment" | "Files" | "Cron" | "Logs" | "Domains" | "Database" | "Resources" | "Backups" | "Settings";
+type Tab = "Overview" | "WordPress" | "Admin" | "Deploy" | "Environment" | "Files" | "Cron" | "Logs" | "Domains" | "Database" | "Resources" | "Backups" | "Settings";
 function tabsFor(site: Site): Tab[] {
   if (site.kind === "bot") return ["Overview", "Deploy", "Environment", "Logs", "Files", "Cron", "Database", "Resources", "Backups", "Settings"];
-  if (isApp(site.kind)) return ["Overview", "Deploy", "Environment", "Logs", "Files", "Cron", "Domains", "Database", "Resources", "Backups", "Settings"];
+  if (isApp(site.kind)) return ["Overview", "Deploy", "Admin", "Environment", "Logs", "Files", "Cron", "Domains", "Database", "Resources", "Backups", "Settings"];
   if (site.kind === "wordpress") return ["Overview", "WordPress", "Files", "Logs", "Cron", "Domains", "Database", "Resources", "Backups", "Settings"];
   if (site.kind === "static") return ["Overview", "Files", "Logs", "Domains", "Resources", "Backups", "Settings"];
-  return ["Overview", "Files", "Environment", "Logs", "Cron", "Domains", "Database", "Resources", "Backups", "Settings"];
+  return ["Overview", "Admin", "Files", "Environment", "Logs", "Cron", "Domains", "Database", "Resources", "Backups", "Settings"];
 }
 
 function Dns({ site }: { site: Site }) {
@@ -325,6 +326,7 @@ export function ProjectPage({ name }: { name: string }) {
       {tab === "Cron" && <CronTab site={site} onShowLog={(id) => { setLogSel({ source: "cron", id }); setTab("Logs"); }} />}
       {tab === "Logs" && <LogsTab key={JSON.stringify(logSel)} site={site} initial={logSel} />}
       {tab === "WordPress" && <WordPressTab site={site} />}
+      {tab === "Admin" && <AppAdminTab site={site} />}
       {tab === "Domains" && <Domains site={site} />}
       {tab === "Database" && <DatabaseTab site={site} />}
       {tab === "Resources" && <Resources site={site} />}

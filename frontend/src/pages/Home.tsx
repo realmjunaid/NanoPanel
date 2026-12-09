@@ -4,6 +4,7 @@ import { Clock, Cpu, HardDrive, MemoryStick, ShieldAlert, Activity, Server } fro
 import { api, type Me, type ServerStats, type ServicesResp, type ServiceState } from "../lib/api";
 import { Badge, Card, CardTitle, ErrorBox, Meter, Skeleton } from "../components/ui";
 import { PageHeader } from "../components/Layout";
+import { Logo, serviceLogo } from "../components/KindIcon";
 import { formatBytes, formatUptime, pct } from "../lib/utils";
 
 function StatCard({ icon, label, value, sub, percent }: { icon: React.ReactNode; label: string; value: string; sub: string; percent?: number }) {
@@ -81,6 +82,7 @@ export function HomePage({ me }: { me: Me }) {
                 {services.data.services.map((x) => (
                   <li key={x.service}>
                     <Badge tone={stateTone[x.state]}>
+                      {serviceLogo(x.label) && <Logo name={serviceLogo(x.label)!} className="size-3.5" />}
                       <span className="font-semibold text-[var(--fg)]">{x.label}</span> {stateLabel[x.state]}
                     </Badge>
                   </li>

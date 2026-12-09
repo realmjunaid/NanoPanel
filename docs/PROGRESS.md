@@ -360,5 +360,16 @@ still to do.
   (projects stay), create a project inside a folder, move from Settings.
   Panel-only; nothing moves on the server. Staging copies join the
   source's folder.
-- Next: admin sign-in / password reset connectors for Laravel and
-  Node/Python apps.
+- Admin tab for Laravel, Node.js and Python projects:
+  - Laravel: users listed and passwords reset through the app's own User
+    model and Hash (helper script run as the site user, input on stdin).
+  - Node/Python: the owner sets a reset command (no shell; user in
+    NANOPANEL_ADMIN_USER, password on stdin).
+  - One-click sign-in: the panel writes `~/.nanopanel/admin-login`
+    (sha256 of a 60 s one-time token); a small connector route in the app
+    (`/_nanopanel/login`, code shown in the tab for Laravel, Express and
+    Flask) checks it once and signs the user in.
+- Real brand logos (Simple Icons, CC0) for project types and services.
+- Services page in the sidebar: status of Nginx, OpenLiteSpeed, PHP,
+  Node.js, Python, MariaDB, Redis, Fail2ban, with one-click install
+  (OpenLiteSpeed is locked to 127.0.0.1 the same way install.sh does).

@@ -2,9 +2,10 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { Copy, Database, GitBranch, Upload } from "lucide-react";
+import { Copy, GitBranch, Upload } from "lucide-react";
 import { api, type Site, type SiteRedis, type RedisStatus } from "../lib/api";
 import { Badge, Button, Card, CardTitle, ConfirmDialog, ErrorBox, Field, Input, useToast } from "../components/ui";
+import { Logo } from "../components/KindIcon";
 
 const canCopy = (s: Site) => s.kind === "static" || s.kind === "wordpress" || s.kind === "laravel";
 
@@ -25,7 +26,7 @@ export function RedisCard({ site }: { site: Site }) {
   const ready = server.data?.configured;
   return (
     <Card>
-      <CardTitle icon={<Database className="size-5" />} action={v && (v.enabled ? <Badge tone="green">On</Badge> : <Badge>Off</Badge>)}>Redis cache</CardTitle>
+      <CardTitle icon={<Logo name="redis" className="size-5" />} action={v && (v.enabled ? <Badge tone="green">On</Badge> : <Badge>Off</Badge>)}>Redis cache</CardTitle>
       {q.error ? <ErrorBox error={q.error} /> : !v ? null : (
         <div className="space-y-3 text-sm" data-testid="redis">
           <p className="text-[var(--muted)]">

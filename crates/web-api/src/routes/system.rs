@@ -221,3 +221,23 @@ mod tests {
         assert!(locks_out(&r(&["198.51.100.1"], false), "127.0.0.1").is_none());
     }
 }
+
+/// One-click install of OpenLiteSpeed, a PHP version, Python or a Node.js
+/// version (Services page). Audit-logged and reported to Telegram.
+pub async fn install_component(State(st): State<AppState>, user: AuthUser, Json(c): Json<nanopanel_core::protocol::Component>) -> ApiResult<Json<serde_json::Value>> {
+    use nanopanel_core::protocol::Component;
+    let what = match c {
+        Component::OpenLiteSpeed => "OpenLiteSpeed".to_string(),
+        Component::Php { version } => format!("PHP {}", version.label()),
+        Component::Python => "Python 3".to_string(),
+        Component::Node { version } => format!("Node.js {}", version.major()),
+    };
+    let r = call_api(&st.cfg.agent_socket, &AgentCommand::InstallComponent { component: c }).await;
+    audit::record(&st.db, Entry { actor: &user.username, action: "server.install", target: &what, ip: &user.ip, ok: r.is_ok(), detail: "" }).await;
+    let message = match r? {
+        AgentResponse::Done { message } => message,
+        _ => format!("{what} is installed."),
+    };
+    telegram::alert(&st, format!("Installed {what} on the server."));
+    Ok(Json(serde_json::json!({ "ok": true, "message": message })))
+}

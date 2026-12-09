@@ -183,6 +183,10 @@ pub enum AgentCommand {
     /// Arm a one-time WordPress sign-in for `user`: the panel keeps the
     /// token, the site only gets its SHA-256 (valid for LOGIN_TTL_SECS).
     WpLogin { name: String, user: String, token_hash: String },
+    /// One-click install of a server component (Services page).
+    InstallComponent { component: Component },
+    /// Admin sign-in / password reset for Laravel, Node and Python projects.
+    AppAdmin { name: String, action: crate::admin::AdminAction },
     /// File manager, as the site user, below the site's home.
     Files { name: String, op: FileOp },
     /// Replace the project's cron jobs (systemd timers).
@@ -308,6 +312,21 @@ fn redact(v: &mut serde_json::Value) {
     }
 }
 
+/// Server software the Services page can install with one click.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "component", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Component {
+    /// OpenLiteSpeed (for PHP sites), locked to 127.0.0.1 behind Nginx.
+    #[serde(rename = "openlitespeed")]
+    OpenLiteSpeed,
+    /// One PHP version (lsphp) with the usual extensions.
+    Php { version: PhpVersion },
+    /// python3 with venv and pip.
+    Python,
+    /// One Node.js version (official build, checksum checked).
+    Node { version: NodeVersion },
+}
+
 impl AgentCommand {
     /// The command as JSON with every secret-looking value replaced by
     /// `***`, for the agent's log.
@@ -329,7 +348,8 @@ impl AgentCommand {
             AgentCommand::DbServerStatus | AgentCommand::ListDatabases { .. } | AgentCommand::DbTables { .. } => 30,
             AgentCommand::CreateDatabase { .. } | AgentCommand::SetDbPassword { .. } => 60,
             AgentCommand::InstallMariadb | AgentCommand::InstallWordPress { .. } | AgentCommand::WpCli { .. } => 900,
-            AgentCommand::WpLogin { .. } => 120,
+            AgentCommand::WpLogin { .. } | AgentCommand::AppAdmin { .. } => 660,
+            AgentCommand::InstallComponent { .. } => 1800,
             AgentCommand::DropDatabase { .. } | AgentCommand::ExportDatabase { .. } | AgentCommand::ImportDatabase { .. } => 3600,
             AgentCommand::IssueCert { .. } | AgentCommand::InstallNode { .. } => 300,
             AgentCommand::Files { .. } | AgentCommand::DownloadLog { .. } => 1800,
