@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/core", "crates/root-agent", "crates/web-api", "crates/runtime"]
 
 [workspace.package]
-version = "0.1.5"
+version = "0.1.6"
 edition = "2021"
 license = "UNLICENSED"
 

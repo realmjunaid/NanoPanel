@@ -281,7 +281,7 @@ export function Environment({ site }: { site: Site }) {
         Environment Settings
       </CardTitle>
       <p className="mb-4 text-sm text-[var(--muted)]">
-        One variable per line, like <span className="font-mono">NAME=value</span>. Stored in {site.home}/shared/.env (only the app user can read it). Saving restarts a running app.
+        One variable per line, like <span className="font-mono">NAME=value</span>. Stored in {site.home}/shared/.env (only the app user can read it). Saving restarts a running app. SQLite and other files in <span className="font-mono">data/</span> are kept automatically in <span className="font-mono">shared/data</span> on every deploy — download them from Files → shared → data.
       </p>
       {q.error ? <ErrorBox error={q.error} onRetry={() => q.refetch()} /> : !q.data ? <Skeleton className="h-40" /> : (
         <form onSubmit={(e) => { e.preventDefault(); submit(); }} className="space-y-3">

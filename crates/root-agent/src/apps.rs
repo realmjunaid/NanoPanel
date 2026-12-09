@@ -5,8 +5,12 @@
 //! Layout of an app site:
 //!   /home/np_<name>/releases/<id>/   one folder per deploy (owned by the site user)
 //!   /home/np_<name>/shared/.env      environment variables (0600)
+//!   /home/np_<name>/shared/data/     SQLite and other files kept across deploys
 //!   /home/np_<name>/current          symlink to the live release
 //!   /etc/systemd/system/np-<name>-{a,b}.service
+//!
+//! Each release gets `data` → `../../shared/data` (like a Dokploy volume), so
+//! bot databases and similar folders survive GitHub redeploys.
 
 use std::fs;
 use std::io::{Read, Write};
@@ -29,6 +33,8 @@ const MAX_UNPACKED: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_ENTRIES: usize = 50_000;
 const LOG_TAIL: usize = 32 * 1024;
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(60);
+/// Release-relative folders remounted from `shared/` on every deploy.
+const PERSISTENT_DIRS: &[&str] = &["data"];
 
 fn io<E: std::fmt::Display>(ctx: &str) -> impl FnOnce(E) -> String + '_ {
     move |e| format!("{ctx}: {e}")
@@ -770,6 +776,113 @@ pub fn start_deploy(agent: &Arc<Agent>, name: &str, upload: &str, commit: Option
     Ok(info)
 }
 
+fn dir_is_empty(p: &Path) -> R<bool> {
+    Ok(fs::read_dir(p).map_err(io("read shared"))?.next().is_none())
+}
+
+/// Move `from` to `to`. Same-filesystem rename first; copy+delete if needed.
+fn move_dir(from: &Path, to: &Path) -> R<()> {
+    match fs::rename(from, to) {
+        Ok(()) => Ok(()),
+        Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
+            copy_dir_nofollow(from, to)?;
+            fs::remove_dir_all(from).map_err(io("remove seeded folder"))
+        }
+        Err(e) => Err(format!("keep persistent folder: {e}")),
+    }
+}
+
+fn refuse_bad_entries(dir: &Path) -> R<()> {
+    for ent in fs::read_dir(dir).map_err(io("read release data"))? {
+        let ent = ent.map_err(io("read release data"))?;
+        let path = ent.path();
+        let meta = fs::symlink_metadata(&path).map_err(io("stat release data"))?;
+        let name = ent.file_name();
+        if meta.file_type().is_symlink() {
+            return Err(format!("refusing to keep symlink in data/ ({})", name.to_string_lossy()));
+        } else if meta.is_dir() {
+            refuse_bad_entries(&path)?;
+        } else if !meta.is_file() {
+            return Err(format!("refusing special file in data/ ({})", name.to_string_lossy()));
+        }
+    }
+    Ok(())
+}
+
+/// Copy a directory tree without following symlinks (zip cannot plant links into shared/).
+fn copy_dir_nofollow(from: &Path, to: &Path) -> R<()> {
+    refuse_bad_entries(from)?;
+    fs::create_dir_all(to).map_err(io("create shared data"))?;
+    for ent in fs::read_dir(from).map_err(io("read release data"))? {
+        let ent = ent.map_err(io("read release data"))?;
+        let path = ent.path();
+        let meta = fs::symlink_metadata(&path).map_err(io("stat release data"))?;
+        let dest = to.join(ent.file_name());
+        if meta.is_dir() {
+            copy_dir_nofollow(&path, &dest)?;
+        } else {
+            fs::copy(&path, &dest).map_err(io("copy into shared data"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Keep `data/` (and other `PERSISTENT_DIRS`) in `shared/` across deploys.
+/// First deploy: move the release folder into `shared` when it is empty.
+/// Later deploys: the shared copy wins; the release only gets a symlink.
+fn link_persistent(host: &dyn Host, paths: &Paths, name: &str, rel: &Path, uid: u32, gid: u32, log: &Log) -> R<()> {
+    let shared_root = home(paths, name).join("shared");
+    sites::mkdir(host, &shared_root, uid, gid, 0o750)?;
+    for dir in PERSISTENT_DIRS {
+        if dir.is_empty()
+            || !dir.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+        {
+            return Err(format!("invalid persistent folder name: {dir}"));
+        }
+        let shared = shared_root.join(dir);
+        if let Ok(meta) = fs::symlink_metadata(&shared) {
+            if meta.file_type().is_symlink() {
+                return Err(format!("shared/{dir} is a symlink; remove it before deploying"));
+            }
+            if meta.is_file() {
+                return Err(format!("shared/{dir} is a file; it must be a folder"));
+            }
+        }
+        let target = rel.join(dir);
+        if let Ok(meta) = fs::symlink_metadata(&target) {
+            if meta.file_type().is_symlink() {
+                fs::remove_file(&target).map_err(io("remove old data link"))?;
+            } else if meta.is_file() {
+                return Err(format!("{dir} in the release must be a folder to keep across deploys"));
+            } else if meta.is_dir() {
+                let shared_ready = matches!(fs::symlink_metadata(&shared), Ok(m) if m.is_dir() && !m.file_type().is_symlink());
+                let shared_empty = !shared_ready || dir_is_empty(&shared)?;
+                if shared_empty {
+                    refuse_bad_entries(&target)?;
+                    if shared_ready {
+                        fs::remove_dir(&shared).map_err(io("clear empty shared data"))?;
+                    }
+                    move_dir(&target, &shared)?;
+                    log.line(&format!("Seeded shared/{dir} from this release"));
+                } else {
+                    fs::remove_dir_all(&target).map_err(io("replace release data"))?;
+                    log.line(&format!("Keeping existing shared/{dir}"));
+                }
+            }
+        }
+        if !matches!(fs::symlink_metadata(&shared), Ok(m) if m.is_dir() && !m.file_type().is_symlink()) {
+            sites::mkdir(host, &shared, uid, gid, 0o750)?;
+        }
+        let link = PathBuf::from("../../shared").join(dir);
+        std::os::unix::fs::symlink(&link, &target).map_err(io("link persistent folder"))?;
+        host.chown(&target, uid, gid).map_err(io("chown data link"))?;
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o750)).map_err(io("chmod shared data"))?;
+        chown_tree(host, &shared, uid, gid)?;
+        log.line(&format!("Persistent {dir}/ → shared/{dir}"));
+    }
+    Ok(())
+}
+
 fn run_deploy(agent: &Arc<Agent>, spec: &SiteSpec, id: &str, zip: &Path, log: &Log) -> R<()> {
     let (host, paths) = (agent.host.as_ref(), &agent.paths);
     let app = spec.app.as_ref().unwrap();
@@ -795,6 +908,7 @@ fn run_deploy(agent: &Arc<Agent>, spec: &SiteSpec, id: &str, zip: &Path, log: &L
     } else {
         log.line("Note: the upload has its own .env; the panel's variables are still set for the process.");
     }
+    link_persistent(host, paths, &spec.name, &rel, uid, gid, log)?;
     chown_tree(host, &rel, uid, gid)?;
     fs::set_permissions(&rel, fs::Permissions::from_mode(0o750)).map_err(io("chmod"))?;
 
@@ -1113,6 +1227,66 @@ mod tests {
         assert!(release_id("20261209-101500").is_ok());
         assert!(release_id("../../etc/passwd").is_err());
         assert!(release_id("20261209_101500").is_err());
+    }
+
+    #[test]
+    fn persistent_data_survives_a_second_link() {
+        let d = tempfile::tempdir().unwrap();
+        let paths = crate::testing::temp_paths(d.path(), false);
+        let host = crate::testing::FakeHost::with_paths(false, &paths);
+        let name = "bot";
+        let home = home(&paths, name);
+        std::fs::create_dir_all(home.join("shared")).unwrap();
+        let log = Log(d.path().join("link.log"));
+        let r1 = home.join("releases/20260101-000001");
+        std::fs::create_dir_all(r1.join("data")).unwrap();
+        std::fs::write(r1.join("data/post.db"), b"v1").unwrap();
+        link_persistent(&host, &paths, name, &r1, 1000, 1000, &log).unwrap();
+        assert!(r1.join("data").symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read(home.join("shared/data/post.db")).unwrap(), b"v1");
+
+        let r2 = home.join("releases/20260101-000002");
+        std::fs::create_dir_all(r2.join("data")).unwrap();
+        std::fs::write(r2.join("data/post.db"), b"fresh-from-zip").unwrap();
+        link_persistent(&host, &paths, name, &r2, 1000, 1000, &log).unwrap();
+        assert_eq!(std::fs::read(home.join("shared/data/post.db")).unwrap(), b"v1", "shared data must win on redeploy");
+        assert_eq!(std::fs::read(r2.join("data/post.db")).unwrap(), b"v1");
+    }
+
+    #[test]
+    fn persistent_data_creates_empty_shared_when_zip_has_none() {
+        let d = tempfile::tempdir().unwrap();
+        let paths = crate::testing::temp_paths(d.path(), false);
+        let host = crate::testing::FakeHost::with_paths(false, &paths);
+        let name = "bot";
+        let home = home(&paths, name);
+        std::fs::create_dir_all(home.join("shared")).unwrap();
+        let rel = home.join("releases/20260101-000001");
+        std::fs::create_dir_all(&rel).unwrap();
+        let log = Log(d.path().join("link2.log"));
+        link_persistent(&host, &paths, name, &rel, 1000, 1000, &log).unwrap();
+        assert!(home.join("shared/data").is_dir());
+        assert!(rel.join("data").symlink_metadata().unwrap().file_type().is_symlink());
+    }
+
+    #[test]
+    fn persistent_data_rejects_file_and_nested_symlink() {
+        let d = tempfile::tempdir().unwrap();
+        let paths = crate::testing::temp_paths(d.path(), false);
+        let host = crate::testing::FakeHost::with_paths(false, &paths);
+        let name = "bot";
+        let home = home(&paths, name);
+        std::fs::create_dir_all(home.join("shared")).unwrap();
+        let log = Log(d.path().join("link3.log"));
+        let rel = home.join("releases/20260101-000001");
+        std::fs::create_dir_all(&rel).unwrap();
+        std::fs::write(rel.join("data"), b"not-a-dir").unwrap();
+        assert!(link_persistent(&host, &paths, name, &rel, 1000, 1000, &log).unwrap_err().contains("folder"));
+
+        let rel2 = home.join("releases/20260101-000002");
+        std::fs::create_dir_all(rel2.join("data")).unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", rel2.join("data/evil")).unwrap();
+        assert!(link_persistent(&host, &paths, name, &rel2, 1000, 1000, &log).unwrap_err().contains("symlink"));
     }
 
     #[test]

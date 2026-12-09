@@ -437,6 +437,9 @@ still to do.
 - Security fix found while testing: a MariaDB import ran the dump through `mariadb` as root, so a dump line like `\! command` ran as root. Imports and restores now use `--sandbox`. PostgreSQL imports run as the unprivileged `nobody` user over 127.0.0.1 with the role's own login (password in a file only `nobody` can read) and in one transaction, so a failed import changes nothing. psql has no sandbox switch: only import dumps you trust.
 - Tests: db_api `postgres_databases_connect_to_projects` (real PostgreSQL), MariaDB shell-escape test, e2e phase19.
 
+## v0.1.6 (2026-12-09): persistent app data
+- Node/Python/bot deploys automatically keep `data/` in `shared/data` (Dokploy-style). The first deploy can seed it from the zip; later redeploys keep the shared SQLite files. Symlinks inside `data/` are refused. Download from Files → shared → data.
+
 ## v0.1.5 (2026-12-09): panel domain
 - Settings → Panel domain: save a hostname, point its A record at the server, then enable HTTPS (HTTP-01 or Cloudflare DNS). Nginx proxies `https://domain` to the panel port. The same domain cannot be used by a project. When Nginx proxies, the panel reads the real client IP from `X-Forwarded-For`.
 
