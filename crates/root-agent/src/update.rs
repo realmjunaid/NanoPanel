@@ -123,6 +123,52 @@ fn schedule_restart(host: &dyn Host) -> R<()> {
     .map(|_| ())
 }
 
+// ---------------- service file repair ----------------
+
+/// Settings that older `nanopanel-agent.service` files carry and that stop the
+/// agent from doing its job on a real server:
+/// - `RestrictSUIDSGID=yes` makes systemd refuse `chmod` with the setgid bit,
+///   which PHP project folders (2750) need ("chmod: Operation not permitted");
+/// - `ProtectKernelTunables=yes` makes /proc/sys read-only, so the swap
+///   setting (`sysctl -w vm.swappiness`) fails.
+///
+/// Project and cron services keep their own `RestrictSUIDSGID=yes`; this only
+/// concerns the root agent.
+const OLD_UNIT_LINES: [&str; 2] = ["RestrictSUIDSGID=yes", "ProtectKernelTunables=yes"];
+const UNIT_FILE: &str = "nanopanel-agent.service";
+const UNIT_DROPIN_DIR: &str = "nanopanel-agent.service.d";
+const UNIT_DROPIN: &str = "10-nanopanel.conf";
+const UNIT_DROPIN_TEXT: &str = "# Managed by NanoPanel: the agent must set the setgid bit on project folders and write kernel settings.\n[Service]\nRestrictSUIDSGID=no\nProtectKernelTunables=no\n";
+
+/// Does this service file still carry a setting the agent cannot work with?
+pub fn unit_needs_repair(text: &str) -> bool {
+    text.lines().any(|l| OLD_UNIT_LINES.contains(&l.trim()))
+}
+
+/// Write a systemd drop-in that switches those two settings off, when the
+/// installed service file has them. Updates replace only the programs, not
+/// the service file, so servers installed with v0.1.x get repaired here the
+/// first time the new agent starts. Returns true when something changed
+/// (the agent then restarts itself, once: the drop-in is there afterwards).
+pub fn repair_unit(host: &dyn Host, paths: &Paths) -> R<bool> {
+    let unit = paths.systemd_dir.join(UNIT_FILE);
+    let Ok(text) = fs::read_to_string(&unit) else { return Ok(false) };
+    let dir = paths.systemd_dir.join(UNIT_DROPIN_DIR);
+    let dropin = dir.join(UNIT_DROPIN);
+    if !unit_needs_repair(&text) || fs::read_to_string(&dropin).map(|t| t == UNIT_DROPIN_TEXT).unwrap_or(false) {
+        return Ok(false);
+    }
+    if fs::symlink_metadata(&dir).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+        return Err(format!("{} is a symlink", dir.display()));
+    }
+    fs::create_dir_all(&dir).map_err(|e| format!("service folder: {e}"))?;
+    crate::sites::write_atomic(&dropin, UNIT_DROPIN_TEXT, 0o644)?;
+    crate::system::run_ok(host, Prog::Systemctl, &["daemon-reload"], "systemctl daemon-reload")?;
+    let unit_name = format!("--unit=nanopanel-agent-repair-{}", now());
+    crate::system::run_ok(host, Prog::SystemdRun, &["--on-active=2", &unit_name, "--collect", "/usr/bin/systemctl", "restart", UNIT_FILE], "schedule agent restart")?;
+    Ok(true)
+}
+
 pub fn apply(host: &dyn Host, paths: &Paths, upload: &str, sha256: &str, version: &str) -> R<String> {
     if upload.len() != 64 || !upload.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)) {
         return Err("invalid upload id".into());

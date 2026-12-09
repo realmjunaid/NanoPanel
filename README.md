@@ -80,7 +80,7 @@ That's it. Create your first project from **Projects → New Project**.
 | **Projects** | WordPress, Laravel, Node.js, Python web apps, Python bots and static sites. Each runs as its own Linux user. Group them in **folders** (one per client or product). |
 | **WordPress** | Softaculous-style one-click install, **one-click login to WP Admin** (no password), admin password reset, core and plugin updates, search and replace, LiteSpeed Cache. |
 | **App admin** | One-click admin sign-in and password reset for Laravel, Node.js and Python apps. |
-| **Deploys** | Zip upload or GitHub, zero-downtime switch, one-click rollback, environment variables. |
+| **Deploys** | Zip upload or GitHub (connect once with a GitHub App, like Dokploy; every deploy is manual), zero-downtime switch, one-click rollback, environment variables. |
 | **Domains & SSL** | Several domains per project, free Let's Encrypt certificates with auto-renew (HTTP or Cloudflare DNS). |
 | **Databases** | MariaDB / MySQL databases and users, import, export, table view. Redis cache with a private user per project. |
 | **Files, cron, logs** | File manager, scheduled jobs (systemd timers), live logs. |

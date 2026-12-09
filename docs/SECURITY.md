@@ -153,10 +153,26 @@ inline styles (needed for progress bars).
 - Every change (upload, save, rename, delete, chmod, zip, cron change, run)
   is in the audit log.
 
-## GitHub deploys (Phase 8)
-- One fine-grained token, read-only, encrypted at rest; never returned by
+## GitHub deploys (Phase 8, GitHub App since v0.2.0)
+- Preferred connection: a GitHub App the admin creates from the panel
+  (manifest flow). It asks for read-only Contents and Metadata only, has no
+  webhook, and is private to the owner. Its private key is encrypted at
+  rest and never leaves the panel except to sign. The panel signs a 9-minute
+  JWT and asks GitHub for a one-hour installation token (again limited to
+  read-only Contents and Metadata) whenever it needs one, so no long-lived
+  token exists. There is no auto-deploy and no polling.
+- GitHub sends the browser back to two panel addresses
+  (`/api/github/app/callback`, `/api/github/app/installed`). Panel cookies
+  are SameSite=Strict, so these two cannot use the login; each needs a
+  random single-use `state` (15 minutes, constant-time compare, deleted on
+  any try). The installation id is confirmed with GitHub using the app key,
+  so a forged id fails. Only the manifest page needs a CSP change:
+  `form-action` allows `https://github.com` (the manifest is a form POST).
+  The panel address put into the manifest is checked with a strict pattern.
+- Fallback: one fine-grained token, read-only, encrypted at rest; never returned by
   the API, never logged, sent only as an `Authorization` header to the
   GitHub API. Redirects to codeload drop the header (reqwest default).
+  Only one of the two connections is active at a time.
 - Repository, branch and commit names from the user and from GitHub are
   checked against strict patterns before use; commit ids must be 40 hex.
 - A requested commit is looked up in the chosen repository before anything

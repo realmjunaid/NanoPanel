@@ -85,6 +85,14 @@ impl T {
         let (s, v, _) = self.req(m, p, b, "application/json").await;
         (s, v)
     }
+    /// GET without the login cookie (GitHub sends the browser back with
+    /// SameSite=Strict cookies unavailable): status and Location.
+    async fn anon_get(&self, p: &str) -> (StatusCode, Option<String>) {
+        let mut r = Request::builder().method("GET").uri(p).body(Body::empty()).unwrap();
+        r.extensions_mut().insert(ConnectInfo("10.0.0.9:1".parse::<SocketAddr>().unwrap()));
+        let res = self.app.clone().oneshot(r).await.unwrap();
+        (res.status(), res.headers().get("location").map(|v| v.to_str().unwrap().to_string()))
+    }
     async fn deploy(&self, name: &str, zip: Vec<u8>) -> Value {
         let (s, v, _) = self.req("POST", &format!("/api/sites/{name}/deploy"), Body::from(zip), "application/zip").await;
         assert_eq!(s, StatusCode::OK, "{v}");
@@ -321,7 +329,7 @@ async fn github_deploys() {
     assert_eq!(v["login"], "octocat");
     // the token is never shown again
     let (_, v) = t.call("GET", "/api/settings/github", None).await;
-    assert_eq!(v, json!({"connected": true, "login": "octocat"}));
+    assert_eq!(v, json!({"connected": true, "login": "octocat", "method": "token", "app": null}));
 
     let (_, v) = t.call("GET", "/api/github/repos", None).await;
     assert_eq!(v.as_array().unwrap().len(), 1, "bad names are dropped: {v}");
@@ -378,4 +386,187 @@ async fn github_deploys() {
     assert_eq!(v["connected"], false);
     let (s, v) = t.call("DELETE", "/api/sites/ghapp", Some(json!({"confirm": "ghapp"}))).await;
     assert_eq!(s, StatusCode::OK, "{v}");
+}
+
+/// A throwaway RSA key (PKCS#1 PEM) and its public half (DER), made with openssl.
+fn make_app_key() -> (String, Vec<u8>) {
+    let dir = tempfile::tempdir().unwrap();
+    let (k, p) = (dir.path().join("k.pem"), dir.path().join("p.der"));
+    let run = |args: &[&str]| assert!(std::process::Command::new("openssl").args(args).output().unwrap().status.success(), "{args:?}");
+    run(&["genrsa", "-traditional", "-out", k.to_str().unwrap(), "2048"]);
+    run(&["rsa", "-in", k.to_str().unwrap(), "-RSAPublicKey_out", "-outform", "DER", "-out", p.to_str().unwrap()]);
+    (std::fs::read_to_string(k).unwrap(), std::fs::read(p).unwrap())
+}
+
+/// A stand-in for the parts of GitHub a GitHub App uses. It checks the app
+/// JWT (signature, issuer, lifetime) and that only read access is requested.
+async fn fake_github_app(pem: String, public_der: Vec<u8>) -> String {
+    use axum::extract::Path as P;
+    use axum::http::HeaderMap;
+    use axum::routing::{get, post};
+    use base64::Engine;
+    const INSTALL_TOKEN: &str = "ghs_INSTALLTOKEN0123456789abcdef";
+    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let check_jwt = move |h: &HeaderMap| {
+        let tok = h.get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("").to_string();
+        let parts: Vec<&str> = tok.split('.').collect();
+        if parts.len() != 3 {
+            return false;
+        }
+        let key = ring::signature::UnparsedPublicKey::new(&ring::signature::RSA_PKCS1_2048_8192_SHA256, public_der.clone());
+        let sig = b64.decode(parts[2]).unwrap_or_default();
+        let signed = key.verify(format!("{}.{}", parts[0], parts[1]).as_bytes(), &sig).is_ok();
+        let claims: Value = serde_json::from_slice(&b64.decode(parts[1]).unwrap_or_default()).unwrap_or(Value::Null);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+        let exp = claims["exp"].as_i64().unwrap_or(0);
+        signed && claims["iss"] == "4242" && exp > now && exp - now <= 600 && claims["iat"].as_i64().unwrap_or(i64::MAX) <= now
+    };
+    let check_jwt = Arc::new(check_jwt);
+    let (c1, c2) = (check_jwt.clone(), check_jwt.clone());
+    let installed = |h: &HeaderMap| h.get("authorization").map(|v| v == &format!("Bearer {INSTALL_TOKEN}")[..]).unwrap_or(false);
+    let app = axum::Router::new()
+        .route("/app-manifests/{code}/conversions", post(move |P(code): P<String>| {
+            let pem = pem.clone();
+            async move {
+                if code == "CODE123" {
+                    (StatusCode::CREATED, axum::Json(json!({"id": 4242, "slug": "nanopanel-test", "pem": pem, "client_secret": "never-stored", "webhook_secret": null})))
+                } else {
+                    (StatusCode::NOT_FOUND, axum::Json(json!({})))
+                }
+            }
+        }))
+        .route("/app/installations/{id}", get(move |h: HeaderMap, P(id): P<String>| {
+            let ok = c1(&h);
+            async move {
+                if ok && id == "777" { (StatusCode::OK, axum::Json(json!({"id": 777, "account": {"login": "octocat"}}))) } else { (StatusCode::NOT_FOUND, axum::Json(json!({}))) }
+            }
+        }))
+        .route("/app/installations/{id}/access_tokens", post(move |h: HeaderMap, P(id): P<String>, axum::Json(body): axum::Json<Value>| {
+            let ok = c2(&h) && id == "777" && body == json!({"permissions": {"contents": "read", "metadata": "read"}});
+            async move {
+                if ok { (StatusCode::CREATED, axum::Json(json!({"token": INSTALL_TOKEN, "expires_at": "2099-01-01T00:00:00Z"}))) } else { (StatusCode::UNAUTHORIZED, axum::Json(json!({}))) }
+            }
+        }))
+        .route("/installation/repositories", get(move |h: HeaderMap| async move {
+            assert!(installed(&h), "repositories need the installation token");
+            axum::Json(json!({"total_count": 2, "repositories": [{"full_name": "octocat/app", "private": true, "default_branch": "main"}, {"full_name": "bad name/x", "private": false, "default_branch": "main"}]}))
+        }))
+        .route("/repos/{o}/{r}/branches", get(|| async { axum::Json(json!([{"name": "main"}, {"name": "dev"}])) }))
+        .route("/repos/{o}/{r}/branches/{b}", get(|P((_, _, b)): P<(String, String, String)>| async move {
+            if b == "main" { (StatusCode::OK, axum::Json(json!({"name": b}))) } else { (StatusCode::NOT_FOUND, axum::Json(json!({}))) }
+        }));
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
+fn state_of(url: &str) -> String {
+    url.split("state=").nth(1).unwrap().to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn github_app_connects_like_dokploy() {
+    let _ports = PORTS.lock().await;
+    let (pem, public_der) = make_app_key();
+    let gh = fake_github_app(pem.clone(), public_der).await;
+    let t = T::build(|_| {}, Some(gh)).await;
+    let origin = "https://203.0.113.5:8443";
+
+    // step 1: the manifest (strict about what it is built from)
+    for bad in [json!({"origin": "javascript:alert(1)"}), json!({"origin": "https://x/evil"}), json!({"origin": origin, "name": "a<b"}), json!({"origin": origin, "org": "a/b"})] {
+        let (s, v) = t.call("POST", "/api/github/app/manifest", Some(bad.clone())).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad} {v}");
+    }
+    let (s, _) = t.call("POST", "/api/github/app/manifest", Some(json!({"origin": origin, "extra": 1}))).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "unknown fields are refused");
+    let (s, v) = t.call("POST", "/api/github/app/manifest", Some(json!({"origin": origin, "name": "My Panel", "org": "my-org"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(v["action_url"].as_str().unwrap().starts_with("https://github.com/organizations/my-org/settings/apps/new?state="), "{v}");
+    let manifest: Value = serde_json::from_str(v["manifest"].as_str().unwrap()).unwrap();
+    assert_eq!(manifest["name"], "My Panel");
+    assert_eq!(manifest["default_permissions"], json!({"contents": "read", "metadata": "read"}));
+    assert_eq!(manifest["redirect_url"], format!("{origin}/api/github/app/callback"));
+    assert!(manifest.get("hook_attributes").is_none(), "no webhooks");
+
+    // step 2: GitHub sends the browser back (no login cookie): a wrong state is refused and uses the state up
+    let (s, loc) = t.anon_get("/api/github/app/callback?code=CODE123&state=wrong").await;
+    assert_eq!((s, loc.as_deref()), (StatusCode::SEE_OTHER, Some("/settings?github_error=state")));
+    let (s, loc) = t.anon_get(&format!("/api/github/app/callback?code=CODE123&state={}", state_of(v["action_url"].as_str().unwrap()))).await;
+    assert_eq!((s, loc.as_deref()), (StatusCode::SEE_OTHER, Some("/settings?github_error=state")), "the state was single use");
+    let (_, v) = t.call("POST", "/api/github/app/manifest", Some(json!({"origin": origin}))).await;
+    assert!(v["action_url"].as_str().unwrap().starts_with("https://github.com/settings/apps/new?state="));
+    assert!(serde_json::from_str::<Value>(v["manifest"].as_str().unwrap()).unwrap()["name"].as_str().unwrap().starts_with("NanoPanel-"));
+    let st1 = state_of(v["action_url"].as_str().unwrap());
+    // a bad code from GitHub
+    let (_, loc) = t.anon_get(&format!("/api/github/app/callback?code=BADCODE&state={st1}")).await;
+    assert_eq!(loc.as_deref(), Some("/settings?github_error=exchange"));
+    let (_, v) = t.call("POST", "/api/github/app/manifest", Some(json!({"origin": origin}))).await;
+    let st1 = state_of(v["action_url"].as_str().unwrap());
+    let (s, loc) = t.anon_get(&format!("/api/github/app/callback?code=CODE123&state={st1}")).await;
+    assert_eq!(s, StatusCode::SEE_OTHER);
+    let loc = loc.unwrap();
+    assert!(loc.starts_with("https://github.com/apps/nanopanel-test/installations/new?state="), "{loc}");
+
+    // created but not installed yet
+    let (_, v) = t.call("GET", "/api/settings/github", None).await;
+    assert_eq!(v, json!({"connected": false, "login": null, "method": null, "app": {"slug": "nanopanel-test", "installed": false}}));
+    let (s, _) = t.call("GET", "/api/github/repos", None).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    // the key is stored encrypted
+    for e in std::fs::read_dir(t._dir.path().join("data")).unwrap().flatten() {
+        if e.path().is_file() {
+            let bytes = std::fs::read(e.path()).unwrap();
+            assert!(!String::from_utf8_lossy(&bytes).contains("PRIVATE KEY") && !String::from_utf8_lossy(&bytes).contains("MIIE"), "{:?} holds the key in the clear", e.path());
+        }
+    }
+
+    // step 3: install. Wrong or reused state, or an installation GitHub does not know, is refused
+    let (_, loc2) = t.anon_get("/api/github/app/installed?installation_id=777&state=wrong").await;
+    assert_eq!(loc2.as_deref(), Some("/settings?github_error=state"));
+    let (_, loc2) = t.anon_get(&format!("/api/github/app/installed?installation_id=777&state={}", state_of(&loc))).await;
+    assert_eq!(loc2.as_deref(), Some("/settings?github_error=state"), "the state was used up by the failed try");
+    for bad in ["x1", "", "99999999999999999999"] {
+        let (_, v) = t.call("POST", "/api/github/app/install", None).await;
+        let (_, loc2) = t.anon_get(&format!("/api/github/app/installed?installation_id={bad}&state={}", state_of(v["url"].as_str().unwrap()))).await;
+        assert_eq!(loc2.as_deref(), Some("/settings?github_error=install"), "{bad}");
+    }
+    let (_, v) = t.call("POST", "/api/github/app/install", None).await;
+    assert!(v["url"].as_str().unwrap().starts_with("https://github.com/apps/nanopanel-test/installations/new?state="));
+    let (_, loc2) = t.anon_get(&format!("/api/github/app/installed?installation_id=999&state={}", state_of(v["url"].as_str().unwrap()))).await;
+    assert_eq!(loc2.as_deref(), Some("/settings?github_error=install"), "GitHub does not know installation 999");
+    let (_, v) = t.call("POST", "/api/github/app/install", None).await;
+    let (s, loc2) = t.anon_get(&format!("/api/github/app/installed?installation_id=777&setup_action=install&state={}", state_of(v["url"].as_str().unwrap()))).await;
+    assert_eq!((s, loc2.as_deref()), (StatusCode::SEE_OTHER, Some("/settings?github=connected")));
+
+    let (_, v) = t.call("GET", "/api/settings/github", None).await;
+    assert_eq!(v, json!({"connected": true, "login": "octocat", "method": "app", "app": {"slug": "nanopanel-test", "installed": true}}));
+    // GitHub also sends the browser back after repositories are changed (no state): fine for the known installation only
+    let (_, loc2) = t.anon_get("/api/github/app/installed?installation_id=777&setup_action=update").await;
+    assert_eq!(loc2.as_deref(), Some("/settings?github=connected"));
+    let (_, loc2) = t.anon_get("/api/github/app/installed?installation_id=778&setup_action=update").await;
+    assert_eq!(loc2.as_deref(), Some("/settings?github_error=state"));
+
+    // repositories come from the installation, with a fresh read-only token; bad names are dropped
+    let (s, v) = t.call("GET", "/api/github/repos", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v, json!([{"full_name": "octocat/app", "private": true, "default_branch": "main"}]));
+    let (_, v) = t.call("GET", "/api/github/repos/octocat/app/branches", None).await;
+    assert_eq!(v, json!(["main", "dev"]));
+    let (s, v) = t.call("POST", "/api/sites", Some(json!({"name": "ghapp2", "kind": "node", "domain": "gh2.example.com", "www_redirect": false,
+        "app": {"node": "22", "install_cmd": "", "start_cmd": "node server.js", "health_path": "/"}}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = t.call("PUT", "/api/sites/ghapp2/git", Some(json!({"repo": "octocat/app", "branch": "main"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    // disconnect forgets the app, the installation and the key
+    let (s, v) = t.call("DELETE", "/api/settings/github", None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v, json!({"connected": false, "login": null, "method": null, "app": null}));
+    let (s, _) = t.call("GET", "/api/github/repos", None).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = t.call("POST", "/api/github/app/install", None).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "no app to install");
+    let (s, _) = t.call("DELETE", "/api/sites/ghapp2", Some(json!({"confirm": "ghapp2"}))).await;
+    assert_eq!(s, StatusCode::OK);
 }

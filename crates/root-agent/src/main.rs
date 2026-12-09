@@ -72,6 +72,14 @@ async fn main() -> anyhow::Result<()> {
     // user and the socket keeps its owner (chown would need root)
     let socket_gid = if sandbox.is_some() && unsafe { libc::geteuid() } != 0 { None } else { socket_gid };
     let cfg = AgentConfig { socket, allowed_uids, socket_gid };
+    if sandbox.is_none() {
+        // servers set up by v0.1.x have service settings that break project creation
+        match nanopanel_root_agent::update::repair_unit(&RealHost, &Paths::system()) {
+            Ok(true) => tracing::warn!("repaired nanopanel-agent.service (drop-in written); restarting once"),
+            Ok(false) => {}
+            Err(e) => tracing::warn!("could not repair nanopanel-agent.service: {e}"),
+        }
+    }
     let listener = bind(&cfg)?;
     let agent = match &sandbox {
         Some(dir) => {

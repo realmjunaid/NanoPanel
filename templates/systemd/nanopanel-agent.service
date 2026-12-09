@@ -16,9 +16,10 @@ PrivateTmp=yes
 # the agent creates and removes site folders under /home
 ProtectHome=no
 ProtectKernelModules=yes
-ProtectKernelTunables=yes
+# not ProtectKernelTunables: the agent writes vm.swappiness (Swap setting)
 ProtectControlGroups=no
-RestrictSUIDSGID=yes
+# not RestrictSUIDSGID: PHP project folders need the setgid bit (chmod 2750);
+# project and cron services set it themselves
 LockPersonality=yes
 
 [Install]

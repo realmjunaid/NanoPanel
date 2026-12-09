@@ -7,6 +7,7 @@ pub mod cron;
 pub mod files;
 pub mod folders;
 pub mod github;
+pub mod github_app;
 pub mod limits;
 pub mod monitoring;
 pub mod redis;

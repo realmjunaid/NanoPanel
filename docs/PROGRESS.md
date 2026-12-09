@@ -391,3 +391,35 @@ still to do.
 - All apt code moved into one module (`root-agent/src/pkg.rs`).
 - Tests: unit tests for the repair, the rollback, the error line, and that
   bash/apt run with umask 022. `make test` passes.
+
+## v0.2.0 (2026-12-09): connect GitHub like Dokploy
+
+- Settings, GitHub: **Connect GitHub** creates a private GitHub App through
+  GitHub's manifest flow (one "Create GitHub App" click on GitHub), then
+  **Install on GitHub** lets the admin pick all or some repositories, and
+  GitHub sends the browser back. After that, every repository the app can
+  see is in the repository list when deploying. "Add or remove
+  repositories" reopens GitHub's install page; "Disconnect" forgets the app.
+- Read-only (Contents, Metadata), no webhook, no auto-deploy: deploys stay
+  manual, as chosen. The old access-token connection stays as a fallback
+  under "Use an access token instead".
+- Backend: `routes/github_app.rs` (manifest, callback, install, JWT with
+  ring, installation tokens). Panel CSP `form-action` now also allows
+  `https://github.com`. No database migration (settings rows only).
+- Tests: unit tests (JWT claims for PKCS#1 and PKCS#8 keys, manifest, input
+  checks); an API test with a stand-in GitHub that verifies the JWT
+  signature, the requested permissions, single-use state, forged ids and
+  that the key is not stored in the clear; a browser test of the whole
+  Connect, Install, pick repo, deploy flow.
+- Also in v0.2.0, found on the first real VPS: creating a WordPress or
+  Laravel project failed with "chmod: Operation not permitted". Cause:
+  `nanopanel-agent.service` had `RestrictSUIDSGID=yes`, which makes systemd
+  refuse the setgid bit (2750) on PHP project folders. It also had
+  `ProtectKernelTunables=yes`, which would have broken the Swap setting
+  (`sysctl -w`). Both are removed from the shipped service file, and a new
+  agent repairs an existing server by writing a systemd drop-in
+  (`nanopanel-agent.service.d/10-nanopanel.conf`) and restarting itself once.
+  Project and cron services keep their own `RestrictSUIDSGID=yes`.
+  Test: `old_agent_service_file_is_repaired_once`. A real systemd is not
+  available in the test container, so the first real-server run of this
+  repair is the VPS test.

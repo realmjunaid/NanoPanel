@@ -1,21 +1,70 @@
-// GitHub: token card for Settings, and the GitHub source card on an app's Deploy tab.
-import { useState } from "react";
+// GitHub: connection card for Settings (GitHub App, or a token), and the GitHub source card on an app's Deploy tab.
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { FolderGit2 as Github, GitBranch, Rocket } from "lucide-react";
 import { api, type ReleaseInfo, type Site } from "../lib/api";
 import { Badge, Button, Card, CardTitle, ErrorBox, Field, Input, Select, Skeleton, useToast } from "../components/ui";
 
-interface GithubView { connected: boolean; login: string | null }
+interface GithubView { connected: boolean; login: string | null; method: "app" | "token" | null; app: { slug: string; installed: boolean } | null }
 interface Repo { full_name: string; private: boolean; default_branch: string }
 interface CommitView { sha: string; message: string; author: string; date: string }
 interface GitStatus { source: { repo: string; branch: string } | null; connected: boolean; deployed_sha: string | null; commits: CommitView[]; update_available: boolean; error: string | null }
+
+const BACK_ERRORS: Record<string, string> = {
+  state: "That GitHub step expired or was opened twice. Press Connect GitHub again.",
+  exchange: "GitHub did not hand the app over to the panel. Press Connect GitHub again.",
+  install: "GitHub did not confirm the installation. Press Install on GitHub again.",
+};
+
+/** The browser must POST the manifest to GitHub itself (that is how GitHub's app creation works). */
+function postTo(action: string, fields: Record<string, string>) {
+  const f = document.createElement("form");
+  f.method = "post";
+  f.action = action;
+  for (const [k, v] of Object.entries(fields)) {
+    const i = document.createElement("input");
+    i.type = "hidden";
+    i.name = k;
+    i.value = v;
+    f.appendChild(i);
+  }
+  document.body.appendChild(f);
+  f.submit();
+}
 
 export function GithubSettings() {
   const qc = useQueryClient();
   const toast = useToast();
   const q = useQuery({ queryKey: ["github"], queryFn: () => api.get<GithubView>("/settings/github") });
   const [token, setToken] = useState("");
+  const [name, setName] = useState("");
+  const [org, setOrg] = useState("");
+
+  // GitHub sends the browser back to /settings?github=connected or ?github_error=...
+  useEffect(() => {
+    const p = new URLSearchParams(window.location.search);
+    const err = p.get("github_error");
+    if (p.get("github") === "connected") toast("ok", "GitHub is connected.");
+    else if (err) toast("error", BACK_ERRORS[err] ?? "GitHub could not be connected.");
+    if (p.has("github") || p.has("github_error")) {
+      p.delete("github");
+      p.delete("github_error");
+      const rest = p.toString();
+      window.history.replaceState(null, "", window.location.pathname + (rest ? `?${rest}` : ""));
+      qc.invalidateQueries({ queryKey: ["github"] });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const connect = useMutation({
+    mutationFn: () => api.post<{ action_url: string; manifest: string }>("/github/app/manifest", { origin: window.location.origin, name: name.trim() || undefined, org: org.trim() || undefined }),
+    onSuccess: (m) => postTo(m.action_url, { manifest: m.manifest }),
+  });
+  const install = useMutation({
+    mutationFn: () => api.post<{ url: string }>("/github/app/install"),
+    onSuccess: (d) => window.location.assign(d.url),
+  });
   const save = useMutation({
     mutationFn: () => api.put<GithubView>("/settings/github", { token }),
     onSuccess: (d) => { qc.setQueryData(["github"], d); setToken(""); toast("ok", `Connected as ${d.login}.`); },
@@ -24,24 +73,76 @@ export function GithubSettings() {
     mutationFn: () => api.del<GithubView>("/settings/github"),
     onSuccess: (d) => { qc.setQueryData(["github"], d); toast("ok", "GitHub disconnected."); },
   });
+  const d = q.data;
+  const err = connect.error || install.error || save.error || remove.error;
   return (
     <Card>
-      <CardTitle icon={<Github className="size-4" />} action={q.data?.connected ? <Badge tone="green">{q.data.login}</Badge> : <Badge>Not connected</Badge>}>GitHub</CardTitle>
-      {q.error ? <ErrorBox error={q.error} /> : !q.data ? <Skeleton className="h-24" /> : (
-        <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
-          <p className="text-sm text-[var(--muted)]">
-            Create a fine-grained personal access token on GitHub with read-only access to <b>Contents</b> and <b>Metadata</b> for the repositories you deploy.
-            It is stored encrypted and only used when you press Deploy.
-          </p>
-          <Field label="Access token" htmlFor="gh-token" help={q.data.connected ? "A token is saved (hidden). Paste a new one to replace it." : undefined}>
-            <Input id="gh-token" type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" placeholder="github_pat_..." />
-          </Field>
-          {save.error || remove.error ? <ErrorBox error={save.error || remove.error} /> : null}
-          <div className="flex flex-wrap gap-2">
-            <Button type="submit" disabled={!token.trim()} loading={save.isPending}>Save and check</Button>
-            {q.data.connected && <Button type="button" variant="ghost" onClick={() => remove.mutate()} loading={remove.isPending}>Disconnect</Button>}
-          </div>
-        </form>
+      <CardTitle icon={<Github className="size-4" />} action={d?.connected ? <Badge tone="green">{d.login}</Badge> : d?.app ? <Badge tone="amber">Not installed yet</Badge> : <Badge>Not connected</Badge>}>GitHub</CardTitle>
+      {q.error ? <ErrorBox error={q.error} /> : !d ? <Skeleton className="h-24" /> : (
+        <div className="space-y-4">
+          {d.method === "app" && d.app ? (
+            <>
+              <p className="text-sm text-[var(--muted)]">
+                Connected through your GitHub App <span className="font-mono">{d.app.slug}</span>. NanoPanel can read the repositories you chose (read-only), and only when you press Deploy.
+                Nothing is deployed automatically.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Button variant="secondary" onClick={() => install.mutate()} loading={install.isPending}>Add or remove repositories</Button>
+                <Button variant="ghost" onClick={() => remove.mutate()} loading={remove.isPending}>Disconnect</Button>
+              </div>
+              <p className="text-xs text-[var(--muted)]">Disconnecting only makes the panel forget the app. To delete it completely, remove the app in your GitHub settings under Developer settings, GitHub Apps.</p>
+            </>
+          ) : d.app && !d.app.installed ? (
+            <>
+              <p className="text-sm text-[var(--muted)]">
+                The GitHub App <span className="font-mono">{d.app.slug}</span> is created. One step is left: install it and choose <b>all repositories</b> or only some.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Button onClick={() => install.mutate()} loading={install.isPending}>Install on GitHub</Button>
+                <Button variant="ghost" onClick={() => remove.mutate()} loading={remove.isPending}>Start over</Button>
+              </div>
+            </>
+          ) : d.method === "token" ? (
+            <p className="text-sm text-[var(--muted)]">Connected with an access token (hidden). You can switch to a GitHub App below, or paste a new token to replace it.</p>
+          ) : (
+            <>
+              <p className="text-sm text-[var(--muted)]">
+                Press <b>Connect GitHub</b>. GitHub asks you to create a small private app for this panel (read-only access to <b>Contents</b> and <b>Metadata</b>, no webhook),
+                then to install it on all or some of your repositories. You are brought back here and can pick any of them when you deploy.
+              </p>
+            </>
+          )}
+          {!d.connected && !(d.app && !d.app.installed) || d.method === "token" ? (
+            <>
+              <details className="text-sm">
+                <summary className="cursor-pointer text-[var(--muted)]">Options for the app (name, organization)</summary>
+                <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                  <Field label="App name on GitHub" htmlFor="gh-app-name" help="Optional. Must be unique on GitHub.">
+                    <Input id="gh-app-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="NanoPanel-xxxx" maxLength={34} />
+                  </Field>
+                  <Field label="Organization" htmlFor="gh-app-org" help="Optional. Leave empty to create it under your own account.">
+                    <Input id="gh-app-org" value={org} onChange={(e) => setOrg(e.target.value)} placeholder="my-org" maxLength={39} />
+                  </Field>
+                </div>
+              </details>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button onClick={() => connect.mutate()} loading={connect.isPending}>{d.method === "token" ? "Switch to a GitHub App" : "Connect GitHub"}</Button>
+                {d.method === "token" && <Button variant="ghost" onClick={() => remove.mutate()} loading={remove.isPending}>Disconnect</Button>}
+              </div>
+              <details className="text-sm">
+                <summary className="cursor-pointer text-[var(--muted)]">Use an access token instead</summary>
+                <form className="mt-3 space-y-3" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
+                  <p className="text-[var(--muted)]">Create a fine-grained personal access token on GitHub with read-only access to <b>Contents</b> and <b>Metadata</b>. It is stored encrypted.</p>
+                  <Field label="Access token" htmlFor="gh-token" help={d.method === "token" ? "A token is saved (hidden). Paste a new one to replace it." : undefined}>
+                    <Input id="gh-token" type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" placeholder="github_pat_..." />
+                  </Field>
+                  <Button type="submit" variant="secondary" disabled={!token.trim()} loading={save.isPending}>Save and check</Button>
+                </form>
+              </details>
+            </>
+          ) : null}
+          {err ? <ErrorBox error={err} /> : null}
+        </div>
       )}
     </Card>
   );
@@ -91,7 +192,7 @@ export function GithubDeploy({ site, running, onStarted }: { site: Site; running
     <Card>
       <CardTitle icon={<Github className="size-4" />} action={s?.update_available ? <Badge tone="amber">Update available</Badge> : null}>Deploy from GitHub</CardTitle>
       {q.error ? <ErrorBox error={q.error} onRetry={() => q.refetch()} /> : !s ? <Skeleton className="h-16" /> : !s.connected ? (
-        <p className="text-sm text-[var(--muted)]">Connect GitHub with an access token in <Link to="/settings" className="text-accent">Settings</Link> first.</p>
+        <p className="text-sm text-[var(--muted)]">Connect GitHub in <Link to="/settings" className="text-accent">Settings</Link> first.</p>
       ) : !s.source || picking ? (
         <SourcePicker site={site} current={s.source} onSaved={() => { setPicking(false); q.refetch(); }} />
       ) : (

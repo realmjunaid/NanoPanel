@@ -1,5 +1,6 @@
-//! GitHub as a deploy source: a fine-grained token (read-only Contents and
-//! Metadata) stored encrypted, repository and branch pickers, and manual
+//! GitHub as a deploy source: a GitHub App (see github_app.rs) or, as a
+//! fallback, a fine-grained token (read-only Contents and Metadata) stored
+//! encrypted, repository and branch pickers, and manual
 //! deploys. The panel downloads the commit's zipball over the REST API with
 //! the token in a header (never in a URL or a command line) and hands it to
 //! the same zip deploy as uploads. No webhooks, no polling.
@@ -16,12 +17,24 @@ use crate::audit::{self, Entry};
 use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
 use crate::routes::apps::{self, UploadGuard, MAX_UPLOAD};
+use crate::routes::github_app;
 use crate::routes::sites;
 use crate::state::AppState;
 
 // ---- token ----
 
+/// A token to ask GitHub with: a fresh read-only installation token when the
+/// GitHub App is installed, otherwise the saved personal access token.
 async fn token(st: &AppState) -> ApiResult<Option<String>> {
+    if let Some(c) = github_app::creds(st).await? {
+        if c.installation.is_some() {
+            return Ok(Some(github_app::installation_token(st, &c).await?));
+        }
+    }
+    saved_token(st).await
+}
+
+async fn saved_token(st: &AppState) -> ApiResult<Option<String>> {
     let row: Option<(Option<Vec<u8>>,)> = sqlx::query_as("SELECT value_enc FROM settings WHERE key='github_token'").fetch_optional(&st.db).await?;
     match row.and_then(|r| r.0) {
         Some(enc) => Ok(Some(String::from_utf8(st.secrets.open(&enc)?).map_err(ApiError::internal)?)),
@@ -30,7 +43,7 @@ async fn token(st: &AppState) -> ApiResult<Option<String>> {
 }
 
 async fn need_token(st: &AppState) -> ApiResult<String> {
-    token(st).await?.ok_or_else(|| ApiError::bad_request("GitHub is not connected.").hint("Add a token under Settings, GitHub."))
+    token(st).await?.ok_or_else(|| ApiError::bad_request("GitHub is not connected.").hint("Connect GitHub under Settings."))
 }
 
 fn token_shape(t: &str) -> ApiResult<()> {
@@ -74,15 +87,35 @@ struct GhUser {
 }
 
 #[derive(Serialize)]
+pub struct AppView {
+    /// The GitHub App's name on GitHub.
+    pub slug: String,
+    /// False between "app created" and "installed on the account".
+    pub installed: bool,
+}
+
+#[derive(Serialize)]
 pub struct GithubView {
     pub connected: bool,
     pub login: Option<String>,
+    /// "app" (GitHub App) or "token" (personal access token).
+    pub method: Option<&'static str>,
+    pub app: Option<AppView>,
+}
+
+async fn view(st: &AppState) -> ApiResult<GithubView> {
+    let login: Option<(Option<String>,)> = sqlx::query_as("SELECT value FROM settings WHERE key='github_login'").fetch_optional(&st.db).await?;
+    let login = login.and_then(|l| l.0);
+    if let Some(c) = github_app::creds(st).await? {
+        let installed = c.installation.is_some();
+        return Ok(GithubView { connected: installed, login: login.filter(|_| installed), method: installed.then_some("app"), app: Some(AppView { slug: c.slug, installed }) });
+    }
+    let connected = saved_token(st).await?.is_some();
+    Ok(GithubView { connected, login: login.filter(|_| connected), method: connected.then_some("token"), app: None })
 }
 
 pub async fn get_settings(State(st): State<AppState>, _u: AuthUser) -> ApiResult<Json<GithubView>> {
-    let login: Option<(Option<String>,)> = sqlx::query_as("SELECT value FROM settings WHERE key='github_login'").fetch_optional(&st.db).await?;
-    let connected = token(&st).await?.is_some();
-    Ok(Json(GithubView { connected, login: login.and_then(|l| l.0).filter(|_| connected) }))
+    Ok(Json(view(&st).await?))
 }
 
 #[derive(Deserialize)]
@@ -96,16 +129,19 @@ pub async fn put_settings(State(st): State<AppState>, user: AuthUser, Json(req):
     let tok = req.token.trim().to_string();
     token_shape(&tok)?;
     let me: GhUser = gh_json(&st, &tok, "/user").await?;
+    // one way of connecting at a time: a token replaces the GitHub App
+    github_app::forget(&st).await?;
     sqlx::query("INSERT INTO settings (key, value_enc) VALUES ('github_token', ?) ON CONFLICT(key) DO UPDATE SET value_enc = excluded.value_enc").bind(st.secrets.seal(tok.as_bytes())).execute(&st.db).await?;
     sqlx::query("INSERT INTO settings (key, value) VALUES ('github_login', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(&me.login).execute(&st.db).await?;
     audit::record(&st.db, Entry { actor: &user.username, action: "settings.github_connected", target: "", ip: &user.ip, ok: true, detail: &me.login }).await;
-    Ok(Json(GithubView { connected: true, login: Some(me.login) }))
+    Ok(Json(view(&st).await?))
 }
 
 pub async fn delete_settings(State(st): State<AppState>, user: AuthUser) -> ApiResult<Json<GithubView>> {
+    github_app::forget(&st).await?;
     sqlx::query("DELETE FROM settings WHERE key IN ('github_token','github_login')").execute(&st.db).await?;
     audit::record(&st.db, Entry { actor: &user.username, action: "settings.github_removed", target: "", ip: &user.ip, ok: true, detail: "" }).await;
-    Ok(Json(GithubView { connected: false, login: None }))
+    Ok(Json(view(&st).await?))
 }
 
 // ---- pickers ----
@@ -119,9 +155,19 @@ pub struct Repo {
 
 pub async fn repos(State(st): State<AppState>, _u: AuthUser) -> ApiResult<Json<Vec<Repo>>> {
     let tok = need_token(&st).await?;
+    // a GitHub App installation lists what it was given access to
+    let app = github_app::creds(&st).await?.is_some_and(|c| c.installation.is_some());
+    #[derive(Deserialize)]
+    struct Installed {
+        repositories: Vec<Repo>,
+    }
     let mut out = Vec::new();
     for page in 1..=5 {
-        let batch: Vec<Repo> = gh_json(&st, &tok, &format!("/user/repos?per_page=100&sort=pushed&page={page}")).await?;
+        let batch: Vec<Repo> = if app {
+            gh_json::<Installed>(&st, &tok, &format!("/installation/repositories?per_page=100&page={page}")).await?.repositories
+        } else {
+            gh_json(&st, &tok, &format!("/user/repos?per_page=100&sort=pushed&page={page}")).await?
+        };
         let n = batch.len();
         out.extend(batch.into_iter().filter(|r| git::github_repo(&r.full_name).is_ok()));
         if n < 100 {

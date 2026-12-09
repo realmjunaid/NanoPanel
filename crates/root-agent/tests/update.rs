@@ -131,3 +131,38 @@ async fn no_report_means_rollback() {
     update::on_start(h, paths.clone(), Duration::from_millis(10));
     assert!(update::status(&paths).pending.is_none());
 }
+
+/// Servers set up by v0.1.x have service settings that make "chmod 2750" and
+/// "sysctl -w" fail ("Operation not permitted"): the new agent repairs the
+/// service file with a drop-in, once.
+#[test]
+fn old_agent_service_file_is_repaired_once() {
+    let (_d, _agent, host, paths) = setup();
+    std::fs::create_dir_all(&paths.systemd_dir).unwrap();
+    let unit = paths.systemd_dir.join("nanopanel-agent.service");
+    let old = "[Service]\nUMask=0077\nProtectKernelTunables=yes\nRestrictSUIDSGID=yes\nLockPersonality=yes\n";
+    std::fs::write(&unit, old).unwrap();
+    assert!(update::unit_needs_repair(old));
+    assert!(!update::unit_needs_repair("[Service]\nUMask=0077\n# not RestrictSUIDSGID=yes here\n"));
+
+    assert_eq!(update::repair_unit(host.as_ref(), &paths), Ok(true));
+    let dropin = paths.systemd_dir.join("nanopanel-agent.service.d/10-nanopanel.conf");
+    let text = std::fs::read_to_string(&dropin).unwrap();
+    assert!(text.contains("[Service]\nRestrictSUIDSGID=no\nProtectKernelTunables=no\n"), "{text}");
+    // the service file itself is not touched
+    assert_eq!(std::fs::read_to_string(&unit).unwrap(), old);
+    // a second start does nothing (no restart loop)
+    assert_eq!(update::repair_unit(host.as_ref(), &paths), Ok(false));
+
+    // a current service file, or none at all: nothing to do
+    let (_d2, _a2, host2, paths2) = setup();
+    assert_eq!(update::repair_unit(host2.as_ref(), &paths2), Ok(false));
+    std::fs::create_dir_all(&paths2.systemd_dir).unwrap();
+    std::fs::write(paths2.systemd_dir.join("nanopanel-agent.service"), "[Service]\nUMask=0077\n").unwrap();
+    assert_eq!(update::repair_unit(host2.as_ref(), &paths2), Ok(false));
+    assert!(!paths2.systemd_dir.join("nanopanel-agent.service.d").exists());
+
+    // the shipped service file no longer has the settings
+    let shipped = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../templates/systemd/nanopanel-agent.service")).unwrap();
+    assert!(!update::unit_needs_repair(&shipped), "{shipped}");
+}
