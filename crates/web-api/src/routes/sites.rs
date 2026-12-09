@@ -506,10 +506,8 @@ pub async fn server_ips(st: &AppState) -> Vec<std::net::IpAddr> {
         return st.cfg.public_ips.clone();
     }
     let local = netinfo::local_public_ips();
-    if !local.is_empty() {
-        return local;
-    }
-    netinfo::discover_public_ips(&st.http).await
+    let discovered = netinfo::discover_public_ips().await;
+    netinfo::combine_server_ips(&[], &local, &discovered)
 }
 
 pub async fn dns(State(st): State<AppState>, _u: AuthUser, Path(name): Path<String>) -> ApiResult<Json<DnsResp>> {

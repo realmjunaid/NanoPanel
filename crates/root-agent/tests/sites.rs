@@ -214,18 +214,37 @@ fn apply_panel_domain_writes_and_removes_nginx() {
 }
 
 #[test]
+fn issue_cert_can_leave_out_www_without_dns() {
+    use nanopanel_core::protocol::CertMethod;
+    let (_d, paths, h) = setup(false);
+    sites::apply_site(&h, &paths, &spec("blog", SiteKind::Static, "alhadi.example.com")).unwrap();
+    let www = vec!["www.alhadi.example.com".to_string()];
+    let msg = sites::issue_cert(&h, &paths, "blog", CertMethod::Http, None, None, &www).unwrap();
+    let call = h.calls.lock().unwrap().iter().rev().find(|c| c.starts_with("Certbot certonly")).cloned().unwrap();
+    assert!(call.contains("-d alhadi.example.com"), "{call}");
+    assert!(!call.contains("www.alhadi"), "{call}");
+    assert!(msg.contains("alhadi.example.com") && !msg.contains("www."), "{msg}");
+    assert!(std::fs::read_to_string(paths.nginx_conf_dir.join("np-blog.conf")).unwrap().contains("listen 443 ssl http2;"));
+    // the primary domain can never be left out, and only the site's own hosts can be named
+    let primary = vec!["alhadi.example.com".to_string()];
+    assert!(sites::issue_cert(&h, &paths, "blog", CertMethod::Http, None, None, &primary).is_err());
+    let other = vec!["evil.example.net".to_string()];
+    assert!(sites::issue_cert(&h, &paths, "blog", CertMethod::Http, None, None, &other).is_err());
+}
+
+#[test]
 fn issue_cert_switches_site_to_https() {
     use nanopanel_core::protocol::CertMethod;
     let (_d, paths, h) = setup(false);
     sites::apply_site(&h, &paths, &spec("blog", SiteKind::Static, "example.com")).unwrap();
 
     *h.certbot_fails.lock().unwrap() = true;
-    let err = sites::issue_cert(&h, &paths, "blog", CertMethod::Http, None, None).unwrap_err();
+    let err = sites::issue_cert(&h, &paths, "blog", CertMethod::Http, None, None, &[]).unwrap_err();
     assert!(err.contains("did not issue") && err.contains("acme-challenge"), "{err}");
     assert!(!std::fs::read_to_string(paths.nginx_conf_dir.join("np-blog.conf")).unwrap().contains("443"), "still HTTP");
     *h.certbot_fails.lock().unwrap() = false;
 
-    sites::issue_cert(&h, &paths, "blog", CertMethod::Http, Some("me@example.com"), None).unwrap();
+    sites::issue_cert(&h, &paths, "blog", CertMethod::Http, Some("me@example.com"), None, &[]).unwrap();
     let conf = std::fs::read_to_string(paths.nginx_conf_dir.join("np-blog.conf")).unwrap();
     assert!(conf.contains("listen 443 ssl http2;"));
     let call = h.calls.lock().unwrap().iter().rev().find(|c| c.starts_with("Certbot certonly")).cloned().unwrap();
@@ -239,10 +258,10 @@ fn issue_cert_switches_site_to_https() {
     assert!(info.not_after.unwrap() > 0);
 
     // bad email / token never reach certbot
-    assert!(sites::issue_cert(&h, &paths, "blog", CertMethod::Http, Some("x\n--foo"), None).is_err());
-    let err = sites::issue_cert(&h, &paths, "blog", CertMethod::Cloudflare, None, Some("bad token\ndns_cloudflare_email = x")).unwrap_err();
+    assert!(sites::issue_cert(&h, &paths, "blog", CertMethod::Http, Some("x\n--foo"), None, &[]).is_err());
+    let err = sites::issue_cert(&h, &paths, "blog", CertMethod::Cloudflare, None, Some("bad token\ndns_cloudflare_email = x"), &[]).unwrap_err();
     assert!(err.contains("Cloudflare"), "{err}");
-    sites::issue_cert(&h, &paths, "blog", CertMethod::Cloudflare, None, Some("abcdefghijklmnopqrstuvwxyz0123456789")).unwrap();
+    sites::issue_cert(&h, &paths, "blog", CertMethod::Cloudflare, None, Some("abcdefghijklmnopqrstuvwxyz0123456789"), &[]).unwrap();
     use std::os::unix::fs::PermissionsExt;
     assert_eq!(std::fs::metadata(&paths.cloudflare_ini).unwrap().permissions().mode() & 0o777, 0o600);
 

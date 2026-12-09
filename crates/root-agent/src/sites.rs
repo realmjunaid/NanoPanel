@@ -696,9 +696,19 @@ pub fn issue_cert(
     method: CertMethod,
     email: Option<&str>,
     cloudflare_token: Option<&str>,
+    skip_hosts: &[String],
 ) -> R<String> {
     site::site_name(name).map_err(|e| e.to_string())?;
     let mut spec = load_specs(paths).into_iter().find(|s| s.name == name).ok_or("site not found")?;
+    // Hosts with no DNS record yet (usually www of a subdomain) may be left out.
+    // Only the site's own extra hosts can be: never the primary domain.
+    let all = spec.all_hosts();
+    for s in skip_hosts {
+        if !all.contains(s) || s == spec.primary() {
+            return Err(format!("{s} cannot be left out of the certificate"));
+        }
+    }
+    let hosts: Vec<String> = all.into_iter().filter(|h| !skip_hosts.contains(h)).collect();
     if !host.exists(Prog::Certbot) {
         return Err("certbot is not installed. Run: sudo ./scripts/install.sh".into());
     }
@@ -739,8 +749,8 @@ pub fn issue_cert(
             ]);
         }
     }
-    for h in spec.all_hosts() {
-        args.extend(["-d".into(), h]);
+    for h in &hosts {
+        args.extend(["-d".into(), h.clone()]);
     }
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let out = host.run(Prog::Certbot, &refs).map_err(io("certbot"))?;
@@ -758,7 +768,7 @@ pub fn issue_cert(
     }
     spec.ssl = true;
     apply_site(host, paths, &spec)?;
-    Ok(format!("HTTPS is on for {}.", spec.all_hosts().join(", ")))
+    Ok(format!("HTTPS is on for {}.", hosts.join(", ")))
 }
 
 pub fn cert_status(host: &dyn Host, paths: &Paths, name: &str) -> R<CertInfo> {

@@ -64,13 +64,25 @@ pub struct IssueReq {
     pub skip_dns_check: bool,
 }
 
-async fn issue(st: &AppState, name: &str, method: CertMethod) -> ApiResult<String> {
+/// DNS check of every host of a site, for an HTTP-checked certificate.
+async fn dns_results(st: &AppState, name: &str) -> ApiResult<(String, Vec<netinfo::DnsResult>)> {
+    let (_, v) = load_pub(st, name).await?;
+    let spec = spec_pub(&v);
+    let ips = server_ips(st).await;
+    let mut out = Vec::new();
+    for h in spec.all_hosts() {
+        out.push(netinfo::check(&st.http, &h, &ips).await);
+    }
+    Ok((spec.primary().to_string(), out))
+}
+
+async fn issue(st: &AppState, name: &str, method: CertMethod, skip_hosts: Vec<String>) -> ApiResult<String> {
     let email = setting(st, "acme_email").await;
     let cloudflare_token = if method == CertMethod::Cloudflare { secret(st, "cloudflare_token").await } else { None };
     if method == CertMethod::Cloudflare && cloudflare_token.is_none() {
         return Err(ApiError::bad_request("No Cloudflare API token saved.").hint("Add it in Settings, then try again."));
     }
-    let r = call_api(&st.cfg.agent_socket, &AgentCommand::IssueCert { name: name.to_string(), method, email, cloudflare_token }).await?;
+    let r = call_api(&st.cfg.agent_socket, &AgentCommand::IssueCert { name: name.to_string(), method, email, cloudflare_token, skip_hosts }).await?;
     let msg = match r {
         AgentResponse::Done { message } => message,
         _ => String::new(),
@@ -84,22 +96,17 @@ async fn issue(st: &AppState, name: &str, method: CertMethod) -> ApiResult<Strin
 }
 
 pub async fn issue_cert(State(st): State<AppState>, user: AuthUser, Path(name): Path<String>, Json(req): Json<IssueReq>) -> ApiResult<Json<SiteView>> {
-    let (_, v) = load_pub(&st, &name).await?;
+    let mut skip = Vec::new();
     if req.method == CertMethod::Http && !req.skip_dns_check {
-        let ips = server_ips(&st).await;
-        let mut bad = Vec::new();
-        for h in spec_pub(&v).all_hosts() {
-            let r = netinfo::check(&st.http, &h, &ips).await;
-            if !r.points_here {
-                bad.push(h);
-            }
-        }
-        if !bad.is_empty() {
-            return Err(ApiError::bad_request(format!("DNS does not point to this server yet: {}.", bad.join(", ")))
-                .hint("Add the A records (Domains tab, View records), wait a few minutes, then try again."));
-        }
+        let (primary, results) = dns_results(&st, &name).await?;
+        skip = netinfo::cert_hosts(&primary, &results).map_err(|bad| {
+            ApiError::bad_request(format!("DNS does not point to this server yet: {}.", bad.join(", ")))
+                .hint("Add an A record with this server's IPv4 address (Domains tab, View records), wait a few minutes, then try again.")
+        })?;
+    } else {
+        load_pub(&st, &name).await?;
     }
-    let r = issue(&st, &name, req.method).await;
+    let r = issue(&st, &name, req.method, skip).await;
     audit::record(&st.db, Entry { actor: &user.username, action: "ssl.issue", target: &name, ip: &user.ip, ok: r.is_ok(), detail: r.as_ref().err().map(|e| e.message.as_str()).unwrap_or("") }).await;
     r?;
     Ok(Json(load_pub(&st, &name).await?.1))
@@ -120,7 +127,15 @@ pub fn refresh_cert_in_background(st: &AppState, name: &str, actor: &str) {
     let (st, name, actor) = (st.clone(), name.to_string(), actor.to_string());
     tokio::spawn(async move {
         let method = if secret(&st, "cloudflare_token").await.is_some() { CertMethod::Cloudflare } else { CertMethod::Http };
-        let r = issue(&st, &name, method).await;
+        // Leave out hosts that have no DNS record yet, so one missing www does not fail the rest.
+        let skip = match method {
+            CertMethod::Http => match dns_results(&st, &name).await {
+                Ok((primary, results)) => netinfo::cert_hosts(&primary, &results).unwrap_or_default(),
+                Err(_) => vec![],
+            },
+            CertMethod::Cloudflare => vec![],
+        };
+        let r = issue(&st, &name, method, skip).await;
         audit::record(&st.db, Entry { actor: &actor, action: "ssl.expand", target: &name, ip: "", ok: r.is_ok(), detail: r.as_ref().err().map(|e| e.message.as_str()).unwrap_or("") }).await;
         if let Err(e) = r {
             telegram::alert(&st, format!("Could not update the certificate of {name}: {}", e.message));

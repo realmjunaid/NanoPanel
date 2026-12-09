@@ -193,6 +193,9 @@ function PanelDomain() {
                       ? `points to ${q.data.dns.addresses.join(", ")}`
                       : "no DNS record yet"}
                 </p>
+                <p className="text-xs text-[var(--muted)]">
+                  This server: {q.data.server_ips.length ? q.data.server_ips.join(", ") : "address not found"}
+                </p>
               </div>
             </div>
           )}

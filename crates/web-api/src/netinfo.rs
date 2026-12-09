@@ -6,7 +6,7 @@
 //! internet sees. Name lookups go to Cloudflare DNS-over-HTTPS first, so a
 //! broken resolver on the VPS cannot hide a record that already exists.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -117,6 +117,39 @@ pub fn parse_doh(body: &str) -> Option<Vec<IpAddr>> {
     Some(ips)
 }
 
+/// Every public address of this server. Configured ones win. Otherwise the
+/// network card's addresses and the ones the internet sees are combined: a
+/// VPS often has a public IPv6 on the card while its IPv4 is NAT, so using
+/// only one source misses the address the A record points to.
+pub fn combine_server_ips(configured: &[IpAddr], local: &[IpAddr], discovered: &[IpAddr]) -> Vec<IpAddr> {
+    let mut out: Vec<IpAddr> = if configured.is_empty() {
+        local.iter().chain(discovered).copied().map(normalize).filter(is_global).collect()
+    } else {
+        configured.iter().copied().map(normalize).collect()
+    };
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Which hosts an HTTP-checked certificate should leave out.
+/// `Ok(skip)`: the primary points here, every other host points here or has
+/// no record yet (those are skipped, e.g. www of a subdomain).
+/// `Err(bad)`: hosts that block it, the primary without a record or any host
+/// that points somewhere else.
+pub fn cert_hosts(primary: &str, results: &[DnsResult]) -> Result<Vec<String>, Vec<String>> {
+    let mut skip = Vec::new();
+    let mut bad = Vec::new();
+    for r in results.iter().filter(|r| !r.points_here) {
+        if r.host == primary || !r.addresses.is_empty() {
+            bad.push(r.host.clone());
+        } else {
+            skip.push(r.host.clone());
+        }
+    }
+    if bad.is_empty() { Ok(skip) } else { Err(bad) }
+}
+
 pub fn points_here(addresses: &[IpAddr], server: &[IpAddr]) -> bool {
     let server: Vec<IpAddr> = server.iter().copied().map(normalize).collect();
     !addresses.is_empty() && addresses.iter().copied().map(normalize).all(|a| server.contains(&a))
@@ -183,17 +216,30 @@ async fn read_ip(http: &reqwest::Client, url: &str, trace: bool) -> Option<IpAdd
     if trace { parse_trace_ip(&body) } else { parse_plain_ip(&body) }
 }
 
-/// The address the internet sees, when it is not configured on a local interface.
-pub async fn discover_public_ips(http: &reqwest::Client) -> Vec<IpAddr> {
+/// The address the internet sees over one address family. Binding the client
+/// to 0.0.0.0 or :: makes it connect over that family only.
+async fn discover_family(v6: bool) -> Option<IpAddr> {
+    let bind: IpAddr = if v6 { Ipv6Addr::UNSPECIFIED.into() } else { Ipv4Addr::UNSPECIFIED.into() };
+    let http = reqwest::Client::builder()
+        .local_address(bind)
+        .connect_timeout(Duration::from_secs(3))
+        .build()
+        .ok()?;
+    let fallback = if v6 { "https://api6.ipify.org" } else { "https://api.ipify.org" };
+    let ip = match read_ip(&http, "https://cloudflare.com/cdn-cgi/trace", true).await {
+        Some(ip) => Some(ip),
+        None => read_ip(&http, fallback, false).await,
+    };
+    ip.filter(|ip| ip.is_ipv6() == v6)
+}
+
+/// The IPv4 and IPv6 addresses the internet sees for this server.
+pub async fn discover_public_ips() -> Vec<IpAddr> {
     if let Some(ips) = cached_public() {
         return ips;
     }
-    let ip = if let Some(ip) = read_ip(http, "https://cloudflare.com/cdn-cgi/trace", true).await {
-        Some(ip)
-    } else {
-        read_ip(http, "https://api.ipify.org", false).await
-    };
-    let ips = ip.into_iter().collect::<Vec<_>>();
+    let (v4, v6) = tokio::join!(discover_family(false), discover_family(true));
+    let ips = v4.into_iter().chain(v6).collect::<Vec<_>>();
     if !ips.is_empty() {
         store_public(&ips);
     }
@@ -230,6 +276,44 @@ mod tests {
         assert_eq!(parse_doh(r#"{"Status":3,"Answer":[]}"#).unwrap(), Vec::<IpAddr>::new());
         assert!(parse_doh("not json").is_none());
         assert!(parse_doh(r#"{"Status":2}"#).is_none());
+    }
+
+    #[test]
+    fn www_without_a_record_does_not_block_the_certificate() {
+        let here: IpAddr = "187.77.146.79".parse().unwrap();
+        let r = |h: &str, a: Vec<IpAddr>, ok: bool| DnsResult { host: h.into(), addresses: a, points_here: ok };
+        let primary = "alhadi.example.com";
+        // primary points here, www has no record: leave www out
+        let res = [r(primary, vec![here], true), r("www.alhadi.example.com", vec![], false)];
+        assert_eq!(cert_hosts(primary, &res), Ok(vec!["www.alhadi.example.com".to_string()]));
+        // everything points here: nothing left out
+        let res = [r(primary, vec![here], true), r("www.alhadi.example.com", vec![here], true)];
+        assert_eq!(cert_hosts(primary, &res), Ok(vec![]));
+        // primary without a record blocks
+        let res = [r(primary, vec![], false)];
+        assert_eq!(cert_hosts(primary, &res), Err(vec![primary.to_string()]));
+        // a host pointing somewhere else blocks (Let's Encrypt would fail on it)
+        let res = [r(primary, vec![here], true), r("shop.example.com", vec!["1.1.1.1".parse().unwrap()], false)];
+        assert_eq!(cert_hosts(primary, &res), Err(vec!["shop.example.com".to_string()]));
+    }
+
+    #[test]
+    fn nat_ipv4_counts_when_the_card_has_only_ipv6() {
+        // Seen on a real VPS: the card has a public IPv6, the public IPv4 is NAT,
+        // and the web panel's sandbox may hide the card entirely.
+        let v4: IpAddr = "187.77.146.79".parse().unwrap();
+        let v6: IpAddr = "2a02:4780:1::5".parse().unwrap();
+        let ips = combine_server_ips(&[], &[v6], &[v4, v6]);
+        assert_eq!(ips, vec![v4, v6]);
+        assert!(points_here(&[v4], &ips));
+        // card unreadable, discovery found both families
+        assert!(points_here(&[v4], &combine_server_ips(&[], &[], &[v6, v4])));
+        // configured addresses still win
+        let cfg: IpAddr = "8.8.8.8".parse().unwrap();
+        assert_eq!(combine_server_ips(&[cfg], &[v6], &[v4]), vec![cfg]);
+        // private and mapped forms are cleaned up
+        let mapped: IpAddr = "::ffff:187.77.146.79".parse().unwrap();
+        assert_eq!(combine_server_ips(&[], &["10.0.0.5".parse().unwrap()], &[mapped]), vec![v4]);
     }
 
     #[test]

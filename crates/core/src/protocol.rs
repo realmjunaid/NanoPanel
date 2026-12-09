@@ -126,6 +126,10 @@ pub enum AgentCommand {
         method: CertMethod,
         email: Option<String>,
         cloudflare_token: Option<String>,
+        /// Extra hosts with no DNS record yet (for example www of a subdomain)
+        /// to leave out. Never the primary domain.
+        #[serde(default)]
+        skip_hosts: Vec<String>,
     },
     CertStatus { name: String },
     /// Point Nginx at the panel on `panel_port`, or remove it when `domain` is None.

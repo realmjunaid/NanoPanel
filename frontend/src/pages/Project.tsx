@@ -45,6 +45,9 @@ function Dns({ site }: { site: Site }) {
               </span>
             </li>
           ))}
+          <li className="pt-1 text-xs text-[var(--muted)]" data-testid="server-ips">
+            This server: {q.data.server_ips.length ? q.data.server_ips.join(", ") : "address not found"}
+          </li>
         </ul>
       )}
     </Card>

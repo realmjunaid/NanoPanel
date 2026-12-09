@@ -336,8 +336,8 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
                     },
                     AgentCommand::RestoreBackup { name, file } => done(sites::restore_backup(h, p, &name, &file)),
                     AgentCommand::DeleteBackup { name, file } => done(sites::delete_backup(p, &name, &file)),
-                    AgentCommand::IssueCert { name, method, email, cloudflare_token } => {
-                        done(sites::issue_cert(h, p, &name, method, email.as_deref(), cloudflare_token.as_deref()))
+                    AgentCommand::IssueCert { name, method, email, cloudflare_token, skip_hosts } => {
+                        done(sites::issue_cert(h, p, &name, method, email.as_deref(), cloudflare_token.as_deref(), &skip_hosts))
                     }
                     AgentCommand::ApplyPanelDomain { domain, panel_port, ssl } => {
                         done(sites::apply_panel_domain(h, p, domain.as_deref(), panel_port, ssl))
