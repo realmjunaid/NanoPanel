@@ -242,6 +242,7 @@ pub fn cli(host: &dyn Host, paths: &Paths, name: &str, action: &WpAction) -> R<S
         WpAction::ResetPassword { user, password } => {
             wp(host, paths, &spec, &["user", "update", user.as_str(), "--prompt=user_pass"], Some(format!("{password}\n")))?
         }
+        WpAction::ListAdmins => wp(host, paths, &spec, &["user", "list", "--role=administrator", "--field=user_login"], None)?,
     };
     if !ok {
         return Err(if out.is_empty() { "WP-CLI failed".into() } else { last_lines(&out, 6) });
@@ -258,4 +259,54 @@ pub(crate) fn wp_run(host: &dyn Host, paths: &Paths, name: &str, args: &[&str]) 
     let spec = spec_of(paths, name)?;
     let (ok, out) = wp(host, paths, &spec, args, None)?;
     Ok((ok, last_lines(&out, 4)))
+}
+
+
+/// Seconds a one-time sign-in link stays valid.
+pub const LOGIN_TTL_SECS: u64 = 60;
+const LOGIN_PLUGIN: &str = include_str!("wp_login.php");
+
+/// Arm a one-time sign-in: install the small must-use plugin (as the site
+/// user) and store `sha256(token)|user|expiry` in a WordPress option.
+pub fn arm_login(host: &dyn Host, paths: &Paths, name: &str, user: &str, token_hash: &str) -> R<String> {
+    let spec = spec_of(paths, name)?;
+    db::wp_user(user).map_err(|e| e.to_string())?;
+    if token_hash.len() != 64 || !token_hash.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
+        return Err("bad token".into());
+    }
+    let home = paths.home_root.join(spec.linux_user());
+    let docroot = spec.kind.docroot();
+    if !home.join(docroot).join("wp-config.php").exists() {
+        return Err("WordPress is not installed on this site".into());
+    }
+    let (uid, gid) = host.user_ids(&spec.linux_user()).ok_or("site user not found")?;
+    let mu = format!("{docroot}/wp-content/mu-plugins");
+    for dir in [format!("{docroot}/wp-content"), mu.clone()] {
+        if home.join(&dir).is_dir() {
+            continue;
+        }
+        let o = host
+            .fsop(uid, gid, &home, &nanopanel_core::files::FileOp::Mkdir { path: dir.clone() }, crate::host::Input::None, None)
+            .map_err(|e| format!("file helper: {e}"))?;
+        if !o.ok {
+            return Err(format!("{dir}: {}", o.stderr.trim()));
+        }
+    }
+    let plugin = format!("{mu}/nanopanel-login.php");
+    let current = crate::redis::user_read(host, name, &home, &plugin).unwrap_or_default();
+    if current != LOGIN_PLUGIN {
+        crate::redis::user_write(host, name, &home, &plugin, LOGIN_PLUGIN)?;
+    }
+    // the plugin itself refuses users without manage_options
+    let expires = now_secs() + LOGIN_TTL_SECS;
+    let value = format!("{token_hash}|{user}|{expires}");
+    let (ok, out) = wp(host, paths, &spec, &["option", "update", "nanopanel_login", &value, "--autoload=no"], None)?;
+    if !ok {
+        return Err(if out.is_empty() { "WP-CLI failed".into() } else { last_lines(&out, 4) });
+    }
+    Ok("ready".into())
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }

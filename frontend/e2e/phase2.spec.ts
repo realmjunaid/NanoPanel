@@ -14,7 +14,7 @@ test("projects: create static site, domains, backups, restore, delete", async ({
 
   // PHP needs OpenLiteSpeed, which the test server does not have
   await expect(page.getByRole("alert")).toContainText("OpenLiteSpeed and PHP are not installed");
-  await expect(page.getByRole("button", { name: "Create project" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: /^Create/ })).toBeDisabled();
 
   await page.getByRole("tab", { name: "Static" }).click();
   await page.getByLabel("Domain", { exact: true }).fill("e2e-site.example.com");

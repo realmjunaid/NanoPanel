@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { ArrowLeft, Archive, CheckCircle2, Download, Globe, Lock, LockOpen, RefreshCw, Star, Trash2, XCircle } from "lucide-react";
-import { api, isApp, type Backup, type DnsResp, type PhpVersion, type Site, type SslView, type WebStackResp } from "../lib/api";
+import { api, isApp, type Backup, type DnsResp, type Folder, type PhpVersion, type Site, type SslView, type WebStackResp } from "../lib/api";
 import { Badge, Button, Card, CardTitle, ConfirmDialog, EmptyState, ErrorBox, Field, Input, Select, Skeleton, Toggle, useToast } from "../components/ui";
 import { KindIcon } from "../components/KindIcon";
 import { DnsRecordsButton } from "../components/DnsRecords";
@@ -277,6 +277,7 @@ function Settings({ site }: { site: Site }) {
           <Button type="submit" loading={save.isPending}>Save</Button>
         </form>
       </Card>}
+      <FolderCard site={site} />
       {site.kind !== "bot" && <RedisCard site={site} />}
       <CopyCard site={site} />
       <Card className="border-red-500/30">
@@ -336,5 +337,36 @@ export function ProjectPage({ name }: { name: string }) {
       )}
       {tab === "Settings" && <Settings key={[site.name, site.www_redirect, site.php, site.upload_mb, site.max_exec_secs, site.php_memory_mb, JSON.stringify(site.app)].join("|")} site={site} />}
     </>
+  );
+}
+
+function FolderCard({ site }: { site: Site }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const folders = useQuery({ queryKey: ["folders"], queryFn: () => api.get<Folder[]>("/folders") });
+  const [to, setTo] = useState(site.folder ?? "");
+  const m = useMutation({
+    mutationFn: () => api.put(`/sites/${site.name}/folder`, { folder: to || null }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["site", site.name] });
+      qc.invalidateQueries({ queryKey: ["sites"] });
+      qc.invalidateQueries({ queryKey: ["folders"] });
+      toast("ok", to ? `Moved to ${to}.` : "Moved out of its folder.");
+    },
+  });
+  return (
+    <Card>
+      <CardTitle>Folder</CardTitle>
+      <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
+        <Field label="Folder on the Projects page" htmlFor="set-folder" help="Only changes how projects are grouped; nothing on the server moves.">
+          <Select id="set-folder" value={to} onChange={(e) => setTo(e.target.value)}>
+            <option value="">No folder</option>
+            {(folders.data ?? []).map((f) => <option key={f.name} value={f.name}>{f.name}</option>)}
+          </Select>
+        </Field>
+        {m.error && <ErrorBox error={m.error} />}
+        <Button type="submit" variant="ghost" loading={m.isPending} disabled={(site.folder ?? "") === to}>Move</Button>
+      </form>
+    </Card>
   );
 }

@@ -33,6 +33,8 @@ pub struct SiteView {
     pub staging_of: Option<String>,
     /// Staging copies made from this project.
     pub stagings: Vec<String>,
+    /// The folder it is grouped in on the Projects page.
+    pub folder: Option<String>,
     pub primary_domain: String,
     pub domains: Vec<DomainView>,
     pub linux_user: String,
@@ -62,6 +64,7 @@ struct SiteRow {
     php_memory_mb: i64,
     redis_enc: Option<Vec<u8>>,
     staging_of: Option<i64>,
+    folder_id: Option<i64>,
     created_at: i64,
     ssl: bool,
     cert_expires_at: Option<i64>,
@@ -94,7 +97,7 @@ pub(crate) fn spec_pub(v: &SiteView) -> SiteSpec {
 
 async fn load(st: &AppState, name: &str) -> ApiResult<(i64, SiteView)> {
     site::site_name(name).map_err(|_| ApiError::not_found())?;
-    let row: SiteRow = sqlx::query_as("SELECT id, name, kind, php_version, www_redirect, upload_mb, max_exec_secs, php_memory_mb, redis_enc, staging_of, created_at, ssl, cert_expires_at, app_json, limits_json FROM sites WHERE name = ?")
+    let row: SiteRow = sqlx::query_as("SELECT id, name, kind, php_version, www_redirect, upload_mb, max_exec_secs, php_memory_mb, redis_enc, staging_of, folder_id, created_at, ssl, cert_expires_at, app_json, limits_json FROM sites WHERE name = ?")
         .bind(name)
         .fetch_optional(&st.db)
         .await?
@@ -109,6 +112,10 @@ async fn load(st: &AppState, name: &str) -> ApiResult<(i64, SiteView)> {
         None => None,
     };
     let stagings: Vec<(String,)> = sqlx::query_as("SELECT name FROM sites WHERE staging_of = ? ORDER BY name").bind(row.id).fetch_all(&st.db).await?;
+    let folder: Option<(String,)> = match row.folder_id {
+        Some(fid) => sqlx::query_as("SELECT name FROM folders WHERE id = ?").bind(fid).fetch_optional(&st.db).await?,
+        None => None,
+    };
     let view = SiteView {
         linux_user: site::linux_user_for(&row.name),
         home: format!("{}/{}", site::HOME_ROOT, site::linux_user_for(&row.name)),
@@ -123,6 +130,7 @@ async fn load(st: &AppState, name: &str) -> ApiResult<(i64, SiteView)> {
         redis: row.redis_enc.is_some(),
         staging_of: staging_of.map(|x| x.0),
         stagings: stagings.into_iter().map(|x| x.0).collect(),
+        folder: folder.map(|x| x.0),
         primary_domain: doms.first().map(|d| d.0.clone()).unwrap_or_default(),
         domains: doms.into_iter().map(|(domain, primary)| DomainView { domain, primary }).collect(),
         created_at: row.created_at,
@@ -195,6 +203,9 @@ pub struct CreateReq {
     pub www_redirect: bool,
     pub php: Option<PhpVersion>,
     pub app: Option<AppReq>,
+    /// Folder to put it in (by name).
+    #[serde(default)]
+    pub folder: Option<String>,
 }
 fn yes() -> bool { true }
 
@@ -259,6 +270,7 @@ pub(crate) async fn save_app(st: &AppState, id: i64, app: &Option<AppSpec>) -> A
 }
 
 pub async fn create(State(st): State<AppState>, user: AuthUser, Json(req): Json<CreateReq>) -> ApiResult<Json<SiteView>> {
+    let folder_id = crate::routes::folders::resolve(&st, req.folder.as_deref()).await?;
     let domain = req.domain.trim().to_lowercase();
     let app = match (req.kind.is_app(), req.app) {
         (true, Some(a)) => {
@@ -300,7 +312,7 @@ pub async fn create(State(st): State<AppState>, user: AuthUser, Json(req): Json<
 
     let t = now();
     let mut tx = st.db.begin().await?;
-    let id = sqlx::query("INSERT INTO sites (name, kind, php_version, www_redirect, upload_mb, max_exec_secs, created_at, updated_at, app_json, limits_json) VALUES (?,?,?,?,?,?,?,?,?,?)")
+    let id = sqlx::query("INSERT INTO sites (name, kind, php_version, www_redirect, upload_mb, max_exec_secs, created_at, updated_at, app_json, limits_json, folder_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
         .bind(&spec.name)
         .bind(kind_str(spec.kind))
         .bind(php_str(spec.php))
@@ -311,6 +323,7 @@ pub async fn create(State(st): State<AppState>, user: AuthUser, Json(req): Json<
         .bind(t)
         .bind(spec.app.as_ref().map(|a| serde_json::to_string(a).unwrap()))
         .bind(spec.limits.as_ref().map(|l| serde_json::to_string(l).unwrap()))
+        .bind(folder_id)
         .execute(&mut *tx)
         .await?
         .last_insert_rowid();

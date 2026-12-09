@@ -308,12 +308,42 @@ pub async fn wp_cli(State(st): State<AppState>, user: AuthUser, Path(name): Path
         WpAction::PluginUpdateAll => "plugin update --all".into(),
         // never the password
         WpAction::ResetPassword { user, .. } => format!("reset password of {user}"),
+        WpAction::ListAdmins => "list admins".into(),
     };
     let r = call_api(&st.cfg.agent_socket, &AgentCommand::WpCli { name: name.clone(), action: action.clone() }).await;
-    if !matches!(action, WpAction::Info) {
+    if !matches!(action, WpAction::Info | WpAction::ListAdmins) {
         audit::record(&st.db, Entry { actor: &user.username, action: "wp.cli", target: &name, ip: &user.ip, ok: r.is_ok(), detail: &detail }).await;
     }
     Ok(Json(serde_json::json!({ "ok": true, "message": done_msg(r?) })))
+}
+
+/// Administrator accounts of a WordPress site (for sign-in and password reset).
+pub async fn wp_admins(State(st): State<AppState>, _u: AuthUser, Path(name): Path<String>) -> ApiResult<Json<serde_json::Value>> {
+    wp_site(&st, &name).await?;
+    let r = call_api(&st.cfg.agent_socket, &AgentCommand::WpCli { name, action: WpAction::ListAdmins }).await?;
+    let admins: Vec<String> = done_msg(r).lines().map(|l| l.trim().to_string()).filter(|l| cdb::wp_user(l).is_ok()).collect();
+    Ok(Json(serde_json::json!({ "admins": admins })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WpLoginReq {
+    pub user: String,
+}
+
+/// One-click sign-in to WP Admin: a random one-time token valid for 60
+/// seconds; the site only stores its SHA-256.
+pub async fn wp_login(State(st): State<AppState>, user: AuthUser, Path(name): Path<String>, Json(req): Json<WpLoginReq>) -> ApiResult<Json<serde_json::Value>> {
+    use sha2::Digest;
+    let (_, v) = wp_site(&st, &name).await?;
+    cdb::wp_user(&req.user)?;
+    let token = crate::crypto::random_token(32);
+    let token_hash = hex::encode(sha2::Sha256::digest(token.as_bytes()));
+    let r = call_api(&st.cfg.agent_socket, &AgentCommand::WpLogin { name: name.clone(), user: req.user.clone(), token_hash }).await;
+    audit::record(&st.db, Entry { actor: &user.username, action: "wp.login", target: &name, ip: &user.ip, ok: r.is_ok(), detail: &format!("as {}", req.user) }).await;
+    r?;
+    let scheme = if v.ssl { "https" } else { "http" };
+    Ok(Json(serde_json::json!({ "url": format!("{scheme}://{}/?nanopanel_login={token}", v.primary_domain) })))
 }
 
 #[derive(Serialize)]

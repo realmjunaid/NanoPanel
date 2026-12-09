@@ -64,6 +64,9 @@ pub fn router(st: AppState) -> Router {
         .route("/settings/telegram/test", post(cfg::test_telegram))
         .route("/server/webstack", get(sites::webstack))
         .route("/sites", get(sites::list).post(sites::create))
+        .route("/folders", get(routes::folders::list).post(routes::folders::create))
+        .route("/folders/{name}", axum::routing::put(routes::folders::update).delete(routes::folders::delete))
+        .route("/sites/{name}/folder", axum::routing::put(routes::folders::move_site))
         .route("/sites/{name}", get(sites::get).delete(sites::delete))
         .route("/sites/{name}/settings", axum::routing::put(sites::update_settings))
         .route("/sites/{name}/domains", post(sites::add_domain))
@@ -128,6 +131,8 @@ pub fn router(st: AppState) -> Router {
         .route("/sites/{name}/cron/{job}/run", post(cron::run))
         .route("/sites/{name}/wordpress/install", post(dbs::wp_install))
         .route("/sites/{name}/wordpress/cli", post(dbs::wp_cli))
+        .route("/sites/{name}/wordpress/admins", get(dbs::wp_admins))
+        .route("/sites/{name}/wordpress/login", post(dbs::wp_login))
         .layer(RequestBodyLimitLayer::new(1024 * 1024))
         // zip uploads: streamed to disk, checked against the limit while reading
         .merge(

@@ -74,7 +74,8 @@ async fn make_copy(st: &AppState, user: &AuthUser, from: &str, name: &str, domai
     r?;
     let t = now();
     let mut tx = st.db.begin().await?;
-    let id = sqlx::query("INSERT INTO sites (name, kind, php_version, www_redirect, upload_mb, max_exec_secs, php_memory_mb, created_at, updated_at, app_json, limits_json, staging_of) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+    // a copy goes in the same folder as its source
+    let id = sqlx::query("INSERT INTO sites (name, kind, php_version, www_redirect, upload_mb, max_exec_secs, php_memory_mb, created_at, updated_at, app_json, limits_json, staging_of, folder_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,(SELECT folder_id FROM sites WHERE id = ?))")
         .bind(&spec.name)
         .bind(sites::kind_str(spec.kind))
         .bind(sites::php_str(spec.php))
@@ -87,6 +88,7 @@ async fn make_copy(st: &AppState, user: &AuthUser, from: &str, name: &str, domai
         .bind(None::<String>)
         .bind(spec.limits.as_ref().map(|l| serde_json::to_string(l).unwrap()))
         .bind(staging.then_some(src_id))
+        .bind(src_id)
         .execute(&mut *tx)
         .await?
         .last_insert_rowid();

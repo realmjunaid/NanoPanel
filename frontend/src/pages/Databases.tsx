@@ -2,10 +2,11 @@
 import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Copy, Database, Download, Eye, KeyRound, Plus, RefreshCw, Table2, Trash2, Upload, Wrench } from "lucide-react";
+import { Copy, Database, Download, Eye, KeyRound, LogIn, Plus, RefreshCw, Table2, Trash2, Upload, Wrench } from "lucide-react";
 import { api, upload, type DbCreated, type DbServer, type DbView, type OkMsg, type Site, type TableInfo, type WpAction } from "../lib/api";
 import { Badge, Button, Card, CardTitle, ConfirmDialog, EmptyState, ErrorBox, Field, Input, Meter, Skeleton, Toggle, useToast } from "../components/ui";
-import { formatBytes, formatTime } from "../lib/utils";
+import { formatBytes, formatTime, genPassword } from "../lib/utils";
+import { useWpLogin } from "../lib/wpLogin";
 
 function useDbServer() {
   return useQuery({ queryKey: ["db-server"], queryFn: () => api.get<DbServer>("/databases/server") });
@@ -217,12 +218,6 @@ export function DatabaseTab({ site }: { site: Site }) {
 
 interface WpStatus { installed: boolean; version: string | null; db: string | null }
 
-function genPassword() {
-  const set = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#%^*-_";
-  const a = new Uint32Array(20);
-  crypto.getRandomValues(a);
-  return Array.from(a, (n) => set[n % set.length]).join("");
-}
 
 function WpInstall({ site, onDone }: { site: Site; onDone: () => void }) {
   const toast = useToast();
@@ -253,12 +248,21 @@ function WpInstall({ site, onDone }: { site: Site; onDone: () => void }) {
 }
 
 function WpTools({ site, st }: { site: Site; st: WpStatus }) {
+  const toast = useToast();
   const [out, setOut] = useState<string | null>(null);
   const [sr, setSr] = useState({ from: "", to: "", dry_run: true });
   const [pw, setPw] = useState({ user: "", password: "" });
+  const admins = useQuery({ queryKey: ["wp-admins", site.name], queryFn: () => api.get<{ admins: string[] }>(`/sites/${site.name}/wordpress/admins`) });
+  const list = admins.data?.admins ?? [];
+  const [as, setAs] = useState("");
+  const loginAs = as || list[0] || "";
+  const login = useWpLogin(site.name, (msg) => toast("error", msg));
   const m = useMutation({
     mutationFn: (a: WpAction) => api.post<OkMsg>(`/sites/${site.name}/wordpress/cli`, a),
-    onSuccess: (r) => setOut(r.message),
+    onSuccess: (r, a) => {
+      setOut(r.message);
+      if (a.action === "reset_password") toast("ok", `Password of ${a.user} changed. Copy it now; it is not shown again.`);
+    },
   });
   return (
     <div className="space-y-4">
@@ -266,8 +270,20 @@ function WpTools({ site, st }: { site: Site; st: WpStatus }) {
         <CardTitle icon={<Wrench className="size-4" />}>WordPress</CardTitle>
         <div className="space-y-3 text-sm" data-testid="wp-status">
           <p>Version <span className="font-mono">{st.version}</span>{st.db && <> · database <span className="font-mono">{st.db}</span></>}</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button onClick={() => login.open(loginAs)} loading={login.busy} disabled={!loginAs} data-testid="wp-login"><LogIn className="size-4" /> Log in to WP Admin</Button>
+            {list.length > 1 && (
+              <select aria-label="Sign in as" className="min-h-11 rounded-xl border border-[var(--border)] bg-transparent px-3 text-sm" value={loginAs} onChange={(e) => setAs(e.target.value)}>
+                {list.map((u) => <option key={u} value={u}>{u}</option>)}
+              </select>
+            )}
+            {list.length === 1 && <span className="text-[var(--muted)]">as <span className="font-mono">{loginAs}</span></span>}
+            {admins.isSuccess && list.length === 0 && (
+              <Input aria-label="Sign in as" placeholder="admin user name" value={as} onChange={(e) => setAs(e.target.value)} className="w-48" />
+            )}
+          </div>
+          <p className="text-xs text-[var(--muted)]">Opens the dashboard already signed in, no password needed. The link works once, for 60 seconds.</p>
           <div className="flex flex-wrap gap-2">
-            <a className="inline-flex min-h-11 items-center rounded-xl px-3 font-medium text-accent" href={`${site.ssl ? "https" : "http"}://${site.primary_domain}/wp-admin/`} target="_blank" rel="noreferrer">Open wp-admin</a>
             <Button variant="ghost" onClick={() => m.mutate({ action: "core_update" })} loading={m.isPending && m.variables?.action === "core_update"}>Update WordPress</Button>
             <Button variant="ghost" onClick={() => m.mutate({ action: "plugin_update_all" })} loading={m.isPending && m.variables?.action === "plugin_update_all"}>Update all plugins</Button>
           </div>
@@ -286,7 +302,10 @@ function WpTools({ site, st }: { site: Site; st: WpStatus }) {
       <Card>
         <CardTitle icon={<KeyRound className="size-4" />}>Reset a user's password</CardTitle>
         <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); m.mutate({ action: "reset_password", ...pw }); }}>
-          <Field label="User name or email" htmlFor="wp-ru"><Input id="wp-ru" value={pw.user} onChange={(e) => setPw({ ...pw, user: e.target.value })} autoComplete="off" /></Field>
+          <Field label="User name or email" htmlFor="wp-ru" help={list.length ? `Administrators: ${list.join(", ")}` : undefined}>
+            <Input id="wp-ru" list="wp-admin-list" value={pw.user} onChange={(e) => setPw({ ...pw, user: e.target.value })} autoComplete="off" />
+            <datalist id="wp-admin-list">{list.map((u) => <option key={u} value={u} />)}</datalist>
+          </Field>
           <Field label="New password" htmlFor="wp-rp" help="At least 12 characters.">
             <div className="flex gap-2">
               <Input id="wp-rp" value={pw.password} onChange={(e) => setPw({ ...pw, password: e.target.value })} className="font-mono" autoComplete="new-password" />

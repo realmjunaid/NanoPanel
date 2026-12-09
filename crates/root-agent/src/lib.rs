@@ -332,6 +332,7 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
                         done(wordpress::install(h, p, &name, &db, &password, &url, &title, &admin_user, &admin_email, &admin_password))
                     }
                     AgentCommand::WpCli { name, action } => done(wordpress::cli(h, p, &name, &action)),
+                    AgentCommand::WpLogin { name, user, token_hash } => done(wordpress::arm_login(h, p, &name, &user, &token_hash)),
                     AgentCommand::SetCronJobs { name, jobs } => done(files::set_cron(h, p, &name, &jobs)),
                     AgentCommand::SetFirewall { config } => done(system::set_firewall(h, p, &config)),
                     AgentCommand::SetupFail2ban { panel_port } => done(system::setup_fail2ban(h, p, panel_port)),

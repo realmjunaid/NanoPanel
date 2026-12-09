@@ -203,6 +203,7 @@ mod tests {
             redis: false,
             staging_of: None,
             stagings: vec![],
+            folder: None,
             primary_domain: "x.com".into(),
             domains: vec![],
             linux_user: "np_shop".into(),

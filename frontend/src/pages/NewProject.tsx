@@ -1,13 +1,14 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
-import { Check, Info, Rocket } from "lucide-react";
-import { api, isApp, type NodeVersion, type PhpVersion, type Site, type SiteKind, type WebStackResp } from "../lib/api";
-import { Button, Card, CardTitle, ErrorBox, Field, Input, Select, Skeleton, Toggle } from "../components/ui";
+import { Link, useNavigate, useSearch } from "@tanstack/react-router";
+import { Check, CheckCircle2, Copy, ExternalLink, Info, LogIn, Rocket } from "lucide-react";
+import { api, isApp, type DbServer, type Folder, type NodeVersion, type PhpVersion, type Site, type SiteKind, type WebStackResp } from "../lib/api";
+import { Button, Card, CardTitle, ErrorBox, Field, Input, Select, Skeleton, Toggle, useToast } from "../components/ui";
 import { PageHeader } from "../components/Layout";
 import { KindIcon } from "../components/KindIcon";
 import { DnsRecordsButton } from "../components/DnsRecords";
-import { cn } from "../lib/utils";
+import { cn, genPassword } from "../lib/utils";
+import { useWpLogin } from "../lib/wpLogin";
 
 const TABS = [
   { id: "php", label: "PHP", kinds: ["wordpress", "laravel"] as SiteKind[] },
@@ -41,6 +42,9 @@ export function NewProjectPage() {
   const nav = useNavigate();
   const qc = useQueryClient();
   const ws = useQuery({ queryKey: ["webstack"], queryFn: () => api.get<WebStackResp>("/server/webstack") });
+  const search = useSearch({ strict: false }) as { folder?: string };
+  const folders = useQuery({ queryKey: ["folders"], queryFn: () => api.get<Folder[]>("/folders") });
+  const [folder, setFolder] = useState(search.folder ?? "");
   const [tab, setTab] = useState("php");
   const [kind, setKind] = useState<SiteKind>("wordpress");
   const [domain, setDomain] = useState("");
@@ -51,6 +55,11 @@ export function NewProjectPage() {
   const [node, setNode] = useState<NodeVersion>("22");
   const [cmds, setCmds] = useState<Partial<Record<SiteKind, { install: string; build: string; start: string; health: string }>>>(PRESET);
   const app = cmds[kind];
+  // one-click WordPress (Softaculous style): create the project, then install
+  const [wp, setWp] = useState({ on: true, title: "", user: "", password: genPassword(), email: "" });
+  const [step, setStep] = useState("");
+  const [done, setDone] = useState<{ site: Site; url: string; user: string; password: string } | null>(null);
+  const setW = (k: "title" | "user" | "password" | "email") => (e: React.ChangeEvent<HTMLInputElement>) => setWp({ ...wp, [k]: e.target.value });
   const setCmd = (k: "install" | "build" | "start" | "health", v: string) => setCmds((c) => ({ ...c, [kind]: { ...c[kind]!, [k]: v } }));
 
   const stack = ws.data?.stack;
@@ -66,16 +75,43 @@ export function NewProjectPage() {
     return www && !d.startsWith("www.") ? [d, `www.${d}`] : [d];
   }, [domain, www]);
 
+  const oneClick = kind === "wordpress" && wp.on;
   const create = useMutation({
-    mutationFn: () => api.post<Site>("/sites", {
-      name: effName, kind, domain: isBot ? "" : domain.trim(), www_redirect: www && !isBot, php: isPhp ? chosenPhp : null,
-      app: isApp(kind) && app ? { node: kind === "node" ? node : null, install_cmd: app.install, build_cmd: app.build, start_cmd: app.start, health_path: app.health || "/" } : null,
-    }),
-    onSuccess: (s) => {
-      qc.invalidateQueries({ queryKey: ["sites"] });
-      nav({ to: "/projects/$name", params: { name: s.name } });
+    mutationFn: async () => {
+      setStep("Creating the project");
+      const site = await api.post<Site>("/sites", {
+        name: effName, kind, domain: isBot ? "" : domain.trim(), www_redirect: www && !isBot, php: isPhp ? chosenPhp : null,
+        app: isApp(kind) && app ? { node: kind === "node" ? node : null, install_cmd: app.install, build_cmd: app.build, start_cmd: app.start, health_path: app.health || "/" } : null,
+        folder: folder || null,
+      });
+      if (!oneClick) return { site, wp: null };
+      try {
+        const db = await api.get<DbServer>("/databases/server");
+        if (!db.installed || !db.running) {
+          setStep("Installing MariaDB (first time only, a few minutes)");
+          await api.post("/databases/server");
+        }
+        setStep("Downloading and installing WordPress");
+        const user = wp.user.trim() || `admin_${site.name}`;
+        const r = await api.post<{ url: string }>(`/sites/${site.name}/wordpress/install`, {
+          title: wp.title.trim() || site.name, admin_user: user, admin_email: wp.email.trim(), admin_password: wp.password,
+        });
+        return { site, wp: { url: r.url, user } };
+      } catch (e) {
+        // the project stays; WordPress can be installed again from its WordPress tab
+        throw new Error(`The project ${site.name} was created, but WordPress was not installed: ${e instanceof Error ? e.message : e}. Open the project and try again from its WordPress tab.`);
+      }
     },
+    onSuccess: ({ site, wp: w }) => {
+      qc.invalidateQueries({ queryKey: ["sites"] });
+      if (w) setDone({ site, url: w.url, user: w.user, password: wp.password });
+      else nav({ to: "/projects/$name", params: { name: site.name } });
+    },
+    onSettled: () => setStep(""),
   });
+  const wpProblem = oneClick && (!wp.email.includes("@") ? "Enter the admin email." : wp.password.length < 12 ? "The password needs at least 12 characters." : "");
+
+  if (done) return <WpDone {...done} />;
 
   return (
     <>
@@ -114,6 +150,30 @@ export function NewProjectPage() {
               </div>
             )}
           </Card>
+
+          {kind === "wordpress" && (
+            <Card>
+              <CardTitle>WordPress</CardTitle>
+              <div className="space-y-4">
+                <Toggle id="wp-on" checked={wp.on} onChange={(v) => setWp({ ...wp, on: v })} label="Install WordPress now (database, wp-config and admin account included)" />
+                {wp.on && (
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <Field label="Site title" htmlFor="wp-title"><Input id="wp-title" value={wp.title} onChange={setW("title")} placeholder={effName || "My site"} /></Field>
+                    <Field label="Admin user" htmlFor="wp-user" help={wp.user.trim().toLowerCase() === "admin" ? "\"admin\" is the first name attackers try. Pick another." : undefined}>
+                      <Input id="wp-user" value={wp.user} onChange={setW("user")} placeholder={effName ? `admin_${effName}` : "admin user"} autoComplete="off" />
+                    </Field>
+                    <Field label="Admin email" htmlFor="wp-email"><Input id="wp-email" type="email" value={wp.email} onChange={setW("email")} placeholder="you@example.com" required /></Field>
+                    <Field label="Admin password" htmlFor="wp-pass" help="Copy it now. At least 12 characters.">
+                      <div className="flex gap-2">
+                        <Input id="wp-pass" value={wp.password} onChange={setW("password")} className="font-mono" autoComplete="new-password" />
+                        <Button type="button" variant="ghost" onClick={() => setWp({ ...wp, password: genPassword() })}>Generate</Button>
+                      </div>
+                    </Field>
+                  </div>
+                )}
+              </div>
+            </Card>
+          )}
 
           {isApp(kind) && app && (
             <Card>
@@ -180,6 +240,14 @@ export function NewProjectPage() {
               <Field label="Project name" htmlFor="pname" help="3-20 lowercase letters or digits. Used for the Linux user and folder.">
                 <Input id="pname" value={effName} onChange={(e) => { setNameTouched(true); setName(e.target.value); }} autoComplete="off" required />
               </Field>
+              {(folders.data?.length ?? 0) > 0 && (
+                <Field label="Folder" htmlFor="pfolder">
+                  <Select id="pfolder" value={folder} onChange={(e) => setFolder(e.target.value)}>
+                    <option value="">No folder</option>
+                    {folders.data!.map((f) => <option key={f.name} value={f.name}>{f.name}</option>)}
+                  </Select>
+                </Field>
+              )}
               {ws.isPending ? <Skeleton className="h-11" /> : hosts.length > 0 && <DnsRecordsButton hosts={hosts} serverIps={ws.data?.server_ips ?? []} />}
             </div>
             )}
@@ -192,16 +260,47 @@ export function NewProjectPage() {
               {!isBot && <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Domain</dt><dd className="truncate">{domain || "-"}</dd></div>}
               {kind === "node" && <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Node.js</dt><dd>{node}</dd></div>}
               <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Name</dt><dd>{effName || "-"}</dd></div>
+              {folder && <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Folder</dt><dd>{folder}</dd></div>}
               {isPhp && <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">PHP</dt><dd>{chosenPhp || "-"}</dd></div>}
               <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Served by</dt><dd>{isPhp ? "Nginx → OpenLiteSpeed" : isBot ? "systemd service" : isApp(kind) ? "Nginx → app port" : "Nginx"}</dd></div>
             </dl>
             {create.error && <div className="mb-3"><ErrorBox error={create.error} /></div>}
-            <Button type="submit" className="w-full" loading={create.isPending} disabled={phpBlocked || (isBot ? !name : !domain)}>
-              <Rocket className="size-4" /> Create project
+            {wpProblem && domain && <p className="mb-3 text-sm text-amber-600">{wpProblem}</p>}
+            {step && <p className="mb-3 text-sm text-[var(--muted)]" role="status" data-testid="create-step">{step}...</p>}
+            <Button type="submit" className="w-full" loading={create.isPending} disabled={phpBlocked || (isBot ? !name : !domain) || !!wpProblem}>
+              <Rocket className="size-4" /> {oneClick ? "Create and install WordPress" : "Create project"}
             </Button>
           </Card>
         </div>
       </form>
+    </>
+  );
+}
+
+function WpDone({ site, url, user, password }: { site: Site; url: string; user: string; password: string }) {
+  const toast = useToast();
+  const login = useWpLogin(site.name, (msg) => toast("error", msg));
+  return (
+    <>
+      <PageHeader title="WordPress is ready" subtitle={url} />
+      <Card className="max-w-xl">
+        <div className="mb-4 flex items-center gap-2 font-medium text-emerald-600"><CheckCircle2 className="size-5" /> Installed on {site.primary_domain}</div>
+        <dl className="mb-5 space-y-2 text-sm">
+          <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Admin user</dt><dd className="font-mono">{user}</dd></div>
+          <div className="flex items-center justify-between gap-2">
+            <dt className="text-[var(--muted)]">Password</dt>
+            <dd className="flex items-center gap-2 font-mono" data-testid="wp-done-password">{password}
+              <button type="button" aria-label="Copy password" className="rounded p-1 hover:bg-black/5 dark:hover:bg-white/10" onClick={() => { void navigator.clipboard?.writeText(password); toast("ok", "Copied."); }}><Copy className="size-4" /></button>
+            </dd>
+          </div>
+        </dl>
+        <p className="mb-4 text-xs text-[var(--muted)]">Save the password now; it is not shown again. You can always reset it from the project's WordPress tab.</p>
+        <div className="flex flex-wrap gap-2">
+          <Button onClick={() => login.open(user)} loading={login.busy}><LogIn className="size-4" /> Log in to WP Admin</Button>
+          <a href={url} target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center gap-1 rounded-xl px-3 text-sm font-medium text-accent"><ExternalLink className="size-4" /> Open site</a>
+          <Link to="/projects/$name" params={{ name: site.name }} className="inline-flex min-h-11 items-center rounded-xl px-3 text-sm font-medium">Go to project</Link>
+        </div>
+      </Card>
     </>
   );
 }

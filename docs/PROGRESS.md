@@ -345,3 +345,20 @@ still to do.
   device nodes / fifos / setuid bits before they reach the site folder.
 - All 14 planned phases are built. What is left is testing on a real VPS
   (list at the end of SECURITY-REVIEW.md) and release signing.
+
+## After phase 14: owner requests (2026-12-09)
+- WordPress one-click sign-in: "Log in to WP Admin" button. The panel makes
+  a random token, the agent stores only its SHA-256 (with user and a 60 s
+  expiry) as a WordPress option and installs a small must-use plugin as
+  the site user. The plugin checks the token once, deletes it, signs in an
+  administrator and redirects to wp-admin. Audit-logged.
+- Admin list (WP-CLI) for sign-in and password reset.
+- Softaculous-style install: New Project > WordPress takes title, admin
+  user, email and password and creates the project, MariaDB (if needed)
+  and WordPress in one go, then shows a done screen with the login button.
+- Folders on the Projects page (Dokploy style): create, rename, delete
+  (projects stay), create a project inside a folder, move from Settings.
+  Panel-only; nothing moves on the server. Staging copies join the
+  source's folder.
+- Next: admin sign-in / password reset connectors for Laravel and
+  Node/Python apps.

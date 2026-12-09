@@ -72,6 +72,8 @@ pub enum WpAction {
     CoreUpdate,
     PluginUpdateAll,
     ResetPassword { user: String, password: String },
+    /// Administrator user names, one per line.
+    ListAdmins,
 }
 
 impl WpAction {

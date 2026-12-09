@@ -156,3 +156,88 @@ fn wordpress_install_runs_wp_cli_as_site_user() {
     sites::apply_site(&host, &paths, &spec("plain", SiteKind::Static)).unwrap();
     assert!(nanopanel_root_agent::wordpress::cli(&host, &paths, "plain", &WpAction::Info).is_err());
 }
+
+#[test]
+fn wordpress_one_time_login_is_armed_as_site_user() {
+    let d = tempfile::tempdir().unwrap();
+    let paths = temp_paths(d.path(), true);
+    let host = FakeHost::with_paths(true, &paths);
+    sites::apply_site(&host, &paths, &spec("press", SiteKind::Wordpress)).unwrap();
+    std::fs::create_dir_all(&paths.runtimes).unwrap();
+    std::fs::write(paths.runtimes.join("wp-cli.phar"), "").unwrap();
+    let hash = "a".repeat(64);
+    // not installed yet
+    assert!(nanopanel_root_agent::wordpress::arm_login(&host, &paths, "press", "admin", &hash).is_err());
+    let docroot = paths.home_root.join("np_press/public");
+    std::fs::write(docroot.join("wp-config.php"), "<?php\n").unwrap();
+    // bad input
+    assert!(nanopanel_root_agent::wordpress::arm_login(&host, &paths, "press", "--admin", &hash).is_err());
+    assert!(nanopanel_root_agent::wordpress::arm_login(&host, &paths, "press", "admin", "xyz").is_err());
+    assert!(nanopanel_root_agent::wordpress::arm_login(&host, &paths, "press", "admin", &"A".repeat(64)).is_err());
+
+    nanopanel_root_agent::wordpress::arm_login(&host, &paths, "press", "admin", &hash).unwrap();
+    let plugin = std::fs::read_to_string(docroot.join("wp-content/mu-plugins/nanopanel-login.php")).unwrap();
+    assert!(plugin.contains("hash_equals") && plugin.contains("delete_option('nanopanel_login')"));
+    let calls = host.calls.lock().unwrap().clone();
+    let last = calls.iter().rev().find(|c| c.contains("wp-cli.phar")).unwrap();
+    assert!(last.contains(&format!("option update nanopanel_login {hash}|admin|")), "{last}");
+    assert!(last.contains("--autoload=no"));
+    // only for WordPress
+    sites::apply_site(&host, &paths, &spec("plain", SiteKind::Static)).unwrap();
+    assert!(nanopanel_root_agent::wordpress::arm_login(&host, &paths, "plain", "admin", &hash).is_err());
+}
+
+/// Runs the must-use plugin under plain PHP with stand-ins for the few
+/// WordPress functions it calls.
+#[test]
+fn wordpress_login_plugin_checks_token_once() {
+    if std::process::Command::new("php").arg("-v").output().is_err() {
+        eprintln!("php not installed, skipping");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let plugin = d.path().join("plugin.php");
+    std::fs::write(&plugin, include_str!("../src/wp_login.php")).unwrap();
+    let harness = r#"<?php
+define('ABSPATH', '/');
+$GLOBALS['opt'] = $argv[2] === '' ? false : $argv[2];
+$GLOBALS['init'] = null;
+function add_action($h, $f, $p = 10) { if ($h === 'init') { $GLOBALS['init'] = $f; } }
+function do_action() {}
+function nocache_headers() {}
+function get_option($k) { return $k === 'nanopanel_login' ? $GLOBALS['opt'] : false; }
+function delete_option($k) { $GLOBALS['opt'] = false; echo "deleted\n"; }
+function wp_unslash($v) { return $v; }
+function wp_die($m) { echo "DIE\n"; exit(0); }
+class U { public $ID = 7; public $user_login = 'admin'; }
+function get_user_by($f, $v) { return $v === 'admin' || $v === 'editor' ? new U() : false; }
+function user_can($u, $c) { return $GLOBALS['who'] !== 'editor'; }
+function wp_set_current_user($id) {}
+function wp_set_auth_cookie($id) { echo "COOKIE $id\n"; }
+function is_ssl() { return true; }
+function admin_url() { return '/wp-admin/'; }
+function wp_safe_redirect($u) { echo "REDIRECT $u\n"; }
+$GLOBALS['who'] = explode('|', $argv[2] . '||')[1];
+$_GET['nanopanel_login'] = $argv[1];
+require $argv[3];
+($GLOBALS['init'])();
+"#;
+    let h = d.path().join("h.php");
+    std::fs::write(&h, harness).unwrap();
+    let run = |token: &str, opt: &str| -> String {
+        let o = std::process::Command::new("php").arg(&h).arg(token).arg(opt).arg(&plugin).output().unwrap();
+        String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr)
+    };
+    use sha2::Digest;
+    let token = "0123456789abcdef";
+    let hash: String = sha2::Sha256::digest(token.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let good = format!("{hash}|admin|{}", now + 60);
+    let out = run(token, &good);
+    assert!(out.contains("deleted") && out.contains("COOKIE 7") && out.contains("REDIRECT /wp-admin/"), "{out}");
+    // wrong token, expired, no armed link, not an admin: refused, and the link is gone
+    for (t, o) in [("wrong", good.clone()), (token, format!("{hash}|admin|{}", now - 1)), (token, String::new()), (token, format!("{hash}|editor|{}", now + 60))] {
+        let out = run(t, &o);
+        assert!(out.contains("DIE") && !out.contains("COOKIE"), "{t} {o}: {out}");
+    }
+}

@@ -180,6 +180,9 @@ pub enum AgentCommand {
         admin_password: String,
     },
     WpCli { name: String, action: WpAction },
+    /// Arm a one-time WordPress sign-in for `user`: the panel keeps the
+    /// token, the site only gets its SHA-256 (valid for LOGIN_TTL_SECS).
+    WpLogin { name: String, user: String, token_hash: String },
     /// File manager, as the site user, below the site's home.
     Files { name: String, op: FileOp },
     /// Replace the project's cron jobs (systemd timers).
@@ -326,6 +329,7 @@ impl AgentCommand {
             AgentCommand::DbServerStatus | AgentCommand::ListDatabases { .. } | AgentCommand::DbTables { .. } => 30,
             AgentCommand::CreateDatabase { .. } | AgentCommand::SetDbPassword { .. } => 60,
             AgentCommand::InstallMariadb | AgentCommand::InstallWordPress { .. } | AgentCommand::WpCli { .. } => 900,
+            AgentCommand::WpLogin { .. } => 120,
             AgentCommand::DropDatabase { .. } | AgentCommand::ExportDatabase { .. } | AgentCommand::ImportDatabase { .. } => 3600,
             AgentCommand::IssueCert { .. } | AgentCommand::InstallNode { .. } => 300,
             AgentCommand::Files { .. } | AgentCommand::DownloadLog { .. } => 1800,

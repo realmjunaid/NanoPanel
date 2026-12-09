@@ -4,6 +4,7 @@ pub mod databases;
 pub mod auth;
 pub mod cron;
 pub mod files;
+pub mod folders;
 pub mod github;
 pub mod limits;
 pub mod monitoring;

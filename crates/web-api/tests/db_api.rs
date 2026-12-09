@@ -156,6 +156,13 @@ async fn databases_through_the_api() {
     // WordPress routes only for WordPress sites
     let (s, _) = t.call("POST", &format!("/api/sites/{site}/wordpress/cli"), Some(json!({"action": "info"}))).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = t.call("POST", &format!("/api/sites/{site}/wordpress/login"), Some(json!({"user": "admin"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = t.call("GET", &format!("/api/sites/{site}/wordpress/admins"), None).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    // the panel never lets the browser choose the token hash
+    let (s, _) = t.call("POST", &format!("/api/sites/{site}/wordpress/login"), Some(json!({"user": "admin", "token_hash": "aa"}))).await;
+    assert!(s.is_client_error());
     // other projects' databases are not reachable through this one
     let (s, _) = t.call("GET", &format!("/api/sites/{site}/databases/other_main/tables"), None).await;
     assert_eq!(s, StatusCode::NOT_FOUND);

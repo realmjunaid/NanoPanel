@@ -36,3 +36,11 @@ export function formatTime(unix: number): string {
 export function pct(used: number, total: number): number {
   return total ? Math.round((used / total) * 1000) / 10 : 0;
 }
+
+/** A strong random password (20 characters, no look-alike letters). */
+export function genPassword() {
+  const set = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#%^*-_";
+  const a = new Uint32Array(20);
+  crypto.getRandomValues(a);
+  return Array.from(a, (n) => set[n % set.length]).join("");
+}

@@ -94,7 +94,7 @@ export type PhpVersion = "7.4" | "8.0" | "8.1" | "8.2" | "8.3" | "8.4";
 export interface DomainView { domain: string; primary: boolean }
 export interface Site {
   name: string; kind: SiteKind; kind_label: string; php: PhpVersion | null; www_redirect: boolean;
-  upload_mb: number; max_exec_secs: number; php_memory_mb: number; redis: boolean; staging_of: string | null; stagings: string[];
+  upload_mb: number; max_exec_secs: number; php_memory_mb: number; redis: boolean; staging_of: string | null; stagings: string[]; folder: string | null;
   primary_domain: string; domains: DomainView[];
   linux_user: string; home: string; created_at: number; ssl: boolean; cert_expires_at: number | null;
   app: AppSpec | null;
@@ -130,7 +130,8 @@ export type WpAction =
   | { action: "search_replace"; from: string; to: string; dry_run: boolean }
   | { action: "core_update" }
   | { action: "plugin_update_all" }
-  | { action: "reset_password"; user: string; password: string };
+  | { action: "reset_password"; user: string; password: string }
+  | { action: "list_admins" };
 export interface OkMsg { ok: boolean; message: string }
 
 // Phase 9: monitoring
@@ -193,3 +194,6 @@ export interface UpdateView {
   available: UpdateManifest | null;
   agent: { agent_version: string; pending: { from: string; to: string; at: number } | null; last: UpdateResult | null; previous: string | null } | null;
 }
+
+// Folders (group sites and apps on the Projects page)
+export interface Folder { name: string; description: string; created_at: number; sites: number }

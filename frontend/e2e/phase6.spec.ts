@@ -38,6 +38,18 @@ test("databases: create, tables, import, export, password, delete; WordPress tab
   await page.getByRole("tab", { name: "PHP" }).click();
   await page.getByLabel("Project name").fill("shopdb");
   await page.getByLabel("Domain", { exact: true }).fill("shopdb.example.com");
+  // one-click WordPress form: checks before anything is created
+  await expect(page.getByRole("button", { name: "Create and install WordPress" })).toBeDisabled();
+  await expect(page.getByText("Enter the admin email.")).toBeVisible();
+  await page.getByLabel("Admin email").fill("me@example.com");
+  await page.getByLabel("Admin password").fill("short");
+  await expect(page.getByText("at least 12 characters", { exact: false }).first()).toBeVisible();
+  await page.getByLabel("Admin user").fill("admin");
+  await expect(page.getByText(/first name attackers try/)).toBeVisible();
+  await page.getByRole("button", { name: "Generate" }).click();
+  await expect(page.getByRole("button", { name: "Create and install WordPress" })).toBeEnabled();
+  // this test only needs the project
+  await page.getByRole("switch", { name: /Install WordPress now/ }).click();
   await page.getByRole("button", { name: "Create project" }).click();
   await expect(page.getByRole("heading", { name: "shopdb" })).toBeVisible();
 
@@ -90,6 +102,7 @@ test("databases: create, tables, import, export, password, delete; WordPress tab
   await page.getByRole("tab", { name: "PHP" }).click();
   await page.getByLabel("Project name").fill("wpdb");
   await page.getByLabel("Domain", { exact: true }).fill("wpdb.example.com");
+  await page.getByRole("switch", { name: /Install WordPress now/ }).click();
   await page.getByRole("button", { name: "Create project" }).click();
   await expect(page.getByRole("heading", { name: "wpdb" })).toBeVisible();
   await page.getByRole("tab", { name: "WordPress" }).click();

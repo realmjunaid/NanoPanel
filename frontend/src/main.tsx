@@ -79,7 +79,7 @@ const projectRoute = createRoute({
 const routes = [
   createRoute({ getParentRoute: () => appRoute, path: "/", component: () => <MePage page={HomePage} /> }),
   createRoute({ getParentRoute: () => appRoute, path: "/projects", component: ProjectsPage }),
-  createRoute({ getParentRoute: () => appRoute, path: "/projects/new", component: NewProjectPage }),
+  createRoute({ getParentRoute: () => appRoute, path: "/projects/new", component: NewProjectPage, validateSearch: (s: Record<string, unknown>): { folder?: string } => (typeof s.folder === "string" ? { folder: s.folder } : {}) }),
   projectRoute,
   createRoute({ getParentRoute: () => appRoute, path: "/databases", component: DatabasesPage }),
   createRoute({ getParentRoute: () => appRoute, path: "/monitoring", component: MonitoringPage }),

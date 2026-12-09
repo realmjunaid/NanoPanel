@@ -254,3 +254,48 @@ async fn ssl_issue_status_disable_and_settings() {
     let conf = std::fs::read_to_string(t.paths.nginx_conf_dir.join("np-blog.conf")).unwrap();
     assert!(!conf.contains("443"));
 }
+
+#[tokio::test]
+async fn folders_group_projects() {
+    let t = T::new(false).await;
+    let (s, v) = t.call("POST", "/api/folders", Some(json!({"name": "Client A", "description": "shop and api"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    // names are checked, and unique ignoring case
+    let (s, _) = t.call("POST", "/api/folders", Some(json!({"name": "client a"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = t.call("POST", "/api/folders", Some(json!({"name": "<script>"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    // create inside a folder; unknown folders are refused before anything is made
+    let (s, _) = t.call("POST", "/api/sites", Some(json!({"name": "ghost", "kind": "static", "domain": "ghost.com", "folder": "Nope"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert!(!t.paths.nginx_conf_dir.join("np-ghost.conf").exists());
+    let (s, v) = t.call("POST", "/api/sites", Some(json!({"name": "shop", "kind": "static", "domain": "shop.com", "folder": "Client A"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["folder"], "Client A");
+    let (_, v) = t.call("GET", "/api/folders", None).await;
+    assert_eq!(v[0]["sites"], 1);
+
+    // rename keeps the sites inside
+    let (s, _) = t.call("PUT", "/api/folders/Client%20A", Some(json!({"name": "Client B", "description": ""}))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, v) = t.call("GET", "/api/sites/shop", None).await;
+    assert_eq!(v["folder"], "Client B");
+
+    // move out and back in
+    let (s, _) = t.call("PUT", "/api/sites/shop/folder", Some(json!({"folder": null}))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, v) = t.call("GET", "/api/sites/shop", None).await;
+    assert_eq!(v["folder"], Value::Null);
+    let (s, _) = t.call("PUT", "/api/sites/shop/folder", Some(json!({"folder": "Client B"}))).await;
+    assert_eq!(s, StatusCode::OK);
+
+    // deleting the folder never deletes the site
+    let (s, _) = t.call("DELETE", "/api/folders/Client%20B", None).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, v) = t.call("GET", "/api/sites/shop", None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["folder"], Value::Null);
+    let (_, v) = t.call("GET", "/api/folders", None).await;
+    assert_eq!(v, json!([]));
+}
