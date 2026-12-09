@@ -337,7 +337,8 @@ pub fn import(host: &dyn Host, paths: &Paths, site: &str, name: &str, password: 
             let o = host
                 .run_io(
                     Prog::Mariadb,
-                    &[&cnf_arg, "--protocol=socket", &db_arg, "--max-allowed-packet=512M", "--default-character-set=utf8mb4", "--batch"],
+                    // --sandbox: a dump must not run shell commands (\!, system) or read files (source) as root
+                    &[&cnf_arg, "--protocol=socket", &db_arg, "--sandbox", "--max-allowed-packet=512M", "--default-character-set=utf8mb4", "--batch"],
                     Input::File(&sql_file),
                     None,
                 )
@@ -384,7 +385,7 @@ pub fn load_dump(host: &dyn Host, name: &str, gz: &Path, scratch: &Path) -> R<()
     sql(host, &format!("CREATE DATABASE IF NOT EXISTS {} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;", ident(name)))?;
     // --one-database only honours a database given as the last argument
     let mut args = ROOT_ARGS.to_vec();
-    args.extend(["--one-database", "--max-allowed-packet=512M", name]);
+    args.extend(["--sandbox", "--one-database", "--max-allowed-packet=512M", name]);
     let o = host.run_io(Prog::Mariadb, &args, Input::File(&plain), None).map_err(io("mariadb"));
     let _ = fs::remove_file(&plain);
     let o = o?;

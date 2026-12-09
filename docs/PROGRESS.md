@@ -430,4 +430,9 @@ still to do.
 - Databases page: create your own database (`sa_<name>`, not tied to a project), 127.0.0.1:3306, user exists for socket and TCP. Show password, connection URL, tables, export/import, new password, delete (dump first).
 - Connect to a Node.js/Python/bot project: DATABASE_URL, DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD go into its Environment; Disconnect removes them. One database per project; a connected database cannot be deleted. A new password updates the project. Migration 0015.
 - Tests: db_api `standalone_databases_connect_to_projects`, e2e phase18.
-- Next: PostgreSQL install on the Services page and its databases.
+
+## v0.1.3 (2026-12-09): PostgreSQL
+- Services page: install PostgreSQL (apt, listens on 127.0.0.1 only, shared_buffers sized to the RAM, 50 connections). Migration 0016 adds `engine` to standalone databases.
+- Databases page: choose MySQL/MariaDB or PostgreSQL when creating your own database. Same actions for both: password, connection URL, tables, export/import (a dump is taken first), delete, connect to a Node.js/Python/bot project (`postgresql://` URL, port 5432). A role can use only its own database; names are unique across both engines.
+- Security fix found while testing: a MariaDB import ran the dump through `mariadb` as root, so a dump line like `\! command` ran as root. Imports and restores now use `--sandbox`. PostgreSQL imports run as the unprivileged `nobody` user over 127.0.0.1 with the role's own login (password in a file only `nobody` can read) and in one transaction, so a failed import changes nothing. psql has no sandbox switch: only import dumps you trust.
+- Tests: db_api `postgres_databases_connect_to_projects` (real PostgreSQL), MariaDB shell-escape test, e2e phase19.

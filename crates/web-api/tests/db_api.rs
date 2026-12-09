@@ -138,6 +138,11 @@ async fn databases_through_the_api() {
     assert!(!std::fs::read_dir(&t._paths.uploads).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with("export-")));
 
     // import plain SQL
+    // a dump must not run shell commands as root
+    let _ = std::fs::remove_file("/tmp/np-m-evil");
+    let (s, _, _) = t.req("POST", &format!("/api/sites/{site}/databases/{db}/import"), Body::from("\\! touch /tmp/np-m-evil\nSELECT 1;\n"), "application/sql").await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert!(!std::path::Path::new("/tmp/np-m-evil").exists(), "shell escape in a dump ran");
     let (s, v, _) = t.req("POST", &format!("/api/sites/{site}/databases/{db}/import"), Body::from("INSERT INTO posts VALUES (2, 'two');\n"), "application/sql").await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(sql_as(&db, &pw, &db, "SELECT COUNT(*) FROM posts"), "2");
@@ -282,4 +287,114 @@ async fn standalone_databases_connect_to_projects() {
     }
     let o = std::process::Command::new("mariadb").args(["-uroot", "-N", "-e", &format!("SELECT COUNT(*) FROM mysql.user WHERE User LIKE 'sa\\_{tag}%'")]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "0");
+}
+
+fn pg_up() -> bool {
+    std::process::Command::new("setpriv").args(["--reuid=postgres", "--regid=postgres", "--init-groups", "/usr/bin/psql", "-X", "-At", "-d", "postgres", "-c", "SELECT 1"]).output().map(|o| o.status.success()).unwrap_or(false)
+}
+
+fn pg_root(sql: &str) -> String {
+    let o = std::process::Command::new("setpriv").args(["--reuid=postgres", "--regid=postgres", "--init-groups", "/usr/bin/psql", "-X", "-At", "-d", "postgres", "-c", sql]).output().unwrap();
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+fn pg_as(user: &str, pw: &str, db: &str, sql: &str) -> String {
+    let o = std::process::Command::new("psql").env("PGPASSWORD", pw).args(["-X", "-At", "-h", "127.0.0.1", "-U", user, "-d", db, "-c", sql]).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_databases_connect_to_projects() {
+    if !pg_up() {
+        eprintln!("skipped: no PostgreSQL running");
+        return;
+    }
+    let t = T::new().await;
+    let tag = format!("p{}", std::process::id() % 100_000);
+    let db = format!("sa_{tag}");
+    pg_root(&format!("DROP DATABASE IF EXISTS {db}"));
+    pg_root(&format!("DROP ROLE IF EXISTS {db}"));
+
+    let (s, v) = t.call("GET", "/api/databases/postgres", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["running"], true, "{v}");
+    let (s, _) = t.call("POST", "/api/databases", Some(json!({"name": tag, "engine": "oracle"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = t.call("POST", "/api/databases", Some(json!({"name": "Bad-Name", "engine": "postgres"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    let (s, v) = t.call("POST", "/api/databases", Some(json!({"name": tag, "engine": "postgres"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["port"], 5432);
+    let pw = v["password"].as_str().unwrap().to_string();
+    assert!(v["url"].as_str().unwrap().starts_with(&format!("postgresql://{db}:")), "{v}");
+    // the app login works over TCP, and the role cannot reach other databases
+    assert_eq!(pg_as(&db, &pw, &db, "SELECT 1"), "1");
+    let other = format!("sa_{tag}x");
+    pg_root(&format!("DROP DATABASE IF EXISTS {other}"));
+    pg_root(&format!("DROP ROLE IF EXISTS {other}"));
+    let (s, _) = t.call("POST", "/api/databases", Some(json!({"name": format!("{tag}x"), "engine": "postgres"}))).await;
+    assert_eq!(s, StatusCode::OK);
+    let o = std::process::Command::new("psql").env("PGPASSWORD", &pw).args(["-X", "-At", "-h", "127.0.0.1", "-U", &db, "-d", &other, "-c", "SELECT 1"]).output().unwrap();
+    assert!(!o.status.success(), "a role must not connect to another sa_ database");
+    t.call("DELETE", &format!("/api/databases/standalone/{other}"), Some(json!({"confirm": other}))).await;
+    // the name is taken in both engines
+    let (s, _) = t.call("POST", "/api/databases", Some(json!({"name": tag}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    pg_as(&db, &pw, &db, "CREATE TABLE posts (id INT PRIMARY KEY, body TEXT); INSERT INTO posts VALUES (1, 'one')");
+    let (_, v) = t.call("GET", "/api/databases", None).await;
+    let row = v.as_array().unwrap().iter().find(|d| d["name"] == db).expect("listed").clone();
+    assert_eq!(row["engine"], "postgres");
+    assert_eq!(row["tables"], 1);
+    let (s, v) = t.call("GET", &format!("/api/databases/standalone/{db}/tables"), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v[0]["name"], "posts");
+
+    // export and import: a plain dump loads back; a dump with a shell escape or another database is harmless
+    let r = Request::builder().method("GET").uri(format!("/api/databases/standalone/{db}/export")).header("x-nanopanel", "1").header("cookie", format!("np_session={}", t.cookie));
+    let mut r = r.body(Body::empty()).unwrap();
+    r.extensions_mut().insert(ConnectInfo("10.0.0.9:1".parse::<SocketAddr>().unwrap()));
+    let res = t.app.clone().oneshot(r).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&bytes[..2], &[0x1f, 0x8b]);
+    let (s, v, _) = t.req("POST", &format!("/api/databases/standalone/{db}/import"), Body::from("INSERT INTO posts VALUES (2, 'two');\n"), "application/sql").await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(pg_as(&db, &pw, &db, "SELECT count(*) FROM posts"), "2");
+    let (s, v, _) = t.req("POST", &format!("/api/databases/standalone/{db}/import"), Body::from(bytes.to_vec()), "application/gzip").await;
+    // the dump has the table already: the import fails as a whole and nothing changes
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert_eq!(pg_as(&db, &pw, &db, "SELECT count(*) FROM posts"), "2");
+    let evil = "\\c postgres\nDROP TABLE posts;\n";
+    let (s, _, _) = t.req("POST", &format!("/api/databases/standalone/{db}/import"), Body::from(evil), "application/sql").await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert_eq!(pg_as(&db, &pw, &db, "SELECT count(*) FROM posts"), "2", "a failed import leaves the data alone");
+
+    // connect: postgres URL, port 5432
+    let mk = json!({"name": "pgapp", "kind": "node", "domain": "pg.example.com", "www_redirect": false, "app": {"node": "22", "start_cmd": "node a.js"}});
+    let (s, v) = t.call("POST", "/api/sites", Some(mk)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = t.call("POST", &format!("/api/databases/standalone/{db}/connect"), Some(json!({"project": "pgapp"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, env) = t.call("GET", "/api/sites/pgapp/env", None).await;
+    let text = env.to_string();
+    assert!(text.contains("postgresql://") && text.contains("5432") && text.contains(&pw), "{text}");
+
+    // new password reaches the project
+    let (_, v) = t.call("POST", &format!("/api/databases/standalone/{db}/password"), None).await;
+    let newpw = v["password"].as_str().unwrap().to_string();
+    assert_eq!(pg_as(&db, &newpw, &db, "SELECT 1"), "1");
+    let (_, env) = t.call("GET", "/api/sites/pgapp/env", None).await;
+    assert!(env.to_string().contains(&newpw));
+
+    let (s, _) = t.call("DELETE", &format!("/api/databases/standalone/{db}"), Some(json!({"confirm": db}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "connected");
+    t.call("POST", &format!("/api/databases/standalone/{db}/disconnect"), None).await;
+    let (s, v) = t.call("DELETE", &format!("/api/databases/standalone/{db}"), Some(json!({"confirm": db}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(pg_root(&format!("SELECT count(*) FROM pg_database WHERE datname='{db}'")), "0");
+    assert_eq!(pg_root(&format!("SELECT count(*) FROM pg_roles WHERE rolname='{db}'")), "0");
+    t.call("DELETE", "/api/sites/pgapp", Some(json!({"confirm": "pgapp"}))).await;
 }

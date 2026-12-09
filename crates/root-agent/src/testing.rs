@@ -279,6 +279,10 @@ impl Host for FakeHost {
                 }
                 Ok(o)
             }
+            // psql and pg_dump as another user (the tests run as root against a real local PostgreSQL)
+            Prog::Setpriv if args.iter().any(|a| *a == "/usr/bin/psql" || *a == "/usr/bin/pg_dump") => {
+                spawn_io(prog.path(), args, input, stdout, &[("PATH", "/usr/bin:/bin"), ("LANG", "C.UTF-8")])
+            }
             Prog::Mariadb | Prog::MariadbDump | Prog::Gzip | Prog::Sha512sum | Prog::Sha256sum | Prog::Curl => {
                 spawn_io(prog.path(), args, input, stdout, &[("PATH", "/usr/bin:/bin"), ("LANG", "C.UTF-8")])
             }
@@ -384,6 +388,12 @@ impl Host for FakeHost {
         }
     }
     fn user_ids(&self, user: &str) -> Option<(u32, u32)> {
+        if user == "nobody" {
+            // the PostgreSQL import runs as the real nobody user
+            let c = std::ffi::CString::new(user).ok()?;
+            let pw = unsafe { libc::getpwnam(c.as_ptr()) };
+            return (!pw.is_null()).then(|| unsafe { ((*pw).pw_uid, (*pw).pw_gid) });
+        }
         self.users.lock().unwrap().contains(user).then(|| unsafe { (libc::getuid(), libc::getgid()) })
     }
     fn group_gid(&self, _: &str) -> Option<u32> {
@@ -408,6 +418,10 @@ impl Host for FakeHost {
         Ok(CmdOut { ok: r.is_ok(), stdout: String::from_utf8_lossy(&buf).into_owned(), stderr: r.err().unwrap_or_default() })
     }
     fn chown(&self, p: &Path, uid: u32, gid: u32) -> std::io::Result<()> {
+        let pg_import = p.file_name().is_some_and(|n| n == "pgpass") && p.parent().and_then(|d| d.file_name()).is_some_and(|n| n.to_string_lossy().starts_with("np-pgimport-"));
+        if pg_import {
+            return std::os::unix::fs::lchown(p, Some(uid), Some(gid));
+        }
         match &self.real_chown_dir {
             Some(d) if p.starts_with(d) => std::os::unix::fs::lchown(p, Some(uid), Some(gid)),
             _ => Ok(()),
@@ -440,6 +454,7 @@ pub fn temp_paths(root: &Path, ols: bool) -> Paths {
         deploy_logs: p("log/deploys"),
         cgroup_root: p("cgroup"),
         mariadb_conf: p("mysql/conf.d"),
+        pg_conf: p("postgresql"),
         nginx_logs: p("log/nginx"),
         etc: p("etc"),
         swapfile: p("swap.nanopanel"),

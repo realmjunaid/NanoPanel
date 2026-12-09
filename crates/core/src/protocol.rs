@@ -158,6 +158,16 @@ pub enum AgentCommand {
     DbServerStatus,
     /// apt-get install mariadb-server, tuned to the server's RAM.
     InstallMariadb,
+    /// PostgreSQL (standalone databases only): status, install, and the same actions as for MariaDB.
+    PgServerStatus,
+    InstallPostgres,
+    PgCreate { db: String, password: String },
+    PgDrop { db: String },
+    PgList,
+    PgTables { db: String },
+    PgSetPassword { db: String, password: String },
+    PgExport { db: String },
+    PgImport { db: String, password: String, upload: String },
     /// Database and user of the same name, the user only gets that database.
     CreateDatabase { site: String, db: String, password: String },
     /// Dumps it to the site's backup folder first.
@@ -345,12 +355,13 @@ impl AgentCommand {
             | AgentCommand::AppLogs { .. } | AgentCommand::GetEnv { .. } | AgentCommand::Deploy { .. } => 30,
             AgentCommand::AppControl { .. } | AgentCommand::SetEnv { .. } | AgentCommand::Rollback { .. } => 180,
             AgentCommand::ResourceUsage { .. } | AgentCommand::MetricsSample => 120,
-            AgentCommand::DbServerStatus | AgentCommand::ListDatabases { .. } | AgentCommand::DbTables { .. } => 30,
-            AgentCommand::CreateDatabase { .. } | AgentCommand::SetDbPassword { .. } => 60,
-            AgentCommand::InstallMariadb | AgentCommand::InstallWordPress { .. } | AgentCommand::WpCli { .. } => 900,
+            AgentCommand::DbServerStatus | AgentCommand::ListDatabases { .. } | AgentCommand::DbTables { .. } | AgentCommand::PgServerStatus | AgentCommand::PgList | AgentCommand::PgTables { .. } => 30,
+            AgentCommand::CreateDatabase { .. } | AgentCommand::SetDbPassword { .. } | AgentCommand::PgCreate { .. } | AgentCommand::PgSetPassword { .. } => 60,
+            AgentCommand::InstallPostgres | AgentCommand::InstallMariadb | AgentCommand::InstallWordPress { .. } | AgentCommand::WpCli { .. } => 900,
             AgentCommand::WpLogin { .. } | AgentCommand::AppAdmin { .. } => 660,
             AgentCommand::InstallComponent { .. } => 1800,
-            AgentCommand::DropDatabase { .. } | AgentCommand::ExportDatabase { .. } | AgentCommand::ImportDatabase { .. } => 3600,
+            AgentCommand::DropDatabase { .. } | AgentCommand::ExportDatabase { .. } | AgentCommand::ImportDatabase { .. }
+            | AgentCommand::PgDrop { .. } | AgentCommand::PgExport { .. } | AgentCommand::PgImport { .. } => 3600,
             AgentCommand::IssueCert { .. } | AgentCommand::InstallNode { .. } => 300,
             AgentCommand::Files { .. } | AgentCommand::DownloadLog { .. } => 1800,
             AgentCommand::SetCronJobs { .. } | AgentCommand::RunCronJob { .. } | AgentCommand::CronStatus { .. } | AgentCommand::ReadLog { .. } => 60,

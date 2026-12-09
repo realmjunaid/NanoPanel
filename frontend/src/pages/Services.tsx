@@ -49,13 +49,14 @@ export function ServicesPage() {
   const ws = useQuery({ queryKey: ["webstack"], queryFn: () => api.get<WebStackResp>("/server/webstack") });
   const svc = useQuery({ queryKey: ["services"], queryFn: () => api.get<ServicesResp>("/server/services"), refetchInterval: 15000 });
   const db = useQuery({ queryKey: ["db-server"], queryFn: () => api.get<DbServer>("/databases/server") });
+  const pg = useQuery({ queryKey: ["pg-server"], queryFn: () => api.get<DbServer>("/databases/postgres") });
   const redis = useQuery({ queryKey: ["redis"], queryFn: () => api.get<RedisStatus>("/server/redis") });
   const f2b = useQuery({ queryKey: ["fail2ban"], queryFn: () => api.get<Fail2banStatus>("/server/fail2ban") });
   const [pending, setPending] = useState<Pending | null>(null);
   const run = useMutation({
     mutationFn: (p: Pending) => p.run(),
     onSuccess: (r) => {
-      for (const k of ["webstack", "services", "db-server", "redis", "fail2ban"]) qc.invalidateQueries({ queryKey: [k] });
+      for (const k of ["webstack", "services", "db-server", "pg-server", "redis", "fail2ban"]) qc.invalidateQueries({ queryKey: [k] });
       const m = (r as { message?: string } | undefined)?.message;
       toast("ok", m || "Installed.");
       setPending(null);
@@ -112,6 +113,10 @@ export function ServicesPage() {
               <Row logo="mariadb" name="MariaDB (MySQL)" text="Databases for WordPress, Laravel and apps. Listens on 127.0.0.1 only." status={!db.data ? "unknown" : db.data.running ? "running" : db.data.installed ? "stopped" : "missing"}>
                 {db.data && !db.data.installed && <Button onClick={() => ask("Install MariaDB?", "Installs MariaDB, binds it to 127.0.0.1 and tunes it for this server's memory.", () => api.post("/databases/server"))}><Download className="size-4" /> Install</Button>}
                 {db.data?.installed && <Link to="/databases" className="text-sm font-medium text-accent">Open Databases</Link>}
+              </Row>
+              <Row logo="postgresql" name="PostgreSQL" text="For apps that need PostgreSQL. Your own databases on the Databases page. Listens on 127.0.0.1 only." status={!pg.data ? "unknown" : pg.data.running ? "running" : pg.data.installed ? "stopped" : "missing"}>
+                {pg.data && !pg.data.installed && <Button onClick={() => ask("Install PostgreSQL?", "Installs PostgreSQL, binds it to 127.0.0.1 and tunes it for this server's memory. It takes a minute or two.", () => api.post("/databases/postgres"))}><Download className="size-4" /> Install</Button>}
+                {pg.data?.installed && <Link to="/databases" className="text-sm font-medium text-accent">Open Databases</Link>}
               </Row>
               <Row logo="redis" name="Redis" text="Object cache with a separate user per project." status={!redis.data ? "unknown" : redis.data.running ? "running" : redis.data.configured ? "stopped" : "missing"}>
                 {redis.data && !redis.data.configured && <Button onClick={() => ask("Set up Redis?", "Installs Redis if needed, 128 MB memory cap, and turns off the default user.", () => api.post("/server/redis/setup", { max_mb: 128 }))}><Download className="size-4" /> Install</Button>}

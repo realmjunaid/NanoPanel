@@ -53,6 +53,8 @@ pub struct DbView {
     /// The project a standalone database is connected to.
     pub connected_to: Option<String>,
     pub name: String,
+    /// `mysql` (MariaDB) or `postgres`.
+    pub engine: &'static str,
     /// Same as the database name.
     pub user: String,
     pub size_bytes: u64,
@@ -75,6 +77,19 @@ pub async fn install_server(State(st): State<AppState>, user: AuthUser) -> ApiRe
     Ok(Json(serde_json::json!({ "ok": true, "message": done_msg(r?) })))
 }
 
+pub async fn pg_server(State(st): State<AppState>, _u: AuthUser) -> ApiResult<Json<DbServer>> {
+    match call_api(&st.cfg.agent_socket, &AgentCommand::PgServerStatus).await? {
+        AgentResponse::DbServer { server } => Ok(Json(server)),
+        _ => Err(unexpected()),
+    }
+}
+
+pub async fn pg_install(State(st): State<AppState>, user: AuthUser) -> ApiResult<Json<serde_json::Value>> {
+    let r = call_api(&st.cfg.agent_socket, &AgentCommand::InstallPostgres).await;
+    audit::record(&st.db, Entry { actor: &user.username, action: "postgres.install", target: "postgresql", ip: &user.ip, ok: r.is_ok(), detail: "" }).await;
+    Ok(Json(serde_json::json!({ "ok": true, "message": done_msg(r?) })))
+}
+
 // ---- lists ----
 
 async fn site_views(st: &AppState, site: &str, site_id: i64) -> ApiResult<Vec<DbView>> {
@@ -90,7 +105,7 @@ async fn site_views(st: &AppState, site: &str, site_id: i64) -> ApiResult<Vec<Db
         .into_iter()
         .map(|(name, created_at)| {
             let info = live.iter().find(|d| d.name == name);
-            DbView { site: site.to_string(), standalone: false, connected_to: None, user: name.clone(), size_bytes: info.map(|i| i.size_bytes).unwrap_or(0), tables: info.map(|i| i.tables).unwrap_or(0), name, created_at }
+            DbView { site: site.to_string(), standalone: false, connected_to: None, engine: "mysql", user: name.clone(), size_bytes: info.map(|i| i.size_bytes).unwrap_or(0), tables: info.map(|i| i.tables).unwrap_or(0), name, created_at }
         })
         .collect())
 }
@@ -106,19 +121,38 @@ pub async fn all(State(st): State<AppState>, _u: AuthUser) -> ApiResult<Json<Vec
 }
 
 async fn standalone_views(st: &AppState) -> ApiResult<Vec<DbView>> {
-    let rows: Vec<(String, Option<String>, i64)> = sqlx::query_as("SELECT name, connected_site, created_at FROM standalone_databases ORDER BY name").fetch_all(&st.db).await?;
+    let rows: Vec<(String, Option<String>, i64, String)> = sqlx::query_as("SELECT name, connected_site, created_at, engine FROM standalone_databases ORDER BY name").fetch_all(&st.db).await?;
     if rows.is_empty() {
         return Ok(vec![]);
     }
-    let live = match call_api(&st.cfg.agent_socket, &AgentCommand::ListDatabases { site: cdb::STANDALONE.to_string() }).await {
-        Ok(AgentResponse::Databases { dbs }) => dbs,
-        _ => vec![],
-    };
+    let mut mysql = Vec::new();
+    let mut pg = Vec::new();
+    if rows.iter().any(|r| r.3 == "mysql") {
+        if let Ok(AgentResponse::Databases { dbs }) = call_api(&st.cfg.agent_socket, &AgentCommand::ListDatabases { site: cdb::STANDALONE.to_string() }).await {
+            mysql = dbs;
+        }
+    }
+    if rows.iter().any(|r| r.3 == "postgres") {
+        if let Ok(AgentResponse::Databases { dbs }) = call_api(&st.cfg.agent_socket, &AgentCommand::PgList).await {
+            pg = dbs;
+        }
+    }
     Ok(rows
         .into_iter()
-        .map(|(name, connected_to, created_at)| {
+        .map(|(name, connected_to, created_at, engine)| {
+            let live = if engine == "postgres" { &pg } else { &mysql };
             let info = live.iter().find(|d| d.name == name);
-            DbView { site: cdb::STANDALONE.to_string(), standalone: true, connected_to, user: name.clone(), size_bytes: info.map(|i| i.size_bytes).unwrap_or(0), tables: info.map(|i| i.tables).unwrap_or(0), name, created_at }
+            DbView {
+                site: cdb::STANDALONE.to_string(),
+                standalone: true,
+                connected_to,
+                engine: if engine == "postgres" { "postgres" } else { "mysql" },
+                user: name.clone(),
+                size_bytes: info.map(|i| i.size_bytes).unwrap_or(0),
+                tables: info.map(|i| i.tables).unwrap_or(0),
+                name,
+                created_at,
+            }
         })
         .collect())
 }
@@ -147,6 +181,36 @@ async fn owned(st: &AppState, site: &str, db: &str) -> ApiResult<(i64, String)> 
     Ok((id, pw))
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Engine {
+    Mysql,
+    Postgres,
+}
+
+impl Engine {
+    fn port(self) -> u16 {
+        match self {
+            Engine::Mysql => MYSQL_PORT,
+            Engine::Postgres => PG_PORT,
+        }
+    }
+    fn url(self, user: &str, password: &str, db: &str) -> String {
+        match self {
+            Engine::Mysql => mysql_url(user, password, db),
+            Engine::Postgres => format!("postgresql://{user}:{password}@127.0.0.1:{PG_PORT}/{db}"),
+        }
+    }
+}
+
+/// The engine of a database: projects use MariaDB; standalone ones choose.
+async fn engine_of(st: &AppState, site: &str, db: &str) -> ApiResult<Engine> {
+    if site != cdb::STANDALONE {
+        return Ok(Engine::Mysql);
+    }
+    let row: Option<(String,)> = sqlx::query_as("SELECT engine FROM standalone_databases WHERE name = ?").bind(db).fetch_optional(&st.db).await?;
+    Ok(if row.is_some_and(|r| r.0 == "postgres") { Engine::Postgres } else { Engine::Mysql })
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateReq {
@@ -166,6 +230,7 @@ pub struct Created {
 }
 
 const MYSQL_PORT: u16 = 3306;
+const PG_PORT: u16 = 5432;
 
 pub(crate) fn mysql_url(user: &str, password: &str, db: &str) -> String {
     format!("mysql://{user}:{password}@127.0.0.1:{MYSQL_PORT}/{db}")
@@ -217,7 +282,11 @@ pub async fn reveal_password(State(st): State<AppState>, user: AuthUser, Path((s
 pub async fn reset_password(State(st): State<AppState>, user: AuthUser, Path((site, db)): Path<(String, String)>) -> ApiResult<Json<PasswordResp>> {
     let (id, _) = owned(&st, &site, &db).await?;
     let password = gen_password();
-    let r = call_api(&st.cfg.agent_socket, &AgentCommand::SetDbPassword { site: site.clone(), db: db.clone(), password: password.clone() }).await;
+    let cmd = match engine_of(&st, &site, &db).await? {
+        Engine::Mysql => AgentCommand::SetDbPassword { site: site.clone(), db: db.clone(), password: password.clone() },
+        Engine::Postgres => AgentCommand::PgSetPassword { db: db.clone(), password: password.clone() },
+    };
+    let r = call_api(&st.cfg.agent_socket, &cmd).await;
     audit::record(&st.db, Entry { actor: &user.username, action: "db.password.reset", target: &site, ip: &user.ip, ok: r.is_ok(), detail: &db }).await;
     r?;
     if id == 0 {
@@ -247,7 +316,11 @@ pub async fn delete(State(st): State<AppState>, user: AuthUser, Path((site, db))
             return Err(ApiError::bad_request(format!("{db} is connected to {p}.")).hint("Disconnect it from the project first."));
         }
     }
-    let r = call_api(&st.cfg.agent_socket, &AgentCommand::DropDatabase { site: site.clone(), db: db.clone() }).await;
+    let cmd = match engine_of(&st, &site, &db).await? {
+        Engine::Mysql => AgentCommand::DropDatabase { site: site.clone(), db: db.clone() },
+        Engine::Postgres => AgentCommand::PgDrop { db: db.clone() },
+    };
+    let r = call_api(&st.cfg.agent_socket, &cmd).await;
     audit::record(&st.db, Entry { actor: &user.username, action: "db.delete", target: &site, ip: &user.ip, ok: r.is_ok(), detail: &db }).await;
     let message = done_msg(r?);
     if id == 0 {
@@ -260,7 +333,11 @@ pub async fn delete(State(st): State<AppState>, user: AuthUser, Path((site, db))
 
 pub async fn tables(State(st): State<AppState>, _u: AuthUser, Path((site, db)): Path<(String, String)>) -> ApiResult<Json<Vec<TableInfo>>> {
     owned(&st, &site, &db).await?;
-    match call_api(&st.cfg.agent_socket, &AgentCommand::DbTables { site, db }).await? {
+    let cmd = match engine_of(&st, &site, &db).await? {
+        Engine::Mysql => AgentCommand::DbTables { site, db },
+        Engine::Postgres => AgentCommand::PgTables { db },
+    };
+    match call_api(&st.cfg.agent_socket, &cmd).await? {
         AgentResponse::Tables { tables } => Ok(Json(tables)),
         _ => Err(unexpected()),
     }
@@ -269,7 +346,11 @@ pub async fn tables(State(st): State<AppState>, _u: AuthUser, Path((site, db)): 
 /// Dump to a .sql.gz and stream it. The file is unlinked once opened.
 pub async fn export(State(st): State<AppState>, user: AuthUser, Path((site, db)): Path<(String, String)>) -> ApiResult<Response> {
     owned(&st, &site, &db).await?;
-    let r = call_api(&st.cfg.agent_socket, &AgentCommand::ExportDatabase { site: site.clone(), db: db.clone() }).await;
+    let cmd = match engine_of(&st, &site, &db).await? {
+        Engine::Mysql => AgentCommand::ExportDatabase { site: site.clone(), db: db.clone() },
+        Engine::Postgres => AgentCommand::PgExport { db: db.clone() },
+    };
+    let r = call_api(&st.cfg.agent_socket, &cmd).await;
     audit::record(&st.db, Entry { actor: &user.username, action: "db.export", target: &site, ip: &user.ip, ok: r.is_ok(), detail: &db }).await;
     let (file, size) = match r? {
         AgentResponse::File { file, size } => (file, size),
@@ -302,7 +383,11 @@ pub async fn import(State(st): State<AppState>, user: AuthUser, Path((site, db))
     if size == 0 {
         return Err(ApiError::bad_request("The file is empty."));
     }
-    let r = call_api(&st.cfg.agent_socket, &AgentCommand::ImportDatabase { site: site.clone(), db: db.clone(), password, upload: id }).await;
+    let cmd = match engine_of(&st, &site, &db).await? {
+        Engine::Mysql => AgentCommand::ImportDatabase { site: site.clone(), db: db.clone(), password, upload: id },
+        Engine::Postgres => AgentCommand::PgImport { db: db.clone(), password, upload: id },
+    };
+    let r = call_api(&st.cfg.agent_socket, &cmd).await;
     // the agent removes the upload either way
     guard.0 = None;
     audit::record(&st.db, Entry { actor: &user.username, action: "db.import", target: &site, ip: &user.ip, ok: r.is_ok(), detail: &format!("{db}, {:.1} MB", size as f64 / 1e6) }).await;
@@ -318,9 +403,17 @@ const MAX_STANDALONE: i64 = 50;
 pub struct NewStandalone {
     /// The part after `sa_`.
     pub name: String,
+    /// `mysql` (default) or `postgres`.
+    #[serde(default)]
+    pub engine: Option<String>,
 }
 
 pub async fn create_standalone(State(st): State<AppState>, user: AuthUser, Json(req): Json<NewStandalone>) -> ApiResult<Json<Created>> {
+    let engine = match req.engine.as_deref() {
+        None | Some("mysql") => Engine::Mysql,
+        Some("postgres") => Engine::Postgres,
+        Some(_) => return Err(ApiError::bad_request("Engine must be mysql or postgres.")),
+    };
     let name = format!("{}_{}", cdb::STANDALONE, req.name.trim());
     cdb::db_name(cdb::STANDALONE, &name)?;
     let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM standalone_databases").fetch_one(&st.db).await?;
@@ -332,11 +425,21 @@ pub async fn create_standalone(State(st): State<AppState>, user: AuthUser, Json(
         return Err(ApiError::bad_request("A database with this name already exists."));
     }
     let password = gen_password();
-    let r = call_api(&st.cfg.agent_socket, &AgentCommand::CreateDatabase { site: cdb::STANDALONE.to_string(), db: name.clone(), password: password.clone() }).await;
+    let cmd = match engine {
+        Engine::Mysql => AgentCommand::CreateDatabase { site: cdb::STANDALONE.to_string(), db: name.clone(), password: password.clone() },
+        Engine::Postgres => AgentCommand::PgCreate { db: name.clone(), password: password.clone() },
+    };
+    let r = call_api(&st.cfg.agent_socket, &cmd).await;
     audit::record(&st.db, Entry { actor: &user.username, action: "db.create", target: cdb::STANDALONE, ip: &user.ip, ok: r.is_ok(), detail: &name }).await;
     r?;
-    sqlx::query("INSERT INTO standalone_databases (name, password_enc, created_at) VALUES (?, ?, ?)").bind(&name).bind(st.secrets.seal(password.as_bytes())).bind(now()).execute(&st.db).await?;
-    Ok(Json(Created { user: name.clone(), url: mysql_url(&name, &password, &name), name, password, host: "127.0.0.1", port: MYSQL_PORT }))
+    sqlx::query("INSERT INTO standalone_databases (name, password_enc, created_at, engine) VALUES (?, ?, ?, ?)")
+        .bind(&name)
+        .bind(st.secrets.seal(password.as_bytes()))
+        .bind(now())
+        .bind(if engine == Engine::Postgres { "postgres" } else { "mysql" })
+        .execute(&st.db)
+        .await?;
+    Ok(Json(Created { user: name.clone(), url: engine.url(&name, &password, &name), name, password, host: "127.0.0.1", port: engine.port() }))
 }
 
 // the same actions as for a project's database, with the standalone owner
@@ -362,11 +465,11 @@ pub async fn sa_import(st: State<AppState>, u: AuthUser, Path(db): Path<String>,
 /// The variables a connected project gets.
 const CONNECT_KEYS: [&str; 6] = ["DATABASE_URL", "DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD"];
 
-fn connection_vars(db: &str, password: &str) -> Vec<(String, String)> {
+fn connection_vars(engine: Engine, db: &str, password: &str) -> Vec<(String, String)> {
     vec![
-        ("DATABASE_URL".into(), mysql_url(db, password, db)),
+        ("DATABASE_URL".into(), engine.url(db, password, db)),
         ("DB_HOST".into(), "127.0.0.1".into()),
-        ("DB_PORT".into(), MYSQL_PORT.to_string()),
+        ("DB_PORT".into(), engine.port().to_string()),
         ("DB_NAME".into(), db.into()),
         ("DB_USER".into(), db.into()),
         ("DB_PASSWORD".into(), password.into()),
@@ -391,7 +494,8 @@ async fn write_connection(st: &AppState, project: &str, vars: Option<Vec<(String
 async fn refresh_connection(st: &AppState, db: &str, password: &str) {
     let c: Option<(Option<String>,)> = sqlx::query_as("SELECT connected_site FROM standalone_databases WHERE name = ?").bind(db).fetch_optional(&st.db).await.ok().flatten();
     if let Some(project) = c.and_then(|c| c.0) {
-        if let Err(e) = write_connection(st, &project, Some(connection_vars(db, password))).await {
+        let engine = engine_of(st, cdb::STANDALONE, db).await.unwrap_or(Engine::Mysql);
+        if let Err(e) = write_connection(st, &project, Some(connection_vars(engine, db, password))).await {
             tracing::warn!("could not update the connection of {project}: {}", e.message);
         }
     }
@@ -421,7 +525,8 @@ pub async fn sa_connect(State(st): State<AppState>, user: AuthUser, Path(db): Pa
     if let Some((o,)) = other {
         return Err(ApiError::bad_request(format!("{} already uses {o}.", req.project)).hint("A project connects to one database at a time. Disconnect the other one first."));
     }
-    let r = write_connection(&st, &req.project, Some(connection_vars(&db, &password))).await;
+    let engine = engine_of(&st, cdb::STANDALONE, &db).await?;
+    let r = write_connection(&st, &req.project, Some(connection_vars(engine, &db, &password))).await;
     audit::record(&st.db, Entry { actor: &user.username, action: "db.connect", target: &req.project, ip: &user.ip, ok: r.is_ok(), detail: &db }).await;
     let message = r?;
     sqlx::query("UPDATE standalone_databases SET connected_site = ? WHERE name = ?").bind(&req.project).bind(&db).execute(&st.db).await?;

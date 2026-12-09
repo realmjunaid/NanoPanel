@@ -30,6 +30,8 @@ pub struct Paths {
     /// cgroup v2 folder of system services.
     pub cgroup_root: PathBuf,
     pub mariadb_conf: PathBuf,
+    /// /etc/postgresql (one folder per major version)
+    pub pg_conf: PathBuf,
     pub nginx_logs: PathBuf,
     /// Root of system configuration (/etc): fstab, logrotate.d, sysctl.d, apt, fail2ban, ssh.
     pub etc: PathBuf,
@@ -59,6 +61,7 @@ impl Paths {
             deploy_logs: "/var/log/nanopanel/deploys".into(),
             cgroup_root: "/sys/fs/cgroup/system.slice".into(),
             mariadb_conf: "/etc/mysql/mariadb.conf.d".into(),
+            pg_conf: "/etc/postgresql".into(),
             nginx_logs: "/var/log/nginx".into(),
             etc: "/etc".into(),
             swapfile: "/swap.nanopanel".into(),

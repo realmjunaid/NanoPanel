@@ -89,15 +89,23 @@ function ConnectBox({ d, onChanged }: { d: DbView; onChanged: () => void }) {
 function NewDatabase({ onCreated }: { onCreated: () => void }) {
   const toast = useToast();
   const [name, setName] = useState("");
+  const [engine, setEngine] = useState<"mysql" | "postgres">("mysql");
   const [created, setCreated] = useState<DbCreated | null>(null);
+  const pg = useQuery({ queryKey: ["pg-server"], queryFn: () => api.get<DbServer>("/databases/postgres") });
   const create = useMutation({
-    mutationFn: () => api.post<DbCreated>("/databases", { name }),
+    mutationFn: () => api.post<DbCreated>("/databases", { name, engine }),
     onSuccess: (r) => { setCreated(r); setName(""); onCreated(); toast("ok", "Database created."); },
   });
   return (
     <Card>
       <CardTitle icon={<Plus className="size-4" />}>New database</CardTitle>
       <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); create.mutate(); }}>
+        <Field label="Type" htmlFor="sa-engine">
+          <select id="sa-engine" className="min-h-11 rounded-xl border border-[var(--border)] bg-transparent px-3 text-sm" value={engine} onChange={(e) => setEngine(e.target.value as "mysql" | "postgres")}>
+            <option value="mysql">MySQL / MariaDB</option>
+            <option value="postgres" disabled={!pg.data?.running}>PostgreSQL{pg.data?.running ? "" : " (install it on the Services page first)"}</option>
+          </select>
+        </Field>
         <Field label="Name" htmlFor="sa-name" help="Lowercase letters, digits and _. It is not tied to a project, so you can connect it to any Node.js, Python or bot project, or copy the details into WordPress or Laravel. The user gets the same name and only this database.">
           <div className="flex items-center gap-1">
             <span className="font-mono text-sm text-[var(--muted)]">sa_</span>
@@ -105,7 +113,7 @@ function NewDatabase({ onCreated }: { onCreated: () => void }) {
           </div>
         </Field>
         {create.error ? <ErrorBox error={create.error} /> : null}
-        <Button type="submit" loading={create.isPending} disabled={!name}>Create database</Button>
+        <Button type="submit" loading={create.isPending} disabled={!name || (engine === "postgres" && !pg.data?.running)}>Create database</Button>
       </form>
       {created && (
         <div className="mt-4 space-y-1 rounded-xl border border-[var(--border)] p-3 text-sm" data-testid="db-created">
@@ -198,6 +206,9 @@ function DbRow({ site, d, onChanged }: { site: string; d: DbView; onChanged: () 
   const fileRef = useRef<HTMLInputElement>(null);
   const base = dbBase(site, d.name);
   const standalone = site === SA;
+  const pgdb = d.engine === "postgres";
+  const port = pgdb ? 5432 : 3306;
+  const urlOf = (pw: string) => `${pgdb ? "postgresql" : "mysql"}://${d.user}:${pw}@127.0.0.1:${port}/${d.name}`;
   const reveal = useMutation({ mutationFn: () => api.get<{ password: string }>(`${base}/password`), onSuccess: (r) => setPassword(r.password) });
   const reset = useMutation({
     mutationFn: () => api.post<{ password: string }>(`${base}/password`),
@@ -213,11 +224,12 @@ function DbRow({ site, d, onChanged }: { site: string; d: DbView; onChanged: () 
     <li className="space-y-3 py-4" data-testid={`db-${d.name}`}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <span className="font-mono font-medium">{d.name}</span>
+        {standalone && <Badge tone="neutral">{pgdb ? "PostgreSQL" : "MySQL"}</Badge>}
         <span className="text-sm text-[var(--muted)]">{formatBytes(d.size_bytes)} · {d.tables} tables · created {formatTime(d.created_at)}</span>
       </div>
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
         <dt className="text-[var(--muted)]">Host</dt><dd className="font-mono">{standalone ? "127.0.0.1" : "localhost"}</dd>
-        {standalone && <><dt className="text-[var(--muted)]">Port</dt><dd className="font-mono">3306</dd></>}
+        {standalone && <><dt className="text-[var(--muted)]">Port</dt><dd className="font-mono">{port}</dd></>}
         <dt className="text-[var(--muted)]">Database</dt><dd className="font-mono">{d.name}</dd>
         <dt className="text-[var(--muted)]">User</dt><dd className="font-mono">{d.user}</dd>
         <dt className="text-[var(--muted)]">Password</dt>
@@ -235,8 +247,8 @@ function DbRow({ site, d, onChanged }: { site: string; d: DbView; onChanged: () 
       {standalone && password && (
         <div className="flex flex-wrap items-center gap-2 text-sm" data-testid="db-url">
           <span className="text-[var(--muted)]">Connection URL</span>
-          <code className="break-all font-mono">{`mysql://${d.user}:${password}@127.0.0.1:3306/${d.name}`}</code>
-          <Button variant="ghost" aria-label="Copy connection URL" onClick={() => { copy(`mysql://${d.user}:${password}@127.0.0.1:3306/${d.name}`); toast("ok", "Copied."); }}><Copy className="size-4" /></Button>
+          <code className="break-all font-mono">{urlOf(password)}</code>
+          <Button variant="ghost" aria-label="Copy connection URL" onClick={() => { copy(urlOf(password)); toast("ok", "Copied."); }}><Copy className="size-4" /></Button>
         </div>
       )}
       {standalone && <ConnectBox d={d} onChanged={onChanged} />}

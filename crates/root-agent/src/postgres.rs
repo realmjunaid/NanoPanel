@@ -1,0 +1,339 @@
+//! PostgreSQL: install, and databases made on the Databases page (`sa_<name>`).
+//!
+//! The agent talks to PostgreSQL as the `postgres` OS user (peer auth) with
+//! SQL on stdin, never on the command line. Imports run as the unprivileged
+//! `nobody` user and log in as the database's own role over 127.0.0.1, so a
+//! dump cannot touch other databases or the server's files.
+
+use std::fs;
+use std::io::Read;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use nanopanel_core::db::{self, DbInfo, DbServer, TableInfo};
+
+use crate::host::{Host, Input, Prog};
+use crate::sites::{self, Paths, R};
+
+const PSQL: &str = "/usr/bin/psql";
+const PG_DUMP: &str = "/usr/bin/pg_dump";
+const PG_LIB: &str = "/usr/lib/postgresql";
+
+fn io<E: std::fmt::Display>(ctx: &str) -> impl FnOnce(E) -> String + '_ {
+    move |e| format!("{ctx}: {e}")
+}
+
+fn first_line(s: &str) -> String {
+    let lines: Vec<&str> = s.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let pick = lines.iter().find(|l| l.contains("ERROR") || l.contains("FATAL")).or(lines.first()).copied().unwrap_or("");
+    pick.chars().take(300).collect()
+}
+
+/// A string literal: only quotes need doubling (standard_conforming_strings is on).
+fn lit(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+fn ident(name: &str) -> String {
+    // names are validated to [a-z0-9_] before they get here
+    format!("\"{name}\"")
+}
+
+fn check(name: &str) -> R<()> {
+    db::db_name(db::STANDALONE, name).map_err(|e| e.to_string())
+}
+
+fn random_hex(bytes: usize) -> String {
+    let mut b = vec![0u8; bytes];
+    if let Ok(mut f) = fs::File::open("/dev/urandom") {
+        let _ = f.read_exact(&mut b);
+    }
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// Run SQL as the postgres superuser in database `dbname`; output is `|`-separated.
+fn sql_in(host: &dyn Host, dbname: &str, q: &str) -> R<String> {
+    let o = host
+        .run_io(
+            Prog::Setpriv,
+            &["--reuid=postgres", "--regid=postgres", "--init-groups", "--no-new-privs", PSQL, "-X", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-d", dbname],
+            Input::Text(q),
+            None,
+        )
+        .map_err(io("psql"))?;
+    if !o.ok {
+        return Err(format!("PostgreSQL: {}", first_line(&o.stderr)));
+    }
+    Ok(o.stdout)
+}
+
+fn sql(host: &dyn Host, q: &str) -> R<String> {
+    sql_in(host, "postgres", q)
+}
+
+fn installed() -> bool {
+    fs::read_dir(PG_LIB).map(|d| d.flatten().any(|e| e.path().join("bin/postgres").exists())).unwrap_or(false)
+}
+
+pub fn server_status(host: &dyn Host, _paths: &Paths) -> DbServer {
+    match sql(host, "SHOW server_version;") {
+        Ok(v) => DbServer { installed: true, running: true, version: Some(v.trim().to_string()) },
+        Err(_) => DbServer { installed: installed(), running: false, version: None },
+    }
+}
+
+fn require_running(host: &dyn Host, paths: &Paths) -> R<()> {
+    let s = server_status(host, paths);
+    if !s.installed {
+        return Err("PostgreSQL is not installed. Install it on the Services page.".into());
+    }
+    if !s.running {
+        return Err("PostgreSQL is not running. Run: sudo systemctl start postgresql".into());
+    }
+    Ok(())
+}
+
+/// shared_buffers (MB) from total RAM.
+pub fn shared_buffers_mb(ram_mb: u64) -> u64 {
+    match ram_mb {
+        0..=1200 => 64,
+        1201..=2500 => 128,
+        2501..=5000 => 256,
+        _ => 512,
+    }
+}
+
+fn ram_mb() -> u64 {
+    fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|m| m.lines().find_map(|l| l.strip_prefix("MemTotal:").map(|v| v.trim().trim_end_matches("kB").trim().parse::<u64>().unwrap_or(0))))
+        .unwrap_or(0)
+        / 1024
+}
+
+fn conf_text(ram: u64) -> String {
+    format!(
+        "# Managed by NanoPanel\nlisten_addresses = '127.0.0.1'\nshared_buffers = {}MB\nmax_connections = 50\nwork_mem = 4MB\nlog_min_messages = warning\n",
+        shared_buffers_mb(ram)
+    )
+}
+
+pub fn install(host: &dyn Host, paths: &Paths) -> R<String> {
+    if server_status(host, paths).running {
+        return Ok("PostgreSQL is already installed and running.".into());
+    }
+    crate::pkg::update(host, paths)?;
+    crate::pkg::install(host, &["postgresql", "postgresql-client"], "PostgreSQL")?;
+    // every installed major version gets the same settings: local only, sized to the RAM
+    let mut n = 0;
+    if let Ok(rd) = fs::read_dir(&paths.pg_conf) {
+        for e in rd.flatten() {
+            let conf_d = e.path().join("main/conf.d");
+            if conf_d.is_dir() {
+                sites::write_atomic(&conf_d.join("90-nanopanel.conf"), &conf_text(ram_mb()), 0o644)?;
+                n += 1;
+            }
+        }
+    }
+    if n == 0 {
+        return Err("PostgreSQL was installed but its settings folder was not found.".into());
+    }
+    let o = host.run(Prog::Systemctl, &["enable", "postgresql.service"]).map_err(io("systemctl"))?;
+    if !o.ok {
+        return Err(format!("enable postgresql failed: {}", first_line(&o.stderr)));
+    }
+    let o = host.run(Prog::Systemctl, &["restart", "postgresql.service"]).map_err(io("systemctl"))?;
+    if !o.ok {
+        return Err(format!("starting PostgreSQL failed: {}", first_line(&o.stderr)));
+    }
+    Ok("PostgreSQL is installed, listens on 127.0.0.1 only, and is tuned for this server's RAM.".into())
+}
+
+pub fn create(host: &dyn Host, paths: &Paths, name: &str, password: &str) -> R<String> {
+    check(name)?;
+    db::db_password(password).map_err(|e| e.to_string())?;
+    require_running(host, paths)?;
+    let exists = sql(host, &format!("SELECT count(*) FROM pg_database WHERE datname = {} UNION ALL SELECT count(*) FROM pg_roles WHERE rolname = {};", lit(name), lit(name)))?;
+    if exists.lines().any(|l| l.trim() != "0") {
+        return Err(format!("database or user {name} already exists"));
+    }
+    let r = sql(host, &format!("CREATE ROLE {u} LOGIN PASSWORD {p} CONNECTION LIMIT 20;", u = ident(name), p = lit(password))).and_then(|_| {
+        sql(host, &format!("CREATE DATABASE {d} OWNER {u} ENCODING 'UTF8' TEMPLATE template0;\nREVOKE ALL ON DATABASE {d} FROM PUBLIC;", d = ident(name), u = ident(name)))
+    });
+    r.inspect_err(|_| {
+        let _ = sql(host, &format!("DROP DATABASE IF EXISTS {}; DROP ROLE IF EXISTS {};", ident(name), ident(name)));
+    })?;
+    Ok(format!("Database {name} created. User {name} can use only this database."))
+}
+
+pub fn set_password(host: &dyn Host, paths: &Paths, name: &str, password: &str) -> R<String> {
+    check(name)?;
+    db::db_password(password).map_err(|e| e.to_string())?;
+    require_running(host, paths)?;
+    sql(host, &format!("ALTER ROLE {} PASSWORD {};", ident(name), lit(password)))?;
+    Ok("Password changed. Update it in your app's settings too.".into())
+}
+
+pub fn list(host: &dyn Host) -> R<Vec<DbInfo>> {
+    let out = sql(host, "SELECT datname, pg_database_size(datname) FROM pg_database WHERE datname LIKE 'sa\\_%' ORDER BY datname;");
+    let Ok(out) = out else { return Ok(vec![]) };
+    let mut v = Vec::new();
+    for l in out.lines() {
+        let f: Vec<&str> = l.split('|').collect();
+        let Some(name) = f.first() else { continue };
+        if check(name).is_err() {
+            continue;
+        }
+        let tables = sql_in(host, name, "SELECT count(*) FROM pg_stat_user_tables;").ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0);
+        v.push(DbInfo { name: name.to_string(), size_bytes: f.get(1).and_then(|s| s.parse().ok()).unwrap_or(0), tables });
+    }
+    Ok(v)
+}
+
+pub fn tables(host: &dyn Host, paths: &Paths, name: &str) -> R<Vec<TableInfo>> {
+    check(name)?;
+    require_running(host, paths)?;
+    let out = sql_in(
+        host,
+        name,
+        "SELECT relname, n_live_tup, pg_total_relation_size(relid), 'PostgreSQL' FROM pg_stat_user_tables ORDER BY relname LIMIT 2000;",
+    )?;
+    Ok(out
+        .lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split('|').collect();
+            Some(TableInfo { name: f.first()?.to_string(), rows: f.get(1)?.parse().unwrap_or(0), size_bytes: f.get(2)?.parse().unwrap_or(0), engine: f.get(3).unwrap_or(&"").to_string() })
+        })
+        .collect())
+}
+
+/// pg_dump into `out_gz` (.sql.gz), plain SQL without owners so it loads into any role.
+fn dump(host: &dyn Host, name: &str, out_gz: &Path) -> R<u64> {
+    let raw = out_gz.with_extension("");
+    let o = host
+        .run_io(
+            Prog::Setpriv,
+            &["--reuid=postgres", "--regid=postgres", "--init-groups", "--no-new-privs", PG_DUMP, "--no-owner", "--no-privileges", "-d", name],
+            Input::None,
+            Some(&raw),
+        )
+        .map_err(io("pg_dump"))?;
+    if !o.ok {
+        let _ = fs::remove_file(&raw);
+        return Err(format!("dump failed: {}", first_line(&o.stderr)));
+    }
+    let _ = fs::set_permissions(&raw, fs::Permissions::from_mode(0o600));
+    let _ = fs::remove_file(out_gz);
+    let raw_s = raw.to_string_lossy().into_owned();
+    let o = host.run(Prog::Gzip, &["-f", "-6", &raw_s]).map_err(io("gzip"))?;
+    if !o.ok {
+        let _ = fs::remove_file(&raw);
+        return Err(format!("compress failed: {}", first_line(&o.stderr)));
+    }
+    Ok(fs::metadata(out_gz).map(|m| m.len()).unwrap_or(0))
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+fn backup_dump(host: &dyn Host, paths: &Paths, name: &str, reason: &str) -> R<PathBuf> {
+    let dir = paths.backups.join(db::STANDALONE);
+    fs::create_dir_all(&dir).map_err(io("backup dir"))?;
+    let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+    let f = dir.join(format!("db-{name}-{}-{reason}.sql.gz", sites::stamp(now())));
+    dump(host, name, &f)?;
+    Ok(f)
+}
+
+pub fn drop(host: &dyn Host, paths: &Paths, name: &str) -> R<String> {
+    check(name)?;
+    require_running(host, paths)?;
+    let f = backup_dump(host, paths, name, "predelete")?;
+    sql(host, &format!("DROP DATABASE IF EXISTS {} WITH (FORCE);\nDROP ROLE IF EXISTS {};", ident(name), ident(name)))?;
+    Ok(format!("Database {name} deleted. A dump was kept: {}", f.display()))
+}
+
+pub fn export(host: &dyn Host, paths: &Paths, name: &str) -> R<(String, u64)> {
+    check(name)?;
+    require_running(host, paths)?;
+    let meta = fs::metadata(&paths.uploads).map_err(io("uploads folder"))?;
+    let file = format!("export-{}.sql.gz", random_hex(16));
+    let out = paths.uploads.join(&file);
+    let size = dump(host, name, &out)?;
+    host.chown(&out, meta.uid(), meta.gid()).map_err(io("chown"))?;
+    Ok((file, size))
+}
+
+pub fn import(host: &dyn Host, paths: &Paths, name: &str, password: &str, upload: &str) -> R<String> {
+    check(name)?;
+    db::db_password(password).map_err(|e| e.to_string())?;
+    if upload.len() != 64 || !upload.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) {
+        return Err("invalid upload id".into());
+    }
+    require_running(host, paths)?;
+    let src = paths.uploads.join(format!("{upload}.import"));
+    let result = (|| -> R<String> {
+        let mut f = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(&src).map_err(|_| "upload not found".to_string())?;
+        if !f.metadata().map(|m| m.is_file()).unwrap_or(false) {
+            return Err("upload not found".into());
+        }
+        let mut magic = [0u8; 2];
+        let n = f.read(&mut magic).unwrap_or(0);
+        let saved = backup_dump(host, paths, name, "preimport")?;
+
+        // `nobody` runs the import: it may enter this folder (random name, not listable) and read the files in it
+        let work = std::env::temp_dir().join(format!("np-pgimport-{}", random_hex(12)));
+        fs::create_dir(&work).map_err(io("work dir"))?;
+        fs::set_permissions(&work, fs::Permissions::from_mode(0o711)).map_err(io("work dir"))?;
+        let r = (|| -> R<String> {
+            let sql_file = work.join("import.sql");
+            if n == 2 && magic == [0x1f, 0x8b] {
+                let o = host.run_io(Prog::Gzip, &["-dc"], Input::File(&src), Some(&sql_file)).map_err(io("gzip"))?;
+                if !o.ok {
+                    return Err(format!("not a valid .sql.gz file: {}", first_line(&o.stderr)));
+                }
+            } else {
+                fs::copy(&src, &sql_file).map_err(io("copy"))?;
+            }
+            fs::set_permissions(&sql_file, fs::Permissions::from_mode(0o644)).map_err(io("sql file"))?;
+            // the password goes in a file only `nobody` can read, never on the command line
+            let pgpass = work.join("pgpass");
+            sites::write_atomic(&pgpass, &format!("127.0.0.1:5432:{name}:{name}:{password}\n"), 0o600)?;
+            let (uid, gid) = host.user_ids("nobody").ok_or("user nobody not found")?;
+            host.chown(&pgpass, uid, gid).map_err(io("chown"))?;
+            let conninfo = format!("host=127.0.0.1 port=5432 dbname={name} user={name} passfile={}", pgpass.display());
+            let file_arg = sql_file.to_string_lossy().into_owned();
+            let o = host
+                .run_io(
+                    Prog::Setpriv,
+                    &["--reuid=nobody", "--regid=nogroup", "--clear-groups", "--no-new-privs", PSQL, "-X", "-q", "-1", "-v", "ON_ERROR_STOP=1", "-f", &file_arg, &conninfo],
+                    Input::None,
+                    None,
+                )
+                .map_err(io("psql"))?;
+            if !o.ok {
+                return Err(format!("import failed: {}. Nothing was changed; the dump from before is {}", first_line(&o.stderr), saved.display()));
+            }
+            Ok(format!("Imported into {name}. A dump from before the import was saved to {}.", saved.display()))
+        })();
+        let _ = fs::remove_dir_all(&work);
+        r
+    })();
+    let _ = fs::remove_file(&src);
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn literals_and_sizes() {
+        assert_eq!(lit("a'b"), "'a''b'");
+        assert_eq!(lit("a\\b"), "'a\\b'");
+        assert_eq!(shared_buffers_mb(1000), 64);
+        assert_eq!(shared_buffers_mb(8000), 512);
+        assert!(conf_text(2048).contains("listen_addresses = '127.0.0.1'"));
+    }
+}

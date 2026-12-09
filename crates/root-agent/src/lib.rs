@@ -9,6 +9,7 @@ pub mod apps;
 pub mod clone;
 pub mod components;
 pub mod databases;
+pub mod postgres;
 pub mod files;
 pub mod fsops;
 pub mod host;
@@ -167,6 +168,26 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
             let a = agent.clone();
             blocking(move || AgentResponse::DbServer { server: databases::server_status(a.host.as_ref()) }).await
         }
+        AgentCommand::PgServerStatus => {
+            let a = agent.clone();
+            blocking(move || AgentResponse::DbServer { server: postgres::server_status(a.host.as_ref(), &a.paths) }).await
+        }
+        AgentCommand::PgList => {
+            let a = agent.clone();
+            blocking(move || match postgres::list(a.host.as_ref()) {
+                Ok(dbs) => AgentResponse::Databases { dbs },
+                Err(message) => AgentResponse::Error { message },
+            })
+            .await
+        }
+        AgentCommand::PgTables { db } => {
+            let a = agent.clone();
+            blocking(move || match postgres::tables(a.host.as_ref(), &a.paths, &db) {
+                Ok(tables) => AgentResponse::Tables { tables },
+                Err(message) => AgentResponse::Error { message },
+            })
+            .await
+        }
         AgentCommand::ListDatabases { site } => {
             let a = agent.clone();
             blocking(move || match databases::list(a.host.as_ref(), &a.paths, &site) {
@@ -323,6 +344,15 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
                     AgentCommand::SetEnv { name, vars } => done(apps::set_env(h, p, &name, &vars)),
                     AgentCommand::InstallNode { version } => done(apps::install_node(h, p, version, None)),
                     AgentCommand::InstallMariadb => done(databases::install_mariadb(h, p)),
+                    AgentCommand::InstallPostgres => done(postgres::install(h, p)),
+                    AgentCommand::PgCreate { db, password } => done(postgres::create(h, p, &db, &password)),
+                    AgentCommand::PgDrop { db } => done(postgres::drop(h, p, &db)),
+                    AgentCommand::PgSetPassword { db, password } => done(postgres::set_password(h, p, &db, &password)),
+                    AgentCommand::PgExport { db } => match postgres::export(h, p, &db) {
+                        Ok((file, size)) => AgentResponse::File { file, size },
+                        Err(message) => AgentResponse::Error { message },
+                    },
+                    AgentCommand::PgImport { db, password, upload } => done(postgres::import(h, p, &db, &password, &upload)),
                     AgentCommand::CreateDatabase { site, db, password } => done(databases::create(h, p, &site, &db, &password)),
                     AgentCommand::DropDatabase { site, db } => done(databases::drop(h, p, &site, &db)),
                     AgentCommand::SetDbPassword { site, db, password } => done(databases::set_password(h, p, &site, &db, &password)),

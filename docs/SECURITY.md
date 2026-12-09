@@ -261,3 +261,7 @@ backups are cleaned of device files and setuid bits.
 - One-click installs from the Services page run fixed package lists only;
   OpenLiteSpeed's repository script is fetched over https (same trust as
   install.sh).
+
+## Database imports
+- MariaDB: the import and restore clients run with `--sandbox`, so a dump cannot run shell commands or read files.
+- PostgreSQL: psql cannot be sandboxed. Imports run as `nobody` (no privileges, `--no-new-privs`) logged in as the database's own role, in a single transaction. A malicious dump can at most run commands as `nobody`. Import only dumps you trust.

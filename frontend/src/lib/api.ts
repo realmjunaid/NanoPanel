@@ -122,7 +122,7 @@ export interface Backup { file: string; size: number; created_at: number; reason
 
 // Phase 6: MariaDB and WordPress
 export interface DbServer { installed: boolean; running: boolean; version: string | null }
-export interface DbView { site: string; standalone?: boolean; connected_to?: string | null; name: string; user: string; size_bytes: number; tables: number; created_at: number }
+export interface DbView { site: string; engine?: "mysql" | "postgres"; standalone?: boolean; connected_to?: string | null; name: string; user: string; size_bytes: number; tables: number; created_at: number }
 export interface DbCreated { name: string; user: string; password: string; host: string; port?: number; url?: string }
 export interface TableInfo { name: string; rows: number; size_bytes: number; engine: string }
 export type WpAction =
