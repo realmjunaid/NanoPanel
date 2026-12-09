@@ -66,6 +66,7 @@ pub fn router(st: AppState) -> Router {
         .route("/settings/panel-domain/ssl", post(cfg::issue_panel_ssl))
         .route("/server/webstack", get(sites::webstack))
         .route("/server/components/install", post(routes::system::install_component))
+        .route("/server/components/uninstall", post(routes::system::uninstall_component))
         .route("/sites", get(sites::list).post(sites::create))
         .route("/folders", get(routes::folders::list).post(routes::folders::create))
         .route("/folders/{name}", axum::routing::put(routes::folders::update).delete(routes::folders::delete))

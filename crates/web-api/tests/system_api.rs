@@ -109,8 +109,11 @@ async fn server_page_routes() {
     assert_eq!(s, StatusCode::OK, "{v}");
     let (s, _) = t.call("POST", "/api/server/services/sshd/restart", None).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
-    let (s, _) = t.call("POST", "/api/server/services/nginx/stop", None).await;
+    let (s, _) = t.call("POST", "/api/server/services/nginx/kill", None).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
+    // stop exists now, but never for Nginx
+    let (s, _) = t.call("POST", "/api/server/services/nginx/stop", None).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
     let (s, _) = t.call("POST", "/api/server/services/nano_panel/restart", None).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
 
@@ -119,4 +122,49 @@ async fn server_page_routes() {
     for a in ["server.firewall", "server.swap", "server.fail2ban", "server.unban", "server.auto_updates", "server.journal", "server.service"] {
         assert!(text.contains(a), "missing {a}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn uninstall_blocked_while_in_use() {
+    let mut t = T::new().await;
+    let now = 1_700_000_000i64;
+    sqlx::query("INSERT INTO sites (name, display_name, kind, php_version, created_at, updated_at) VALUES ('alhadi', 'Al hadi', 'wordpress', '8.3', ?, ?)")
+        .bind(now)
+        .bind(now)
+        .execute(&t.st.db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO sites (name, display_name, kind, created_at, updated_at, app_json) VALUES ('shopapi', 'Shop API', 'node', ?, ?, ?)")
+        .bind(now)
+        .bind(now)
+        .bind(r#"{"node":"22","install_cmd":"","build_cmd":"","start_cmd":"node a.js","port_a":3001,"port_b":3002,"health_path":"/"}"#)
+        .execute(&t.st.db)
+        .await
+        .unwrap();
+    for (c, who) in [
+        (json!({"component": "php", "version": "8.3"}), "alhadi"),
+        (json!({"component": "openlitespeed"}), "alhadi"),
+        (json!({"component": "node", "version": "22"}), "shopapi"),
+    ] {
+        let (s, v) = t.call("POST", "/api/server/components/uninstall", Some(c.clone())).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{c} {v}");
+        let m = v["message"].as_str().unwrap();
+        assert!(m.contains("in use") && m.contains(who), "{m}");
+    }
+    // not used by anything: goes to the agent (the fake has nothing installed)
+    let (s, v) = t.call("POST", "/api/server/components/uninstall", Some(json!({"component": "php", "version": "8.2"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert!(v["message"].as_str().unwrap().contains("not installed"), "{v}");
+    // never offered: Nginx, MariaDB, python3 itself
+    for c in [json!({"component": "nginx"}), json!({"component": "mariadb"}), json!({"component": "python"})] {
+        let (s, _) = t.call("POST", "/api/server/components/uninstall", Some(c.clone())).await;
+        assert!(s.is_client_error(), "{c}");
+    }
+    // start/stop through the same service route
+    let (s, v) = t.call("POST", "/api/server/services/redis/stop", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, _) = t.call("POST", "/api/server/services/nginx/stop", None).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (_, v) = t.call("GET", "/api/audit", None).await;
+    assert!(v.to_string().contains("server.uninstall"), "{v}");
 }

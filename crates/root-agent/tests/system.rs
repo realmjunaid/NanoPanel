@@ -105,3 +105,30 @@ async fn site_logs_are_rotated_as_the_site_user() {
     sites::remove_site(h.as_ref(), &paths, "rot").unwrap();
     assert!(!f.exists());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn start_stop_only_for_optional_services() {
+    let (_d, a, h, _paths) = setup();
+    let ctl = |service, action| AgentCommand::ServiceControl { service, action };
+    // stop keeps it stopped after a reboot; start brings it back the same way
+    let m = msg(handle(ctl(ManagedService::OpenLiteSpeed, ServiceAction::Stop), &a).await);
+    assert!(m.contains("stopped"), "{m}");
+    let m = msg(handle(ctl(ManagedService::Redis, ServiceAction::Start), &a).await);
+    assert!(m.contains("started"), "{m}");
+    msg(handle(ctl(ManagedService::Fail2ban, ServiceAction::Stop), &a).await);
+    msg(handle(ctl(ManagedService::Postgresql, ServiceAction::Start), &a).await);
+    let calls = h.calls.lock().unwrap().clone();
+    for c in ["Systemctl disable --now lshttpd.service", "Systemctl enable --now redis-server.service", "Systemctl disable --now fail2ban.service", "Systemctl enable --now postgresql.service"] {
+        assert!(calls.iter().any(|x| x == c), "{c} missing: {calls:?}");
+    }
+    // the panel needs these: never stopped from here
+    h.calls.lock().unwrap().clear();
+    for s in [ManagedService::Nginx, ManagedService::Mariadb, ManagedService::NanoPanel] {
+        for act in [ServiceAction::Stop, ServiceAction::Start] {
+            let r = handle(ctl(s, act), &a).await;
+            assert!(matches!(&r, AgentResponse::Error { message } if message.contains("cannot be stopped or started here")), "{s:?} {r:?}");
+        }
+    }
+    assert!(h.calls.lock().unwrap().is_empty());
+    assert!(ManagedService::Redis.can_toggle() && !ManagedService::Nginx.can_toggle());
+}

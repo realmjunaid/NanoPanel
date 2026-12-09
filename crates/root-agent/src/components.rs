@@ -4,7 +4,7 @@
 
 use std::fs;
 
-use nanopanel_core::protocol::Component;
+use nanopanel_core::protocol::{Component, Removable};
 use nanopanel_core::site::PhpVersion;
 
 use crate::host::{Host, Prog};
@@ -181,9 +181,141 @@ pub fn install(host: &dyn Host, paths: &Paths, c: Component) -> R<String> {
     }
 }
 
+/// Purge the installed packages matching each dpkg glob. Err when none is installed.
+fn purge_matching(host: &dyn Host, globs: &[&str], what: &str) -> R<()> {
+    let mut pkgs: Vec<String> = globs.iter().flat_map(|g| pkg::installed(host, g)).collect();
+    pkgs.sort();
+    pkgs.dedup();
+    // never take Python itself: Ubuntu needs it
+    pkgs.retain(|p| p != "python3" && !p.starts_with("python3.") || p.ends_with("-venv"));
+    if pkgs.is_empty() {
+        return Err(format!("{what} is not installed."));
+    }
+    pkg::purge(host, &pkgs, what)
+}
+
+/// Remove server software. The web panel has already checked that nothing
+/// uses it; this only does the removal.
+pub fn uninstall(host: &dyn Host, paths: &Paths, c: Removable) -> R<String> {
+    let what = c.label();
+    match c {
+        Removable::OpenLiteSpeed => {
+            let _ = host.run(Prog::Lswsctrl, &["stop"]);
+            purge_matching(host, &["openlitespeed", "lsphp*"], &what)?;
+            let _ = fs::remove_dir_all(&paths.ols_root);
+            pkg::remove_sources_named(paths, "lst_");
+            Ok("OpenLiteSpeed and every PHP version were removed from the server.".into())
+        }
+        Removable::Php { version } => {
+            purge_matching(host, &[&format!("{}*", version.lsphp())], &what)?;
+            Ok(format!("{what} was removed from the server."))
+        }
+        Removable::Node { version } => {
+            let dir = paths.runtimes.join(version.dir_name());
+            if !dir.join("bin/node").exists() {
+                return Err(format!("{what} is not installed."));
+            }
+            fs::remove_dir_all(&dir).map_err(|e| format!("removing {}: {e}", dir.display()))?;
+            Ok(format!("{what} was removed from the server."))
+        }
+        Removable::PythonTools => {
+            purge_matching(host, &["python3-venv", "python3-pip", "python3.*-venv"], &what)?;
+            Ok("Python's venv and pip were removed. Python 3 itself stays: Ubuntu needs it.".into())
+        }
+        Removable::Postgresql => {
+            let dump = crate::postgres::dump_everything(host, paths)?;
+            let _ = host.run(Prog::Systemctl, &["disable", "--now", "postgresql.service"]);
+            purge_matching(host, &["postgresql*"], &what)?;
+            let _ = fs::remove_dir_all(&paths.pg_conf);
+            let _ = fs::remove_dir_all(&paths.pg_data);
+            Ok(format!("PostgreSQL was removed from the server. A backup of every database was kept: {}", dump.display()))
+        }
+        Removable::Redis => {
+            let _ = host.run(Prog::Systemctl, &["disable", "--now", "redis-server.service"]);
+            purge_matching(host, &["redis-server", "redis-tools", "redis"], &what)?;
+            let _ = fs::remove_dir_all(paths.etc.join("redis"));
+            Ok("Redis was removed from the server.".into())
+        }
+        Removable::Fail2ban => {
+            let _ = host.run(Prog::Systemctl, &["disable", "--now", "fail2ban.service"]);
+            purge_matching(host, &["fail2ban"], &what)?;
+            let f = paths.etc.join("fail2ban");
+            for x in ["jail.d/nanopanel.local", "filter.d/nanopanel.conf", "filter.d/nanopanel-wordpress.conf"] {
+                let _ = fs::remove_file(f.join(x));
+            }
+            Ok("Fail2ban was removed from the server.".into())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{temp_paths, FakeHost};
+
+    fn purged(h: &FakeHost) -> Vec<String> {
+        h.calls.lock().unwrap().iter().filter(|c| c.starts_with("AptGet purge")).cloned().collect()
+    }
+
+    #[test]
+    fn uninstall_removes_only_what_was_asked() {
+        let d = tempfile::tempdir().unwrap();
+        let paths = temp_paths(d.path(), true);
+        let h = FakeHost::with_paths(true, &paths);
+        *h.packages.lock().unwrap() = ["openlitespeed", "lsphp83", "lsphp83-common", "lsphp83-mysql", "lsphp82", "lsphp82-common", "python3", "python3.12", "python3-venv", "python3.12-venv", "python3-pip", "redis-server", "redis-tools", "fail2ban", "nginx", "mariadb-server"]
+            .map(String::from)
+            .to_vec();
+
+        // one PHP version
+        uninstall(&h, &paths, Removable::Php { version: PhpVersion::Php83 }).unwrap();
+        assert_eq!(purged(&h), vec!["AptGet purge -y -q lsphp83 lsphp83-common lsphp83-mysql"]);
+        assert!(uninstall(&h, &paths, Removable::Php { version: PhpVersion::Php83 }).unwrap_err().contains("not installed"));
+
+        // Python: venv and pip only, never python3
+        h.calls.lock().unwrap().clear();
+        uninstall(&h, &paths, Removable::PythonTools).unwrap();
+        let p = purged(&h);
+        assert_eq!(p, vec!["AptGet purge -y -q python3-pip python3-venv python3.12-venv"], "{p:?}");
+        assert!(h.packages.lock().unwrap().contains(&"python3".to_string()));
+
+        // OpenLiteSpeed takes every PHP version and its repository with it
+        let lists = paths.etc.join("apt/sources.list.d");
+        fs::create_dir_all(&lists).unwrap();
+        fs::write(lists.join("lst_debian_repo.list"), "deb x").unwrap();
+        fs::write(lists.join("ubuntu.list"), "deb y").unwrap();
+        h.calls.lock().unwrap().clear();
+        uninstall(&h, &paths, Removable::OpenLiteSpeed).unwrap();
+        assert_eq!(purged(&h), vec!["AptGet purge -y -q lsphp82 lsphp82-common openlitespeed"]);
+        assert!(!paths.ols_root.exists());
+        assert!(!lists.join("lst_debian_repo.list").exists() && lists.join("ubuntu.list").exists());
+
+        // Redis and Fail2ban
+        uninstall(&h, &paths, Removable::Redis).unwrap();
+        uninstall(&h, &paths, Removable::Fail2ban).unwrap();
+        let left = h.packages.lock().unwrap().clone();
+        assert_eq!(left, vec!["python3", "python3.12", "nginx", "mariadb-server"]);
+
+        // Node.js: only that version's folder
+        for v in ["node-22", "node-20"] {
+            fs::create_dir_all(paths.runtimes.join(v).join("bin")).unwrap();
+            fs::write(paths.runtimes.join(v).join("bin/node"), "").unwrap();
+        }
+        uninstall(&h, &paths, Removable::Node { version: nanopanel_core::app::NodeVersion::V22 }).unwrap();
+        assert!(!paths.runtimes.join("node-22").exists() && paths.runtimes.join("node-20").exists());
+        assert!(uninstall(&h, &paths, Removable::Node { version: nanopanel_core::app::NodeVersion::V18 }).is_err());
+    }
+
+    #[test]
+    fn postgresql_is_not_removed_without_a_backup() {
+        let d = tempfile::tempdir().unwrap();
+        let paths = temp_paths(d.path(), false);
+        let h = FakeHost::with_paths(false, &paths);
+        *h.packages.lock().unwrap() = vec!["postgresql-16".into(), "postgresql-common".into()];
+        *h.pg_dumpall_fails.lock().unwrap() = true;
+        assert!(uninstall(&h, &paths, Removable::Postgresql).is_err());
+        assert!(purged(&h).is_empty(), "nothing removed without a backup");
+        assert_eq!(h.packages.lock().unwrap().len(), 2);
+    }
 
     const STOCK: &str = "serverName                lsws\nuser                      nobody\n\naccessControl  {\n  allow                   ALL\n}\n\nlistener Default{\n  address                 *:8088\n  secure                  0\n}\n\nvirtualhost Example{\n  vhRoot                  Example/\n}\n\nlistener np_local {\n  address 127.0.0.1:8088\n}\n";
 

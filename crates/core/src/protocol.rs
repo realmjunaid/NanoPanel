@@ -27,16 +27,26 @@ pub enum ManagedService {
     Mariadb,
     Postgresql,
     NanoPanel,
+    Redis,
+    Fail2ban,
 }
 
 impl ManagedService {
-    pub const ALL: [ManagedService; 5] = [
+    pub const ALL: [ManagedService; 7] = [
         ManagedService::Nginx,
         ManagedService::OpenLiteSpeed,
         ManagedService::Mariadb,
         ManagedService::Postgresql,
         ManagedService::NanoPanel,
+        ManagedService::Redis,
+        ManagedService::Fail2ban,
     ];
+
+    /// May be stopped and started from the Services page. Nginx, MariaDB and
+    /// the panel itself are needed by everything else.
+    pub fn can_toggle(self) -> bool {
+        matches!(self, ManagedService::OpenLiteSpeed | ManagedService::Postgresql | ManagedService::Redis | ManagedService::Fail2ban)
+    }
 
     /// The systemd unit name. Fixed strings only.
     pub fn unit(self) -> &'static str {
@@ -46,6 +56,8 @@ impl ManagedService {
             ManagedService::Mariadb => "mariadb.service",
             ManagedService::Postgresql => "postgresql.service",
             ManagedService::NanoPanel => "nanopanel.service",
+            ManagedService::Redis => "redis-server.service",
+            ManagedService::Fail2ban => "fail2ban.service",
         }
     }
 
@@ -56,6 +68,8 @@ impl ManagedService {
             ManagedService::Mariadb => "MariaDB",
             ManagedService::Postgresql => "PostgreSQL",
             ManagedService::NanoPanel => "NanoPanel",
+            ManagedService::Redis => "Redis",
+            ManagedService::Fail2ban => "Fail2ban",
         }
     }
 }
@@ -215,6 +229,9 @@ pub enum AgentCommand {
     WpLogin { name: String, user: String, token_hash: String },
     /// One-click install of a server component (Services page).
     InstallComponent { component: Component },
+    /// Remove server software (Services page). The panel checks first that
+    /// no project or database uses it.
+    UninstallComponent { component: Removable },
     /// Admin sign-in / password reset for Laravel, Node and Python projects.
     AppAdmin { name: String, action: crate::admin::AdminAction },
     /// File manager, as the site user, below the site's home.
@@ -357,6 +374,37 @@ pub enum Component {
     Node { version: NodeVersion },
 }
 
+/// Server software the Services page can remove. Nginx, MariaDB and the
+/// panel are not here on purpose, and neither is python3 itself (Ubuntu needs it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "component", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Removable {
+    /// OpenLiteSpeed and every PHP version with it.
+    #[serde(rename = "openlitespeed")]
+    OpenLiteSpeed,
+    Php { version: PhpVersion },
+    Node { version: crate::app::NodeVersion },
+    /// python3-venv and python3-pip (never python3).
+    PythonTools,
+    Postgresql,
+    Redis,
+    Fail2ban,
+}
+
+impl Removable {
+    pub fn label(self) -> String {
+        match self {
+            Removable::OpenLiteSpeed => "OpenLiteSpeed".into(),
+            Removable::Php { version } => format!("PHP {}", version.label()),
+            Removable::Node { version } => format!("Node.js {}", version.major()),
+            Removable::PythonTools => "Python venv and pip".into(),
+            Removable::Postgresql => "PostgreSQL".into(),
+            Removable::Redis => "Redis".into(),
+            Removable::Fail2ban => "Fail2ban".into(),
+        }
+    }
+}
+
 impl AgentCommand {
     /// The command as JSON with every secret-looking value replaced by
     /// `***`, for the agent's log.
@@ -380,7 +428,7 @@ impl AgentCommand {
             AgentCommand::CreateDatabase { .. } | AgentCommand::SetDbPassword { .. } | AgentCommand::PgCreate { .. } | AgentCommand::PgSetPassword { .. } => 60,
             AgentCommand::InstallPostgres | AgentCommand::InstallMariadb | AgentCommand::InstallWordPress { .. } | AgentCommand::WpCli { .. } => 900,
             AgentCommand::WpLogin { .. } | AgentCommand::AppAdmin { .. } => 660,
-            AgentCommand::InstallComponent { .. } => 1800,
+            AgentCommand::InstallComponent { .. } | AgentCommand::UninstallComponent { .. } => 1800,
             AgentCommand::DropDatabase { .. } | AgentCommand::ExportDatabase { .. } | AgentCommand::ImportDatabase { .. }
             | AgentCommand::PgDrop { .. } | AgentCommand::PgExport { .. } | AgentCommand::PgImport { .. } => 3600,
             AgentCommand::IssueCert { .. } | AgentCommand::IssuePanelCert { .. } | AgentCommand::InstallNode { .. } => 300,

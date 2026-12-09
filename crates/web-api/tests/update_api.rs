@@ -127,9 +127,8 @@ async fn update_flow() {
     let (s, v) = t.call("POST", "/api/update/check", None).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["available"]["version"], "9.9.9");
-    let (s, _) = t.call("POST", "/api/update/apply", Some(json!({"password": "wrong password"}))).await;
-    assert_eq!(s, StatusCode::FORBIDDEN);
-    let (s, v) = t.call("POST", "/api/update/apply", Some(json!({"password": "a very long password"}))).await;
+    // the owner confirms in a dialog; no password is asked for
+    let (s, v) = t.call("POST", "/api/update/apply", None).await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
     assert!(v["message"].as_str().unwrap().contains("checksum mismatch"), "{v}");
     assert_eq!(std::fs::read(t.paths.bin_dir.join("nanopanel")).unwrap(), b"\x7fELF old");
@@ -137,7 +136,7 @@ async fn update_flow() {
     // the real one
     let srv = release_server(json!({"version": "9.9.9", "url": "np.tar.gz", "sha256": sha(&good), "notes": "Faster."}), good.clone()).await;
     t.call("PUT", "/api/update/source", Some(json!({"url": format!("{srv}/latest.json")}))).await;
-    let (s, v) = t.call("POST", "/api/update/apply", Some(json!({"password": "a very long password"}))).await;
+    let (s, v) = t.call("POST", "/api/update/apply", None).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert!(v["message"].as_str().unwrap().contains("Installed 9.9.9"), "{v}");
     assert_eq!(std::fs::read(t.paths.bin_dir.join("nanopanel")).unwrap(), b"\x7fELF new panel");
@@ -148,7 +147,7 @@ async fn update_flow() {
     let (_, v) = t.call("GET", "/api/backups/panel", None).await;
     assert!(v["local"].as_array().is_some_and(|a| !a.is_empty()), "{v}");
 
-    let (s, v) = t.call("POST", "/api/update/rollback", Some(json!({"password": "a very long password"}))).await;
+    let (s, v) = t.call("POST", "/api/update/rollback", None).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(std::fs::read(t.paths.bin_dir.join("nanopanel")).unwrap(), b"\x7fELF old");
 

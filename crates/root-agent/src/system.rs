@@ -299,16 +299,24 @@ pub fn set_journal(host: &dyn Host, paths: &Paths, max_mb: u32, vacuum: bool) ->
 // ---------------- services ----------------
 
 pub fn service_control(host: &dyn Host, service: ManagedService, action: ServiceAction) -> R<String> {
+    let unit = service.unit();
+    if matches!(action, ServiceAction::Start | ServiceAction::Stop) {
+        if !service.can_toggle() {
+            return Err(format!("{} cannot be stopped or started here: the panel needs it.", service.label()));
+        }
+        let (verb, done) = if action == ServiceAction::Start { ("enable", "started") } else { ("disable", "stopped") };
+        run_ok(host, Prog::Systemctl, &[verb, "--now", unit], verb)?;
+        return Ok(format!("{} {done}.", service.label()));
+    }
     if service == ManagedService::NanoPanel {
         return Err("Restart the panel over SSH: sudo systemctl restart nanopanel".into());
     }
-    let unit = service.unit();
     if service == ManagedService::Nginx {
         run_ok(host, Prog::Nginx, &["-t"], "nginx config test")?;
     }
     let verb = match action {
-        ServiceAction::Restart => "restart",
         ServiceAction::Reload => "reload",
+        _ => "restart",
     };
     run_ok(host, Prog::Systemctl, &[verb, unit], verb)?;
     Ok(format!("{} {}ed.", service.label(), if verb == "restart" { "restart" } else { "reload" }))

@@ -47,7 +47,7 @@ test("self-update: check, checksum, install, go back", async ({ page }, info) =>
     // the checksum does not match: nothing is installed
     await card.getByRole("button", { name: "Update to 9.9.9" }).click();
     let dlg = page.getByRole("dialog");
-    await dlg.getByLabel("Your password").fill(PASS);
+    await expect(dlg.getByLabel("Your password")).toHaveCount(0);
     await dlg.getByRole("button", { name: "Update now" }).click();
     await expect(dlg.getByRole("alert")).toContainText("checksum mismatch");
     await dlg.getByRole("button", { name: "Cancel" }).click();
@@ -57,7 +57,7 @@ test("self-update: check, checksum, install, go back", async ({ page }, info) =>
     sha = createHash("sha256").update(archive).digest("hex");
     await card.getByRole("button", { name: "Update to 9.9.9" }).click();
     dlg = page.getByRole("dialog");
-    await dlg.getByLabel("Your password").fill(PASS);
+    await expect(dlg.getByLabel("Your password")).toHaveCount(0);
     await dlg.getByRole("button", { name: "Update now" }).click();
     await expect(page.getByText(/Installed 9\.9\.9/)).toBeVisible();
     expect(readFileSync(`${SYS}/bin/nanopanel`, "utf8")).toContain("new panel");
@@ -66,7 +66,7 @@ test("self-update: check, checksum, install, go back", async ({ page }, info) =>
     // go back
     await card.getByRole("button", { name: /Go back to/ }).click();
     dlg = page.getByRole("dialog");
-    await dlg.getByLabel("Your password").fill(PASS);
+    await expect(dlg.getByLabel("Your password")).toHaveCount(0);
     await dlg.getByRole("button", { name: "Go back" }).click();
     await expect(card).toContainText("as asked");
     expect(readFileSync(`${SYS}/bin/nanopanel`, "utf8")).toContain("old panel");

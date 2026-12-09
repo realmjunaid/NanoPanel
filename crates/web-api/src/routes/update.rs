@@ -153,21 +153,6 @@ pub async fn check(State(st): State<AppState>, _u: AuthUser) -> ApiResult<Json<U
     Ok(Json(view(&st).await))
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PasswordReq {
-    pub password: String,
-}
-
-async fn check_password(st: &AppState, user: &AuthUser, pw: &str, action: &str) -> ApiResult<()> {
-    let (hash,): (String,) = sqlx::query_as("SELECT password_hash FROM users WHERE id = ?").bind(user.user_id).fetch_one(&st.db).await?;
-    if !crate::auth::verify_password(pw, &hash) {
-        audit::record(&st.db, Entry { actor: &user.username, action, target: "", ip: &user.ip, ok: false, detail: "wrong password" }).await;
-        return Err(ApiError::forbidden("Wrong password."));
-    }
-    Ok(())
-}
-
 /// Download to `<uploads>/<id>.update`, returning the id and the SHA-256.
 async fn download(st: &AppState, url: &str) -> Result<(String, String, UploadGuard), String> {
     let dir = st.cfg.uploads();
@@ -194,8 +179,8 @@ async fn download(st: &AppState, url: &str) -> Result<(String, String, UploadGua
     Ok((id, hex::encode(h.finalize()), guard))
 }
 
-pub async fn apply(State(st): State<AppState>, user: AuthUser, Json(req): Json<PasswordReq>) -> ApiResult<Json<serde_json::Value>> {
-    check_password(&st, &user, &req.password, "update.apply").await?;
+/// Start the update. The owner confirms in a dialog (no password, by choice).
+pub async fn apply(State(st): State<AppState>, user: AuthUser) -> ApiResult<Json<serde_json::Value>> {
     let url = source(&st).await.ok_or_else(|| ApiError::bad_request("Set where updates come from first."))?;
     // always the newest manifest, never a stale one
     let c = check_now(&st).await.ok_or_else(|| ApiError::bad_request("Set where updates come from first."))?;
@@ -236,8 +221,7 @@ pub async fn apply(State(st): State<AppState>, user: AuthUser, Json(req): Json<P
     Ok(Json(serde_json::json!({ "message": message, "version": m.version })))
 }
 
-pub async fn rollback(State(st): State<AppState>, user: AuthUser, Json(req): Json<PasswordReq>) -> ApiResult<Json<serde_json::Value>> {
-    check_password(&st, &user, &req.password, "update.rollback").await?;
+pub async fn rollback(State(st): State<AppState>, user: AuthUser) -> ApiResult<Json<serde_json::Value>> {
     let r = call_api(&st.cfg.agent_socket, &AgentCommand::RollbackUpdate).await;
     audit::record(&st.db, Entry { actor: &user.username, action: "update.rollback", target: "", ip: &user.ip, ok: r.is_ok(), detail: &format!("from {VERSION}") }).await;
     let message = match r? {

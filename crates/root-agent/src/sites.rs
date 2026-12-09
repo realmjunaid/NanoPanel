@@ -44,6 +44,8 @@ pub struct Paths {
     pub update_dir: PathBuf,
     /// /proc/net (tcp, tcp6): which ports are listening.
     pub proc_net: PathBuf,
+    /// PostgreSQL data (/var/lib/postgresql).
+    pub pg_data: PathBuf,
 }
 
 impl Paths {
@@ -71,6 +73,7 @@ impl Paths {
             bin_dir: "/usr/local/bin".into(),
             update_dir: "/opt/nanopanel/update".into(),
             proc_net: "/proc/net".into(),
+            pg_data: "/var/lib/postgresql".into(),
         }
     }
     fn nginx_conf(&self, name: &str) -> PathBuf {

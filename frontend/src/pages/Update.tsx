@@ -6,22 +6,20 @@ import { api, type UpdateView } from "../lib/api";
 import { Badge, Button, Card, CardTitle, Dialog, ErrorBox, Field, Input, Skeleton, useToast } from "../components/ui";
 import { timeAgo } from "../lib/utils";
 
-function PasswordDialog({ open, title, text, action, onClose, onConfirm, loading, error }: {
-  open: boolean; title: string; text: string; action: string; onClose: () => void; onConfirm: (pw: string) => void; loading: boolean; error: unknown;
+function ConfirmDialog({ open, title, text, action, onClose, onConfirm, loading, error }: {
+  open: boolean; title: string; text: string; action: string; onClose: () => void; onConfirm: () => void; loading: boolean; error: unknown;
 }) {
-  const [pw, setPw] = useState("");
-  useEffect(() => { if (open) setPw(""); }, [open]);
   return (
-    <Dialog open={open} onClose={onClose} title={title}>
-      <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); onConfirm(pw); }}>
+    <Dialog open={open} onClose={() => !loading && onClose()} title={title}>
+      <div className="space-y-4">
         <p className="text-sm text-[var(--muted)]">{text}</p>
-        <Field label="Your password" htmlFor="upd-pw"><Input id="upd-pw" type="password" autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)} autoFocus /></Field>
+        {loading && <p className="text-sm text-[var(--muted)]" role="status">Working... keep this page open.</p>}
         {error ? <ErrorBox error={error} /> : null}
         <div className="flex justify-end gap-2">
-          <Button type="button" variant="secondary" onClick={onClose}>Cancel</Button>
-          <Button type="submit" loading={loading} disabled={!pw}>{action}</Button>
+          <Button type="button" variant="secondary" disabled={loading} onClick={onClose}>Cancel</Button>
+          <Button type="button" loading={loading} onClick={onConfirm}>{action}</Button>
         </div>
-      </form>
+      </div>
     </Dialog>
   );
 }
@@ -37,8 +35,8 @@ export function UpdateCard() {
   const saveSource = useMutation({ mutationFn: () => api.put<UpdateView>("/update/source", { url }), onSuccess: (v) => { set(v); toast("ok", "Update address saved."); } });
   const check = useMutation({ mutationFn: () => api.post<UpdateView>("/update/check"), onSuccess: set });
   const done = (r: { message: string }) => { setDlg(null); toast("ok", r.message); qc.invalidateQueries({ queryKey: ["update"] }); };
-  const apply = useMutation({ mutationFn: (password: string) => api.post<{ message: string }>("/update/apply", { password }), onSuccess: done });
-  const rollback = useMutation({ mutationFn: (password: string) => api.post<{ message: string }>("/update/rollback", { password }), onSuccess: done });
+  const apply = useMutation({ mutationFn: () => api.post<{ message: string }>("/update/apply"), onSuccess: done });
+  const rollback = useMutation({ mutationFn: () => api.post<{ message: string }>("/update/rollback"), onSuccess: done });
   const v = q.data;
   const last = v?.agent?.last;
   return (
@@ -75,11 +73,11 @@ export function UpdateCard() {
           {check.error && <ErrorBox error={check.error} />}
         </div>
       )}
-      <PasswordDialog open={dlg === "apply"} onClose={() => { setDlg(null); apply.reset(); }} title={`Update to ${v?.available?.version ?? ""}?`}
+      <ConfirmDialog open={dlg === "apply"} onClose={() => { setDlg(null); apply.reset(); }} title={`Update to ${v?.available?.version ?? ""}?`}
         text="The panel is backed up, the release is checked and installed, and the panel restarts. You may need to reload this page."
-        action="Update now" onConfirm={(pw) => apply.mutate(pw)} loading={apply.isPending} error={apply.error} />
-      <PasswordDialog open={dlg === "rollback"} onClose={() => { setDlg(null); rollback.reset(); }} title={`Go back to ${v?.agent?.previous ?? ""}?`}
-        text="The kept binaries are put back and the panel restarts." action="Go back" onConfirm={(pw) => rollback.mutate(pw)} loading={rollback.isPending} error={rollback.error} />
+        action="Update now" onConfirm={() => apply.mutate()} loading={apply.isPending} error={apply.error} />
+      <ConfirmDialog open={dlg === "rollback"} onClose={() => { setDlg(null); rollback.reset(); }} title={`Go back to ${v?.agent?.previous ?? ""}?`}
+        text="The kept binaries are put back and the panel restarts." action="Go back" onConfirm={() => rollback.mutate()} loading={rollback.isPending} error={rollback.error} />
     </Card>
   );
 }

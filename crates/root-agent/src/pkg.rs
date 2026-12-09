@@ -105,6 +105,46 @@ pub fn install(host: &dyn Host, pkgs: &[&str], what: &str) -> R<()> {
     Ok(())
 }
 
+/// Installed packages whose name matches a dpkg glob such as `lsphp83*`.
+pub fn installed(host: &dyn Host, pattern: &str) -> Vec<String> {
+    let Ok(o) = host.run(Prog::DpkgQuery, &["-W", "-f=${Package} ${db:Status-Status}
+", pattern]) else { return vec![] };
+    o.stdout
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .filter(|(_, st)| st.trim() == "installed")
+        .map(|(name, _)| name.to_string())
+        .collect()
+}
+
+/// `apt-get purge -y` of exact package names, then autoremove of what they
+/// pulled in. `what` names them in errors.
+pub fn purge(host: &dyn Host, pkgs: &[String], what: &str) -> R<()> {
+    if pkgs.is_empty() {
+        return Ok(());
+    }
+    let mut args = vec!["purge", "-y", "-q"];
+    args.extend(pkgs.iter().map(String::as_str));
+    let o = host.run(Prog::AptGet, &args).map_err(|e| format!("apt-get: {e}"))?;
+    if !o.ok {
+        return Err(format!("removing {what} failed: {}", apt_error(&o.stderr, &o.stdout)));
+    }
+    let _ = host.run(Prog::AptGet, &["autoremove", "--purge", "-y", "-q"]);
+    Ok(())
+}
+
+/// Remove apt source and key files whose name contains `needle` (a
+/// repository added for software that is removed now).
+pub fn remove_sources_named(paths: &Paths, needle: &str) -> Vec<PathBuf> {
+    let mut gone = Vec::new();
+    for p in snapshot(paths) {
+        if p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.contains(needle)) && fs::remove_file(&p).is_ok() {
+            gone.push(p);
+        }
+    }
+    gone
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

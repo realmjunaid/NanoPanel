@@ -227,6 +227,53 @@ pub async fn install_component(State(st): State<AppState>, user: AuthUser, Json(
     Ok(Json(serde_json::json!({ "ok": true, "message": message })))
 }
 
+/// Projects and databases that need `c`; uninstalling is refused while any do.
+async fn in_use(st: &AppState, c: nanopanel_core::protocol::Removable) -> ApiResult<Vec<String>> {
+    use nanopanel_core::protocol::Removable;
+    let names = |sql: &'static str| async move {
+        let rows: Vec<(String,)> = sqlx::query_as(sql).fetch_all(&st.db).await?;
+        ApiResult::Ok(rows.into_iter().map(|r| r.0).collect::<Vec<_>>())
+    };
+    Ok(match c {
+        Removable::OpenLiteSpeed => names("SELECT name FROM sites WHERE kind IN ('wordpress', 'laravel') ORDER BY name").await?,
+        Removable::Php { version } => {
+            let rows: Vec<(String,)> = sqlx::query_as("SELECT name FROM sites WHERE php_version = ? ORDER BY name").bind(version.label()).fetch_all(&st.db).await?;
+            rows.into_iter().map(|r| r.0).collect()
+        }
+        Removable::Node { version } => {
+            let rows: Vec<(String, String)> = sqlx::query_as("SELECT name, app_json FROM sites WHERE app_json IS NOT NULL ORDER BY name").fetch_all(&st.db).await?;
+            rows.into_iter()
+                .filter(|(_, j)| serde_json::from_str::<nanopanel_core::app::AppSpec>(j).is_ok_and(|a| a.node == Some(version)))
+                .map(|(n, _)| n)
+                .collect()
+        }
+        Removable::PythonTools => names("SELECT name FROM sites WHERE kind IN ('python', 'bot') ORDER BY name").await?,
+        Removable::Postgresql => names("SELECT name FROM standalone_databases WHERE engine = 'postgres' ORDER BY name").await?,
+        Removable::Redis => names("SELECT name FROM sites WHERE redis_enc IS NOT NULL ORDER BY name").await?,
+        Removable::Fail2ban => vec![],
+    })
+}
+
+/// Remove server software from the Services page. Refused while a project
+/// or database uses it. Audit-logged and reported to Telegram.
+pub async fn uninstall_component(State(st): State<AppState>, user: AuthUser, Json(c): Json<nanopanel_core::protocol::Removable>) -> ApiResult<Json<serde_json::Value>> {
+    let what = c.label();
+    let users = in_use(&st, c).await?;
+    if !users.is_empty() {
+        audit::record(&st.db, Entry { actor: &user.username, action: "server.uninstall", target: &what, ip: &user.ip, ok: false, detail: "in use" }).await;
+        return Err(ApiError::bad_request(format!("{what} is in use by: {}. Delete those or move them to another version first.", users.join(", "))));
+    }
+    let r = call_api(&st.cfg.agent_socket, &AgentCommand::UninstallComponent { component: c }).await;
+    let detail = r.as_ref().err().map(|e| e.message.clone()).unwrap_or_default();
+    audit::record(&st.db, Entry { actor: &user.username, action: "server.uninstall", target: &what, ip: &user.ip, ok: r.is_ok(), detail: &detail }).await;
+    let message = match r? {
+        AgentResponse::Done { message } => message,
+        _ => format!("{what} was removed."),
+    };
+    telegram::alert(&st, format!("Removed {what} from the server ({}).", user.username));
+    Ok(Json(serde_json::json!({ "ok": true, "message": message })))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

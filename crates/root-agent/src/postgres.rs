@@ -450,6 +450,32 @@ fn backup_dump(host: &dyn Host, paths: &Paths, name: &str, reason: &str) -> R<Pa
     Ok(f)
 }
 
+/// Every database and role (`pg_dumpall`), gzipped under the backups
+/// folder, before PostgreSQL is removed. PostgreSQL must be running.
+pub fn dump_everything(host: &dyn Host, paths: &Paths) -> R<PathBuf> {
+    require_running(host, paths)?;
+    let dir = paths.backups.join("postgresql");
+    fs::create_dir_all(&dir).map_err(io("backup dir"))?;
+    let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+    let out_gz = dir.join(format!("all-{}-preuninstall.sql.gz", sites::stamp(now())));
+    let raw = out_gz.with_extension("");
+    fs::OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(&raw).map_err(io("backup file"))?;
+    let o = host
+        .run_io(Prog::Setpriv, &["--reuid=postgres", "--regid=postgres", "--init-groups", "--no-new-privs", "/usr/bin/pg_dumpall"], Input::None, Some(&raw))
+        .map_err(io("pg_dumpall"))?;
+    if !o.ok {
+        let _ = fs::remove_file(&raw);
+        return Err(format!("the backup of all PostgreSQL databases failed, so nothing was removed: {}", first_line(&o.stderr)));
+    }
+    let raw_s = raw.to_string_lossy().into_owned();
+    let o = host.run(Prog::Gzip, &["-f", "-6", &raw_s]).map_err(io("gzip"))?;
+    if !o.ok {
+        let _ = fs::remove_file(&raw);
+        return Err(format!("compressing the PostgreSQL backup failed, so nothing was removed: {}", first_line(&o.stderr)));
+    }
+    Ok(out_gz)
+}
+
 pub fn drop(host: &dyn Host, paths: &Paths, name: &str) -> R<String> {
     check(name)?;
     require_running(host, paths)?;

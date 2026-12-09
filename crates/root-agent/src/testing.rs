@@ -37,6 +37,10 @@ pub struct FakeHost {
     pub proc_net: Mutex<Option<PathBuf>>,
     /// `lswsctrl stop` leaves the port 8088 listener in place (a stuck server).
     pub ols_socket_sticks: Mutex<bool>,
+    /// Fake dpkg: installed package names, answered by `dpkg-query -W <glob>`.
+    pub packages: Mutex<Vec<String>>,
+    /// `pg_dumpall` fails.
+    pub pg_dumpall_fails: Mutex<bool>,
 }
 
 impl Drop for FakeHost {
@@ -284,6 +288,10 @@ impl Host for FakeHost {
                 }
                 Ok(o)
             }
+            Prog::Setpriv if args.iter().any(|a| *a == "/usr/bin/pg_dumpall") => {
+                let ok = !*self.pg_dumpall_fails.lock().unwrap();
+                Ok(CmdOut { ok, stdout: String::new(), stderr: if ok { String::new() } else { "pg_dumpall: error: connection failed".into() } })
+            }
             // psql and pg_dump as another user (the tests run as root against a real local PostgreSQL)
             Prog::Setpriv if args.iter().any(|a| *a == "/usr/bin/psql" || *a == "/usr/bin/pg_dump") => {
                 spawn_io(prog.path(), args, input, stdout, &[("PATH", "/usr/bin:/bin"), ("LANG", "C.UTF-8")])
@@ -364,6 +372,21 @@ impl Host for FakeHost {
                 Ok(CmdOut { ok: o.status.success(), stdout: String::from_utf8_lossy(&o.stdout).into(), stderr: String::from_utf8_lossy(&o.stderr).into() })
             }
             Prog::Openlitespeed => ok(!*self.ols_fails.lock().unwrap()),
+            Prog::DpkgQuery => {
+                let pat = args.last().copied().unwrap_or("");
+                // one `*` anywhere, like the dpkg globs the agent uses
+                let hit = |n: &str| match pat.split_once('*') {
+                    Some((pre, suf)) => n.len() >= pre.len() + suf.len() && n.starts_with(pre) && n.ends_with(suf),
+                    None => n == pat,
+                };
+                let out: String = self.packages.lock().unwrap().iter().filter(|n| hit(n)).map(|n| format!("{n} installed
+")).collect();
+                Ok(CmdOut { ok: true, stdout: out, stderr: String::new() })
+            }
+            Prog::AptGet if args.first() == Some(&"purge") => {
+                self.packages.lock().unwrap().retain(|n| !args[3..].contains(&n.as_str()));
+                ok(true)
+            }
             Prog::Lswsctrl if args == ["stop"] => {
                 // a full stop closes OpenLiteSpeed's port 8088 sockets
                 if let (Some(dir), false) = (self.proc_net.lock().unwrap().clone(), *self.ols_socket_sticks.lock().unwrap()) {
@@ -479,6 +502,7 @@ pub fn temp_paths(root: &Path, ols: bool) -> Paths {
         bin_dir: p("bin"),
         update_dir: p("update"),
         proc_net: p("proc/net"),
+        pg_data: p("pg_data"),
     };
     std::fs::create_dir_all(&paths.uploads).unwrap();
     std::fs::create_dir_all(&paths.home_root).unwrap();

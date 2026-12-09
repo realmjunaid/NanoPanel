@@ -275,6 +275,10 @@ pub fn parse_journal_usage(s: &str) -> u64 {
 pub enum ServiceAction {
     Restart,
     Reload,
+    /// Enable and start (stays on after a reboot).
+    Start,
+    /// Stop and disable (stays off after a reboot).
+    Stop,
 }
 
 #[cfg(test)]
