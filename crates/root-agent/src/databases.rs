@@ -11,7 +11,6 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use nanopanel_core::db::{self, sql_str, DbInfo, DbServer, TableInfo};
-use nanopanel_core::site;
 
 use crate::host::{Host, Input, Prog};
 use crate::sites::{self, Paths, R};
@@ -42,13 +41,18 @@ fn ident(name: &str) -> String {
     format!("`{name}`")
 }
 
-fn check(paths: &Paths, site: &str, name: &str) -> R<()> {
-    site::site_name(site).map_err(|e| e.to_string())?;
-    db::db_name(site, name).map_err(|e| e.to_string())?;
-    if !sites::load_specs(paths).iter().any(|s| s.name == site) {
+/// The owner is a project that exists, or the standalone owner of databases made outside projects.
+fn check_owner(paths: &Paths, site: &str) -> R<()> {
+    db::owner(site).map_err(|e| e.to_string())?;
+    if site != db::STANDALONE && !sites::load_specs(paths).iter().any(|s| s.name == site) {
         return Err("site not found".into());
     }
     Ok(())
+}
+
+fn check(paths: &Paths, site: &str, name: &str) -> R<()> {
+    check_owner(paths, site)?;
+    db::db_name(site, name).map_err(|e| e.to_string())
 }
 
 fn random_hex(bytes: usize) -> String {
@@ -134,6 +138,8 @@ pub fn create(host: &dyn Host, paths: &Paths, site: &str, name: &str, password: 
             "CREATE DATABASE {d} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;\n\
              CREATE USER {u}@'localhost' IDENTIFIED BY {p};\n\
              GRANT ALL PRIVILEGES ON {d}.* TO {u}@'localhost';\n\
+             CREATE USER {u}@'127.0.0.1' IDENTIFIED BY {p};\n\
+             GRANT ALL PRIVILEGES ON {d}.* TO {u}@'127.0.0.1';\n\
              FLUSH PRIVILEGES;",
             d = ident(name),
             u = sql_str(name),
@@ -141,7 +147,7 @@ pub fn create(host: &dyn Host, paths: &Paths, site: &str, name: &str, password: 
         ),
     )
     .inspect_err(|_| {
-        let _ = sql(host, &format!("DROP DATABASE IF EXISTS {}; DROP USER IF EXISTS {}@'localhost';", ident(name), sql_str(name)));
+        let _ = sql(host, &format!("DROP DATABASE IF EXISTS {}; DROP USER IF EXISTS {u}@'localhost'; DROP USER IF EXISTS {u}@'127.0.0.1';", ident(name), u = sql_str(name)));
     })?;
     Ok(format!("Database {name} created. User {name} can use only this database."))
 }
@@ -150,7 +156,21 @@ pub fn set_password(host: &dyn Host, paths: &Paths, site: &str, name: &str, pass
     check(paths, site, name)?;
     db::db_password(password).map_err(|e| e.to_string())?;
     require_running(host)?;
-    sql(host, &format!("ALTER USER {}@'localhost' IDENTIFIED BY {}; FLUSH PRIVILEGES;", sql_str(name), sql_str(password)))?;
+    // apps on TCP (127.0.0.1) and on the socket (localhost) use the same password; databases made
+    // before TCP users existed get theirs here
+    sql(
+        host,
+        &format!(
+            "ALTER USER {u}@'localhost' IDENTIFIED BY {p};\n\
+             CREATE USER IF NOT EXISTS {u}@'127.0.0.1' IDENTIFIED BY {p};\n\
+             ALTER USER {u}@'127.0.0.1' IDENTIFIED BY {p};\n\
+             GRANT ALL PRIVILEGES ON {d}.* TO {u}@'127.0.0.1';\n\
+             FLUSH PRIVILEGES;",
+            u = sql_str(name),
+            p = sql_str(password),
+            d = ident(name)
+        ),
+    )?;
     Ok("Password changed. Update it in your app's settings too.".into())
 }
 
@@ -160,10 +180,7 @@ pub fn site_databases(host: &dyn Host, site: &str) -> R<Vec<String>> {
 }
 
 pub fn list(host: &dyn Host, paths: &Paths, site: &str) -> R<Vec<DbInfo>> {
-    site::site_name(site).map_err(|e| e.to_string())?;
-    if !sites::load_specs(paths).iter().any(|s| s.name == site) {
-        return Err("site not found".into());
-    }
+    check_owner(paths, site)?;
     if !server_status(host).running {
         return Ok(vec![]);
     }
@@ -254,7 +271,7 @@ pub fn drop(host: &dyn Host, paths: &Paths, site: &str, name: &str) -> R<String>
     check(paths, site, name)?;
     require_running(host)?;
     let f = backup_dump(host, paths, site, name, "predelete")?;
-    sql(host, &format!("DROP DATABASE IF EXISTS {}; DROP USER IF EXISTS {}@'localhost'; FLUSH PRIVILEGES;", ident(name), sql_str(name)))?;
+    sql(host, &format!("DROP DATABASE IF EXISTS {}; DROP USER IF EXISTS {u}@'localhost'; DROP USER IF EXISTS {u}@'127.0.0.1'; FLUSH PRIVILEGES;", ident(name), u = sql_str(name)))?;
     Ok(format!("Database {name} deleted. A dump was kept: {}", f.display()))
 }
 
@@ -264,7 +281,7 @@ pub fn drop_all(host: &dyn Host, site: &str) {
         return;
     }
     for name in site_databases(host, site).unwrap_or_default() {
-        let _ = sql(host, &format!("DROP DATABASE IF EXISTS {}; DROP USER IF EXISTS {}@'localhost';", ident(&name), sql_str(&name)));
+        let _ = sql(host, &format!("DROP DATABASE IF EXISTS {}; DROP USER IF EXISTS {u}@'localhost'; DROP USER IF EXISTS {u}@'127.0.0.1';", ident(&name), u = sql_str(&name)));
     }
     let _ = sql(host, "FLUSH PRIVILEGES;");
 }

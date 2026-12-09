@@ -23,7 +23,7 @@ test("PHP limits, Redis per project, staging copy and push to live", async ({ pa
   // limits
   await page.getByRole("tab", { name: "Settings" }).click();
   await page.getByLabel("Upload limit (MB)").fill("300");
-  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await page.locator("form").filter({ has: page.getByLabel("Upload limit (MB)") }).getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByText("Settings saved.")).toBeVisible();
   expect(readFileSync(`${SYS}/nginx/np-shoplive.conf`, "utf8")).toMatch(/client_max_body_size 300[mM]/);
 

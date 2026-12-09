@@ -43,12 +43,19 @@ test("apps: node deploy, env, redeploy, rollback, logs, bot", async ({ page }, i
 
   // env vars
   await page.getByRole("tab", { name: "Environment" }).click();
-  await page.getByRole("button", { name: "Add" }).click();
-  await page.getByRole("textbox", { name: "Name" }).fill("greeting");
-  await expect(page.getByRole("textbox", { name: "Name" })).toHaveValue("GREETING");
-  await page.getByRole("textbox", { name: "Value" }).fill("hello from env");
+  // one text box, NAME=value per line; values are hidden until the eye is pressed
+  await expect(page.getByRole("heading", { name: "Environment Settings" })).toBeVisible();
+  await page.getByRole("button", { name: "Show values" }).click();
+  const box = page.getByRole("textbox", { name: "Environment variables" });
+  await box.fill("greeting=nope");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("alert").first()).toContainText("Line 1");
+  await box.fill("# greeting for the test app\n\nGREETING=hello from env\nexport OTHER=a=b");
   await page.getByRole("button", { name: "Save" }).click();
   await expect(page.getByText("Saved.")).toBeVisible();
+  await page.getByRole("button", { name: "Hide values" }).click();
+  await expect(page.getByTestId("env-hidden")).toHaveValue(/^GREETING=\u2022{12}\nOTHER=\u2022{3}$/);
+  await expect(page.getByTestId("env-hidden")).not.toHaveValue(/hello/);
 
   // first deploy
   await page.getByRole("tab", { name: "Deploy" }).click();

@@ -20,6 +20,8 @@ use crate::telegram;
 #[derive(Serialize, Clone)]
 pub struct SiteView {
     pub name: String,
+    /// The title the owner typed (the identifier `name` when none was given).
+    pub display_name: String,
     pub kind: SiteKind,
     pub kind_label: &'static str,
     pub php: Option<PhpVersion>,
@@ -56,6 +58,7 @@ pub struct DomainView {
 struct SiteRow {
     id: i64,
     name: String,
+    display_name: String,
     kind: String,
     php_version: Option<String>,
     www_redirect: bool,
@@ -97,7 +100,7 @@ pub(crate) fn spec_pub(v: &SiteView) -> SiteSpec {
 
 async fn load(st: &AppState, name: &str) -> ApiResult<(i64, SiteView)> {
     site::site_name(name).map_err(|_| ApiError::not_found())?;
-    let row: SiteRow = sqlx::query_as("SELECT id, name, kind, php_version, www_redirect, upload_mb, max_exec_secs, php_memory_mb, redis_enc, staging_of, folder_id, created_at, ssl, cert_expires_at, app_json, limits_json FROM sites WHERE name = ?")
+    let row: SiteRow = sqlx::query_as("SELECT id, name, display_name, kind, php_version, www_redirect, upload_mb, max_exec_secs, php_memory_mb, redis_enc, staging_of, folder_id, created_at, ssl, cert_expires_at, app_json, limits_json FROM sites WHERE name = ?")
         .bind(name)
         .fetch_optional(&st.db)
         .await?
@@ -119,6 +122,7 @@ async fn load(st: &AppState, name: &str) -> ApiResult<(i64, SiteView)> {
     let view = SiteView {
         linux_user: site::linux_user_for(&row.name),
         home: format!("{}/{}", site::HOME_ROOT, site::linux_user_for(&row.name)),
+        display_name: if row.display_name.is_empty() { row.name.clone() } else { row.display_name },
         name: row.name,
         kind,
         kind_label: kind.label(),
@@ -196,6 +200,9 @@ pub async fn get(State(st): State<AppState>, _u: AuthUser, Path(name): Path<Stri
 #[serde(deny_unknown_fields)]
 pub struct CreateReq {
     pub name: String,
+    /// The title as typed ("My Telegram Bot"); `name` is the short identifier.
+    #[serde(default)]
+    pub display_name: Option<String>,
     pub kind: SiteKind,
     #[serde(default)]
     pub domain: String,
@@ -271,6 +278,10 @@ pub(crate) async fn save_app(st: &AppState, id: i64, app: &Option<AppSpec>) -> A
 
 pub async fn create(State(st): State<AppState>, user: AuthUser, Json(req): Json<CreateReq>) -> ApiResult<Json<SiteView>> {
     let folder_id = crate::routes::folders::resolve(&st, req.folder.as_deref()).await?;
+    let display_name = req.display_name.as_deref().map(str::trim).unwrap_or("").to_string();
+    if !display_name.is_empty() {
+        site::display_name(&display_name)?;
+    }
     let domain = req.domain.trim().to_lowercase();
     let app = match (req.kind.is_app(), req.app) {
         (true, Some(a)) => {
@@ -312,8 +323,9 @@ pub async fn create(State(st): State<AppState>, user: AuthUser, Json(req): Json<
 
     let t = now();
     let mut tx = st.db.begin().await?;
-    let id = sqlx::query("INSERT INTO sites (name, kind, php_version, www_redirect, upload_mb, max_exec_secs, created_at, updated_at, app_json, limits_json, folder_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
+    let id = sqlx::query("INSERT INTO sites (name, display_name, kind, php_version, www_redirect, upload_mb, max_exec_secs, created_at, updated_at, app_json, limits_json, folder_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
         .bind(&spec.name)
+        .bind(&display_name)
         .bind(kind_str(spec.kind))
         .bind(php_str(spec.php))
         .bind(spec.www_redirect)
@@ -352,6 +364,23 @@ pub struct SettingsReq {
     pub max_exec_secs: Option<u32>,
     #[serde(default)]
     pub php_memory_mb: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TitleReq {
+    pub display_name: String,
+}
+
+/// Rename the title shown in the panel. The identifier (Linux user, folder,
+/// services) stays as it is.
+pub async fn set_title(State(st): State<AppState>, user: AuthUser, Path(name): Path<String>, Json(req): Json<TitleReq>) -> ApiResult<Json<SiteView>> {
+    let (id, _) = load(&st, &name).await?;
+    let title = req.display_name.trim().to_string();
+    site::display_name(&title)?;
+    sqlx::query("UPDATE sites SET display_name = ?, updated_at = ? WHERE id = ?").bind(&title).bind(now()).bind(id).execute(&st.db).await?;
+    audit::record(&st.db, Entry { actor: &user.username, action: "site.rename", target: &name, ip: &user.ip, ok: true, detail: &title }).await;
+    Ok(Json(load(&st, &name).await?.1))
 }
 
 pub async fn update_settings(State(st): State<AppState>, user: AuthUser, Path(name): Path<String>, Json(req): Json<SettingsReq>) -> ApiResult<Json<SiteView>> {
@@ -493,6 +522,7 @@ pub async fn delete(State(st): State<AppState>, user: AuthUser, Path(name): Path
     let r = call_api(&st.cfg.agent_socket, &AgentCommand::RemoveSite { name: name.clone() }).await;
     audit::record(&st.db, Entry { actor: &user.username, action: "site.delete", target: &name, ip: &user.ip, ok: r.is_ok(), detail: r.as_ref().err().map(|e| e.message.as_str()).unwrap_or("backup taken first") }).await;
     r?;
+    sqlx::query("UPDATE standalone_databases SET connected_site = NULL WHERE connected_site = ?").bind(&name).execute(&st.db).await?;
     sqlx::query("DELETE FROM sites WHERE id = ?").bind(id).execute(&st.db).await?;
     sqlx::query("DELETE FROM metrics WHERE site_id = ?").bind(id).execute(&st.db).await?;
     sqlx::query("DELETE FROM metrics_hourly WHERE site_id = ?").bind(id).execute(&st.db).await?;

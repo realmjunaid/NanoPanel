@@ -156,23 +156,26 @@ function SourcePicker({ site, current, onSaved }: { site: Site; current: GitStat
   const [owner, name] = repo.split("/");
   const branches = useQuery({ queryKey: ["gh-branches", repo], queryFn: () => api.get<string[]>(`/github/repos/${owner}/${name}/branches`), enabled: !!owner && !!name });
   const save = useMutation({ mutationFn: () => api.put(`/sites/${site.name}/git`, { repo, branch }), onSuccess: () => { onSaved(); toast("ok", "Repository saved."); } });
+  const changed = repo !== (current?.repo ?? "") || branch !== (current?.branch ?? "");
   return (
     <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
       {repos.error ? <ErrorBox error={repos.error} /> : null}
       <Field label="Repository" htmlFor="gh-repo">
         <Select id="gh-repo" value={repo} onChange={(e) => { setRepo(e.target.value); setBranch(repos.data?.find((r) => r.full_name === e.target.value)?.default_branch ?? ""); }}>
           <option value="">{repos.isLoading ? "Loading..." : "Choose a repository"}</option>
+          {repo && !repos.data?.some((r) => r.full_name === repo) && <option value={repo}>{repo}</option>}
           {repos.data?.map((r) => <option key={r.full_name} value={r.full_name}>{r.full_name}{r.private ? " (private)" : ""}</option>)}
         </Select>
       </Field>
       <Field label="Branch" htmlFor="gh-branch">
         <Select id="gh-branch" value={branch} onChange={(e) => setBranch(e.target.value)} disabled={!repo}>
+          {!branch && <option value="">Choose a branch</option>}
           {branch && !branches.data?.includes(branch) && <option value={branch}>{branch}</option>}
           {branches.data?.map((b) => <option key={b} value={b}>{b}</option>)}
         </Select>
       </Field>
       {save.error ? <ErrorBox error={save.error} /> : null}
-      <Button type="submit" disabled={!repo || !branch} loading={save.isPending}>Use this repository</Button>
+      {(changed || !current) && <Button type="submit" disabled={!repo || !branch || !changed} loading={save.isPending}>Save</Button>}
     </form>
   );
 }
@@ -180,7 +183,6 @@ function SourcePicker({ site, current, onSaved }: { site: Site; current: GitStat
 /** GitHub source card on the Deploy tab. Manual deploys only. */
 export function GithubDeploy({ site, running, onStarted }: { site: Site; running: boolean; onStarted: (r: ReleaseInfo) => void }) {
   const q = useQuery({ queryKey: ["git", site.name], queryFn: () => api.get<GitStatus>(`/sites/${site.name}/git`) });
-  const [picking, setPicking] = useState(false);
   const [sha, setSha] = useState("");
   const deploy = useMutation({
     mutationFn: () => api.post<ReleaseInfo>(`/sites/${site.name}/git/deploy`, sha ? { sha } : {}),
@@ -193,30 +195,33 @@ export function GithubDeploy({ site, running, onStarted }: { site: Site; running
       <CardTitle icon={<Github className="size-4" />} action={s?.update_available ? <Badge tone="amber">Update available</Badge> : null}>Deploy from GitHub</CardTitle>
       {q.error ? <ErrorBox error={q.error} onRetry={() => q.refetch()} /> : !s ? <Skeleton className="h-16" /> : !s.connected ? (
         <p className="text-sm text-[var(--muted)]">Connect GitHub in <Link to="/settings" className="text-accent">Settings</Link> first.</p>
-      ) : !s.source || picking ? (
-        <SourcePicker site={site} current={s.source} onSaved={() => { setPicking(false); q.refetch(); }} />
       ) : (
-        <div className="space-y-3" data-testid="git-source">
-          <p className="flex flex-wrap items-center gap-2 text-sm">
-            <span className="font-mono font-medium">{s.source.repo}</span>
-            <span className="flex items-center gap-1 text-[var(--muted)]"><GitBranch className="size-4" />{s.source.branch}</span>
-            <Button variant="ghost" onClick={() => setPicking(true)}>Change</Button>
-            <Button variant="ghost" onClick={() => unlink.mutate()} loading={unlink.isPending}>Unlink</Button>
-          </p>
-          {s.error && <p className="text-sm text-amber-600">{s.error}</p>}
-          {s.commits.length > 0 && (
-            <Field label="Commit" htmlFor="gh-commit">
-              <Select id="gh-commit" value={sha} onChange={(e) => setSha(e.target.value)}>
-                <option value="">Newest on {s.source.branch}: {s.commits[0].sha.slice(0, 7)} {s.commits[0].message}</option>
-                {s.commits.map((c) => (
-                  <option key={c.sha} value={c.sha}>{c.sha.slice(0, 7)} {c.message}{c.sha === s.deployed_sha ? " (live)" : ""}</option>
-                ))}
-              </Select>
-            </Field>
+        <div className="space-y-4">
+          <SourcePicker site={site} current={s.source} onSaved={() => q.refetch()} />
+          {s.source && (
+            <div className="space-y-3 border-t border-[var(--border)] pt-4" data-testid="git-source">
+              <p className="flex flex-wrap items-center gap-2 text-sm">
+                <span className="font-mono font-medium">{s.source.repo}</span>
+                <span className="flex items-center gap-1 text-[var(--muted)]"><GitBranch className="size-4" />{s.source.branch}</span>
+                <a href={`https://github.com/${s.source.repo}`} target="_blank" rel="noreferrer noopener" className="text-accent">View repository ↗</a>
+                <Button variant="ghost" onClick={() => unlink.mutate()} loading={unlink.isPending}>Unlink</Button>
+              </p>
+              {s.error && <p className="text-sm text-amber-600">{s.error}</p>}
+              {s.commits.length > 0 && (
+                <Field label="Commit" htmlFor="gh-commit">
+                  <Select id="gh-commit" value={sha} onChange={(e) => setSha(e.target.value)}>
+                    <option value="">Newest on {s.source.branch}: {s.commits[0].sha.slice(0, 7)} {s.commits[0].message}</option>
+                    {s.commits.map((c) => (
+                      <option key={c.sha} value={c.sha}>{c.sha.slice(0, 7)} {c.message}{c.sha === s.deployed_sha ? " (live)" : ""}</option>
+                    ))}
+                  </Select>
+                </Field>
+              )}
+              {deploy.error ? <ErrorBox error={deploy.error} /> : null}
+              <Button onClick={() => deploy.mutate()} loading={deploy.isPending} disabled={running}><Rocket className="size-4" /> Deploy</Button>
+              <p className="text-xs text-[var(--muted)]">Nothing is deployed automatically: the panel only asks GitHub when this page opens and when you press Deploy.</p>
+            </div>
           )}
-          {deploy.error ? <ErrorBox error={deploy.error} /> : null}
-          <Button onClick={() => deploy.mutate()} loading={deploy.isPending} disabled={running}><Rocket className="size-4" /> Deploy</Button>
-          <p className="text-xs text-[var(--muted)]">Nothing is deployed automatically: the panel only asks GitHub when this page opens and when you press Deploy.</p>
         </div>
       )}
     </Card>

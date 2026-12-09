@@ -153,7 +153,7 @@ inline styles (needed for progress bars).
 - Every change (upload, save, rename, delete, chmod, zip, cron change, run)
   is in the audit log.
 
-## GitHub deploys (Phase 8, GitHub App since v0.2.0)
+## GitHub deploys (Phase 8, GitHub App since v0.1.2)
 - Preferred connection: a GitHub App the admin creates from the panel
   (manifest flow). It asks for read-only Contents and Metadata only, has no
   webhook, and is private to the owner. Its private key is encrypted at

@@ -93,7 +93,7 @@ export interface EnvVar { key: string; value: string }
 export type PhpVersion = "7.4" | "8.0" | "8.1" | "8.2" | "8.3" | "8.4";
 export interface DomainView { domain: string; primary: boolean }
 export interface Site {
-  name: string; kind: SiteKind; kind_label: string; php: PhpVersion | null; www_redirect: boolean;
+  name: string; display_name: string; kind: SiteKind; kind_label: string; php: PhpVersion | null; www_redirect: boolean;
   upload_mb: number; max_exec_secs: number; php_memory_mb: number; redis: boolean; staging_of: string | null; stagings: string[]; folder: string | null;
   primary_domain: string; domains: DomainView[];
   linux_user: string; home: string; created_at: number; ssl: boolean; cert_expires_at: number | null;
@@ -122,8 +122,8 @@ export interface Backup { file: string; size: number; created_at: number; reason
 
 // Phase 6: MariaDB and WordPress
 export interface DbServer { installed: boolean; running: boolean; version: string | null }
-export interface DbView { site: string; name: string; user: string; size_bytes: number; tables: number; created_at: number }
-export interface DbCreated { name: string; user: string; password: string; host: string }
+export interface DbView { site: string; standalone?: boolean; connected_to?: string | null; name: string; user: string; size_bytes: number; tables: number; created_at: number }
+export interface DbCreated { name: string; user: string; password: string; host: string; port?: number; url?: string }
 export interface TableInfo { name: string; rows: number; size_bytes: number; engine: string }
 export type WpAction =
   | { action: "info" }

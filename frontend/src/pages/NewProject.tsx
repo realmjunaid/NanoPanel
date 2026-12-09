@@ -31,11 +31,45 @@ const PRESET: Partial<Record<SiteKind, { install: string; build: string; start: 
 };
 const NODE_VERSIONS: NodeVersion[] = ["24", "22", "20", "18"];
 
-function nameFromDomain(d: string) {
+/** A first suggestion from the domain: "my-shop.example.com" becomes "myshop". */
+function titleFromDomain(d: string) {
   const base = d.toLowerCase().replace(/^www\./, "").split(".")[0] ?? "";
-  let n = base.replace(/[^a-z0-9]/g, "");
-  if (!/^[a-z]/.test(n)) n = "site" + n;
-  return n.slice(0, 20);
+  return base.replace(/[^a-z0-9]/g, "");
+}
+
+/** The short path name (Linux user and folder) the panel builds from a title: lowercase letters and digits, 3-20 characters. */
+export function slugify(title: string, taken: Set<string>) {
+  let n = title.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (!n) n = "site";
+  if (!/^[a-z]/.test(n)) n = "p" + n;
+  if (n.length < 3) n += "site";
+  n = n.slice(0, 20);
+  if (!taken.has(n)) return n;
+  for (let i = 2; i < 1000; i++) {
+    const c = n.slice(0, 20 - String(i).length) + i;
+    if (!taken.has(c)) return c;
+  }
+  return n;
+}
+const IDENT = /^[a-z][a-z0-9]{2,19}$/;
+
+/** The path name is made from the title; "edit" lets the owner change it. */
+function PathName({ ident, edit, setEdit, setIdent, problem }: { ident: string; edit: boolean; setEdit: (v: boolean) => void; setIdent: (v: string) => void; problem: string }) {
+  return (
+    <div className="-mt-2 text-sm">
+      {edit ? (
+        <Field label="Path name" htmlFor="pident" help={problem || "3-20 lowercase letters or digits. Used for the Linux user and folder."}>
+          <Input id="pident" value={ident} onChange={(e) => setIdent(e.target.value.toLowerCase())} autoComplete="off" className="font-mono" maxLength={20} />
+        </Field>
+      ) : (
+        <p className="text-[var(--muted)]">
+          Path name: <span className="font-mono text-[var(--fg)]" data-testid="path-name">{ident || "-"}</span>
+          <button type="button" onClick={() => setEdit(true)} className="ml-2 text-accent">edit</button>
+          {problem && <span className="block text-red-600">{problem}</span>}
+        </p>
+      )}
+    </div>
+  );
 }
 
 export function NewProjectPage() {
@@ -50,6 +84,10 @@ export function NewProjectPage() {
   const [domain, setDomain] = useState("");
   const [name, setName] = useState("");
   const [nameTouched, setNameTouched] = useState(false);
+  const [ident, setIdent] = useState("");
+  const [identEdit, setIdentEdit] = useState(false);
+  const existing = useQuery({ queryKey: ["sites"], queryFn: () => api.get<Site[]>("/sites") });
+  const taken = useMemo(() => new Set((existing.data ?? []).map((x) => x.name)), [existing.data]);
   const [www, setWww] = useState(true);
   const [php, setPhp] = useState<PhpVersion | "">("");
   const [node, setNode] = useState<NodeVersion>("22");
@@ -68,7 +106,10 @@ export function NewProjectPage() {
   const isPhp = kind === "wordpress" || kind === "laravel";
   const isBot = kind === "bot";
   const phpBlocked = isPhp && !!stack && (!stack.openlitespeed || phpVersions.length === 0);
-  const effName = nameTouched || isBot ? name : nameFromDomain(domain);
+  // what the owner types ("My Telegram Bot"), and the short path name made from it
+  const effTitle = nameTouched || isBot ? name : titleFromDomain(domain);
+  const effName = identEdit ? ident : slugify(effTitle, taken);
+  const nameProblem = !effName ? "" : !IDENT.test(effName) ? "Use 3-20 lowercase letters or digits, starting with a letter." : taken.has(effName) ? "A project with this path name already exists." : "";
   const hosts = useMemo(() => {
     const d = domain.trim().toLowerCase();
     if (!d) return [];
@@ -80,7 +121,7 @@ export function NewProjectPage() {
     mutationFn: async () => {
       setStep("Creating the project");
       const site = await api.post<Site>("/sites", {
-        name: effName, kind, domain: isBot ? "" : domain.trim(), www_redirect: www && !isBot, php: isPhp ? chosenPhp : null,
+        name: effName, display_name: effTitle.trim() || effName, kind, domain: isBot ? "" : domain.trim(), www_redirect: www && !isBot, php: isPhp ? chosenPhp : null,
         app: isApp(kind) && app ? { node: kind === "node" ? node : null, install_cmd: app.install, build_cmd: app.build, start_cmd: app.start, health_path: app.health || "/" } : null,
         folder: folder || null,
       });
@@ -94,7 +135,7 @@ export function NewProjectPage() {
         setStep("Downloading and installing WordPress");
         const user = wp.user.trim() || `admin_${site.name}`;
         const r = await api.post<{ url: string }>(`/sites/${site.name}/wordpress/install`, {
-          title: wp.title.trim() || site.name, admin_user: user, admin_email: wp.email.trim(), admin_password: wp.password,
+          title: wp.title.trim() || site.display_name, admin_user: user, admin_email: wp.email.trim(), admin_password: wp.password,
         });
         return { site, wp: { url: r.url, user } };
       } catch (e) {
@@ -228,18 +269,22 @@ export function NewProjectPage() {
           <Card>
             <CardTitle>{isBot ? "Name" : "Domain"}</CardTitle>
             {isBot ? (
-              <Field label="Project name" htmlFor="pname" help="3-20 lowercase letters or digits. Used for the Linux user and folder.">
-                <Input id="pname" value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" required placeholder="mybot" />
-              </Field>
+              <>
+                <Field label="Project name" htmlFor="pname" help="Type it any way you like, with spaces.">
+                  <Input id="pname" value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" required placeholder="My Telegram Bot" maxLength={60} />
+                </Field>
+                <PathName ident={effName} edit={identEdit} setEdit={(v) => { setIdentEdit(v); if (v) setIdent(effName); }} setIdent={setIdent} problem={nameProblem} />
+              </>
             ) : (
             <div className="space-y-4">
               <Field label="Domain" htmlFor="domain" help="Without http:// (for example example.com).">
                 <Input id="domain" value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="example.com" autoComplete="off" required inputMode="url" />
               </Field>
               <Toggle id="www" checked={www} onChange={setWww} label="Also answer on www (redirects to the domain)" />
-              <Field label="Project name" htmlFor="pname" help="3-20 lowercase letters or digits. Used for the Linux user and folder.">
-                <Input id="pname" value={effName} onChange={(e) => { setNameTouched(true); setName(e.target.value); }} autoComplete="off" required />
+              <Field label="Project name" htmlFor="pname" help="Type it any way you like, with spaces.">
+                <Input id="pname" value={effTitle} onChange={(e) => { setNameTouched(true); setName(e.target.value); }} autoComplete="off" required maxLength={60} />
               </Field>
+              <PathName ident={effName} edit={identEdit} setEdit={(v) => { setIdentEdit(v); if (v) setIdent(effName); }} setIdent={setIdent} problem={nameProblem} />
               {(folders.data?.length ?? 0) > 0 && (
                 <Field label="Folder" htmlFor="pfolder">
                   <Select id="pfolder" value={folder} onChange={(e) => setFolder(e.target.value)}>
@@ -259,7 +304,8 @@ export function NewProjectPage() {
               <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Type</dt><dd>{INFO[kind].title}</dd></div>
               {!isBot && <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Domain</dt><dd className="truncate">{domain || "-"}</dd></div>}
               {kind === "node" && <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Node.js</dt><dd>{node}</dd></div>}
-              <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Name</dt><dd>{effName || "-"}</dd></div>
+              <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Name</dt><dd className="truncate">{effTitle || "-"}</dd></div>
+              <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Path name</dt><dd className="font-mono">{effName || "-"}</dd></div>
               {folder && <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Folder</dt><dd>{folder}</dd></div>}
               {isPhp && <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">PHP</dt><dd>{chosenPhp || "-"}</dd></div>}
               <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Served by</dt><dd>{isPhp ? "Nginx → OpenLiteSpeed" : isBot ? "systemd service" : isApp(kind) ? "Nginx → app port" : "Nginx"}</dd></div>
@@ -267,7 +313,7 @@ export function NewProjectPage() {
             {create.error && <div className="mb-3"><ErrorBox error={create.error} /></div>}
             {wpProblem && domain && <p className="mb-3 text-sm text-amber-600">{wpProblem}</p>}
             {step && <p className="mb-3 text-sm text-[var(--muted)]" role="status" data-testid="create-step">{step}...</p>}
-            <Button type="submit" className="w-full" loading={create.isPending} disabled={phpBlocked || (isBot ? !name : !domain) || !!wpProblem}>
+            <Button type="submit" className="w-full" loading={create.isPending} disabled={phpBlocked || (isBot ? !name.trim() : !domain) || !!wpProblem || !!nameProblem}>
               <Rocket className="size-4" /> {oneClick ? "Create and install WordPress" : "Create project"}
             </Button>
           </Card>

@@ -392,7 +392,7 @@ still to do.
 - Tests: unit tests for the repair, the rollback, the error line, and that
   bash/apt run with umask 022. `make test` passes.
 
-## v0.2.0 (2026-12-09): connect GitHub like Dokploy
+## v0.1.2 (2026-12-09): connect GitHub like Dokploy
 
 - Settings, GitHub: **Connect GitHub** creates a private GitHub App through
   GitHub's manifest flow (one "Create GitHub App" click on GitHub), then
@@ -411,7 +411,7 @@ still to do.
   signature, the requested permissions, single-use state, forged ids and
   that the key is not stored in the clear; a browser test of the whole
   Connect, Install, pick repo, deploy flow.
-- Also in v0.2.0, found on the first real VPS: creating a WordPress or
+- Also in v0.1.2, found on the first real VPS: creating a WordPress or
   Laravel project failed with "chmod: Operation not permitted". Cause:
   `nanopanel-agent.service` had `RestrictSUIDSGID=yes`, which makes systemd
   refuse the setgid bit (2750) on PHP project folders. It also had
@@ -423,3 +423,11 @@ still to do.
   Test: `old_agent_service_file_is_repaired_once`. A real systemd is not
   available in the test container, so the first real-server run of this
   repair is the VPS test.
+
+## v0.1.2 additions (2026-12-09): Dokploy-style UI, project titles, your own databases
+- Environment is one text box (KEY=value per line) with show/hide and one Save. Overview has Redeploy, Reload, Stop/Start. Git deploy: pick a repository, then a branch.
+- Project name is free text (spaces, any language). The path name (Linux user, folder, units) is made automatically, e.g. "Al Hadi Shop" -> `alhadishop`, and can be edited. No hyphens in the path name on purpose: it keeps database names (`<site>_<suffix>`) unambiguous. Migration 0014.
+- Databases page: create your own database (`sa_<name>`, not tied to a project), 127.0.0.1:3306, user exists for socket and TCP. Show password, connection URL, tables, export/import, new password, delete (dump first).
+- Connect to a Node.js/Python/bot project: DATABASE_URL, DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD go into its Environment; Disconnect removes them. One database per project; a connected database cannot be deleted. A new password updates the project. Migration 0015.
+- Tests: db_api `standalone_databases_connect_to_projects`, e2e phase18.
+- Next: PostgreSQL install on the Services page and its databases.

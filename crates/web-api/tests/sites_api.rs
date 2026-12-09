@@ -350,3 +350,41 @@ async fn services_install_components() {
     let (s, _) = t.call("POST", "/api/server/components/install", Some(json!({"component": "apache"}))).await;
     assert!(s.is_client_error());
 }
+
+#[tokio::test]
+async fn project_title_is_free_text_and_the_identifier_stays_strict() {
+    let t = T::new(false).await;
+    // a title with spaces and capitals; the identifier is the short strict name
+    let (s, v) = t.call("POST", "/api/sites", Some(json!({"name": "alhadishop", "display_name": "Al Hadi Shop", "kind": "static", "domain": "alhadi.example.com"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["display_name"], "Al Hadi Shop");
+    assert_eq!(v["name"], "alhadishop");
+    assert_eq!(v["linux_user"], "np_alhadishop");
+    assert!(t.paths.nginx_conf_dir.join("np-alhadishop.conf").exists());
+    // the identifier is still checked: spaces, capitals and hyphens are refused
+    for bad in ["Al Hadi", "al-hadi-shop", "../x", "shop;id"] {
+        let (s, _) = t.call("POST", "/api/sites", Some(json!({"name": bad, "display_name": "x y", "kind": "static", "domain": "b.example.com"}))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    // titles are checked too (no markup, no control characters, not empty, not too long) and nothing is made on failure
+    for bad in ["<b>x</b>", "a\nb", "x\u{0}", &"y".repeat(61), "$(id)", "a;b"] {
+        let (s, _) = t.call("POST", "/api/sites", Some(json!({"name": "titletest", "display_name": bad, "kind": "static", "domain": "t.example.com"}))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad:?}");
+    }
+    assert!(!t.paths.nginx_conf_dir.join("np-titletest.conf").exists());
+    // without a title the identifier is shown
+    let (s, v) = t.call("POST", "/api/sites", Some(json!({"name": "plainsite", "kind": "static", "domain": "plain.example.com"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["display_name"], "plainsite");
+    // rename the title any time; the identifier and folders do not move
+    let (s, v) = t.call("PUT", "/api/sites/alhadishop/title", Some(json!({"display_name": "Al Hadi Store (BD)"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["display_name"], "Al Hadi Store (BD)");
+    assert_eq!(v["name"], "alhadishop");
+    let (s, _) = t.call("PUT", "/api/sites/alhadishop/title", Some(json!({"display_name": "  "}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = t.call("PUT", "/api/sites/alhadishop/title", Some(json!({"display_name": "<img src=x>"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (_, v) = t.call("GET", "/api/sites", None).await;
+    assert!(v.as_array().unwrap().iter().any(|s| s["display_name"] == "Al Hadi Store (BD)"), "{v}");
+}

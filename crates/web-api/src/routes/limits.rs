@@ -192,6 +192,7 @@ mod tests {
     #[test]
     fn alert_rules() {
         let v = SiteView {
+            display_name: String::new(),
             name: "shop".into(),
             kind: nanopanel_core::site::SiteKind::Node,
             kind_label: "Node.js app",

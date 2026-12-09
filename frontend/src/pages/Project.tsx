@@ -228,6 +228,28 @@ function Backups({ site }: { site: Site }) {
   );
 }
 
+function TitleCard({ site }: { site: Site }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [title, setTitle] = useState(site.display_name);
+  const save = useMutation({
+    mutationFn: () => api.put<Site>(`/sites/${site.name}/title`, { display_name: title.trim() }),
+    onSuccess: (s) => { qc.setQueryData(["site", site.name], s); qc.invalidateQueries({ queryKey: ["sites"] }); toast("ok", "Project name saved."); },
+  });
+  return (
+    <Card>
+      <CardTitle>Project name</CardTitle>
+      <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
+        <Field label="Name shown in the panel" htmlFor="set-title" help={`Spaces and capital letters are fine. The path name ${site.name} (Linux user ${site.linux_user}, folder ${site.home}) stays the same.`}>
+          <Input id="set-title" value={title} onChange={(e) => setTitle(e.target.value)} maxLength={60} autoComplete="off" required />
+        </Field>
+        {save.error && <ErrorBox error={save.error} />}
+        <Button type="submit" loading={save.isPending} disabled={!title.trim() || title.trim() === site.display_name}>Save</Button>
+      </form>
+    </Card>
+  );
+}
+
 function Settings({ site }: { site: Site }) {
   const qc = useQueryClient();
   const toast = useToast();
@@ -249,6 +271,7 @@ function Settings({ site }: { site: Site }) {
   });
   return (
     <div className="grid gap-6 lg:grid-cols-2">
+      <TitleCard site={site} />
       {site.app && <AppSettings site={site} />}
       {site.kind !== "bot" && <Card>
         <CardTitle>Settings</CardTitle>
@@ -306,8 +329,8 @@ export function ProjectPage({ name }: { name: string }) {
       <div className="mb-6 flex items-center gap-3">
         <KindIcon kind={site.kind} />
         <div className="min-w-0">
-          <h1 className="truncate text-2xl font-semibold tracking-tight">{site.name}</h1>
-          <p className="truncate text-sm text-[var(--muted)]">{site.primary_domain ? `${site.primary_domain} · ` : ""}{site.kind_label}</p>
+          <h1 className="truncate text-2xl font-semibold tracking-tight">{site.display_name}</h1>
+          <p className="truncate text-sm text-[var(--muted)]">{site.display_name !== site.name ? `${site.name} · ` : ""}{site.primary_domain ? `${site.primary_domain} · ` : ""}{site.kind_label}</p>
         </div>
       </div>
       <StagingBanner site={site} />

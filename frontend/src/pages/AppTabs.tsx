@@ -2,7 +2,7 @@
 // deploy (zip upload, live steps, releases, rollback), env vars, logs, settings.
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, Circle, Eye, EyeOff, Loader2, Play, Plus, RefreshCw, RotateCcw, Square, Trash2, Upload, XCircle } from "lucide-react";
+import { CheckCircle2, Circle, Eye, EyeOff, Loader2, Play, RefreshCw, Rocket, RotateCcw, Square, Upload, XCircle } from "lucide-react";
 import { api, upload, type AppRunState, type DeployProgress, type EnvVar, type NodeVersion, type ReleaseInfo, type Site } from "../lib/api";
 import { Badge, Button, Card, CardTitle, ConfirmDialog, EmptyState, ErrorBox, Field, Input, Select, Skeleton, useToast } from "../components/ui";
 import { cn, formatBytes, formatTime, timeAgo } from "../lib/utils";
@@ -21,6 +21,9 @@ export function useAppStatus(site: Site) {
   return useQuery({ queryKey: ["app", site.name], queryFn: () => api.get<AppRunState>(`/sites/${site.name}/app`), refetchInterval: 10_000 });
 }
 
+/** Where the Deploy tab picks up a deploy that was started from another tab. */
+export const deployStartKey = (name: string) => ["deploy-start", name];
+
 export function AppOverview({ site, onDeploy }: { site: Site; onDeploy: () => void }) {
   const qc = useQueryClient();
   const toast = useToast();
@@ -28,6 +31,14 @@ export function AppOverview({ site, onDeploy }: { site: Site; onDeploy: () => vo
   const ctl = useMutation({
     mutationFn: (a: "start" | "stop" | "restart") => api.post<{ message: string }>(`/sites/${site.name}/app/${a}`),
     onSuccess: (r) => { toast("ok", r.message); qc.invalidateQueries({ queryKey: ["app", site.name] }); },
+    onError: (e: Error) => toast("error", e.message),
+  });
+  const git = useQuery({ queryKey: ["git", site.name], queryFn: () => api.get<{ source: { repo: string; branch: string } | null }>(`/sites/${site.name}/git`) });
+  const source = git.data?.source ?? null;
+  // Redeploy: fetch the newest commit of the saved branch and deploy it (manual, never automatic)
+  const redeploy = useMutation({
+    mutationFn: () => api.post<ReleaseInfo>(`/sites/${site.name}/git/deploy`, {}),
+    onSuccess: (r) => { qc.setQueryData(deployStartKey(site.name), r.id); qc.invalidateQueries({ queryKey: ["releases", site.name] }); onDeploy(); },
     onError: (e: Error) => toast("error", e.message),
   });
   const app = site.app!;
@@ -50,12 +61,15 @@ export function AppOverview({ site, onDeploy }: { site: Site; onDeploy: () => vo
           </dl>
         )}
         <div className="mt-4 flex flex-wrap gap-2">
-          {!deployed ? <Button onClick={onDeploy}><Upload className="size-4" /> Deploy</Button> : (
+          {source
+            ? <Button onClick={() => redeploy.mutate()} loading={redeploy.isPending} title={`Deploys the newest commit of ${source.repo}@${source.branch}`}><Rocket className="size-4" /> {deployed ? "Redeploy" : "Deploy"}</Button>
+            : <Button onClick={onDeploy} variant={deployed ? "secondary" : "primary"}><Upload className="size-4" /> {deployed ? "Deploy new version" : "Deploy"}</Button>}
+          {deployed && (
             <>
+              <Button variant="secondary" onClick={() => ctl.mutate("restart")} loading={ctl.isPending && ctl.variables === "restart"} title="Restarts the app with the same code and settings"><RotateCcw className="size-4" /> Reload</Button>
               {st?.state === "active"
                 ? <Button variant="secondary" onClick={() => ctl.mutate("stop")} loading={ctl.isPending && ctl.variables === "stop"}><Square className="size-4" /> Stop</Button>
-                : <Button onClick={() => ctl.mutate("start")} loading={ctl.isPending && ctl.variables === "start"}><Play className="size-4" /> Start</Button>}
-              <Button variant="secondary" onClick={() => ctl.mutate("restart")} loading={ctl.isPending && ctl.variables === "restart"}><RotateCcw className="size-4" /> Restart</Button>
+                : <Button variant="secondary" onClick={() => ctl.mutate("start")} loading={ctl.isPending && ctl.variables === "start"}><Play className="size-4" /> Start</Button>}
             </>
           )}
         </div>
@@ -140,7 +154,7 @@ export function Deploy({ site }: { site: Site }) {
   const toast = useToast();
   const [file, setFile] = useState<File | null>(null);
   const [progress, setProgress] = useState(0);
-  const [current, setCurrent] = useState<string | null>(null);
+  const [current, setCurrent] = useState<string | null>(() => qc.getQueryData<string>(deployStartKey(site.name)) ?? null);
   const [rollingTo, setRollingTo] = useState<ReleaseInfo | null>(null);
   const releases = useQuery({ queryKey: ["releases", site.name], queryFn: () => api.get<ReleaseInfo[]>(`/sites/${site.name}/releases`) });
   const refresh = () => { qc.invalidateQueries({ queryKey: ["releases", site.name] }); qc.invalidateQueries({ queryKey: ["app", site.name] }); };
@@ -207,39 +221,79 @@ export function Deploy({ site }: { site: Site }) {
   );
 }
 
+const ENV_KEY = /^[A-Z_][A-Z0-9_]*$/;
+
+/** One variable per line, NAME=value. Blank lines and # comments are skipped. */
+export function parseEnv(text: string): { vars: EnvVar[]; error: string | null } {
+  const vars: EnvVar[] = [];
+  const seen = new Set<string>();
+  const lines = text.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line || line.startsWith("#")) continue;
+    const body = line.replace(/^export\s+/, "");
+    const eq = body.indexOf("=");
+    if (eq < 1) return { vars: [], error: `Line ${i + 1}: write it as NAME=value.` };
+    const key = body.slice(0, eq).trim();
+    if (key.length > 64 || !ENV_KEY.test(key)) return { vars: [], error: `Line ${i + 1}: "${key.slice(0, 40)}" is not a valid name (capital letters, digits and _ only).` };
+    if (seen.has(key)) return { vars: [], error: `Line ${i + 1}: ${key} is listed twice.` };
+    seen.add(key);
+    vars.push({ key, value: body.slice(eq + 1) });
+  }
+  return { vars, error: null };
+}
+
+export const envText = (vars: EnvVar[]) => vars.map((v) => `${v.key}=${v.value}`).join("\n");
+const envMasked = (vars: EnvVar[]) => vars.map((v) => `${v.key}=${v.value ? "\u2022".repeat(Math.min(v.value.length, 12)) : ""}`).join("\n");
+
 export function Environment({ site }: { site: Site }) {
   const toast = useToast();
   const q = useQuery({ queryKey: ["env", site.name], queryFn: () => api.get<EnvVar[]>(`/sites/${site.name}/env`) });
-  const [rows, setRows] = useState<EnvVar[] | null>(null);
+  const [text, setText] = useState<string | null>(null);
   const [show, setShow] = useState(false);
-  const vars = rows ?? q.data ?? [];
-  const set = (i: number, k: keyof EnvVar, v: string) => setRows(vars.map((r, j) => (j === i ? { ...r, [k]: k === "key" ? v.toUpperCase() : v } : r)));
+  const [problem, setProblem] = useState<string | null>(null);
+  const saved = q.data ? envText(q.data) : "";
+  const value = text ?? saved;
+  const dirty = text !== null && text !== saved;
   const save = useMutation({
-    mutationFn: () => api.put<{ message: string }>(`/sites/${site.name}/env`, vars.filter((r) => r.key.trim())),
-    onSuccess: (r) => { toast("ok", r.message); setRows(null); q.refetch(); },
+    mutationFn: (vars: EnvVar[]) => api.put<{ message: string }>(`/sites/${site.name}/env`, vars),
+    onSuccess: (r) => { toast("ok", r.message); setText(null); setProblem(null); q.refetch(); },
   });
+  const submit = () => {
+    const p = parseEnv(value);
+    setProblem(p.error);
+    if (!p.error) save.mutate(p.vars);
+  };
   return (
     <Card>
       <CardTitle action={<Button variant="ghost" onClick={() => setShow(!show)} aria-label={show ? "Hide values" : "Show values"}>{show ? <EyeOff className="size-4" /> : <Eye className="size-4" />}</Button>}>
-        Environment variables
+        Environment Settings
       </CardTitle>
-      <p className="mb-4 text-sm text-[var(--muted)]">Stored in {site.home}/shared/.env (only the app user can read it). Saving restarts a running app.</p>
-      {q.error ? <ErrorBox error={q.error} onRetry={() => q.refetch()} /> : !q.data ? <Skeleton className="h-24" /> : (
-        <form onSubmit={(e) => { e.preventDefault(); save.mutate(); }} className="space-y-3">
-          <ul className="space-y-2" data-testid="env">
-            {vars.map((r, i) => (
-              <li key={i} className="flex gap-2">
-                <Input aria-label="Name" value={r.key} onChange={(e) => set(i, "key", e.target.value)} placeholder="NAME" className="w-2/5 font-mono" autoComplete="off" />
-                <Input aria-label="Value" value={r.value} onChange={(e) => set(i, "value", e.target.value)} type={show ? "text" : "password"} className="flex-1 font-mono" autoComplete="off" />
-                <Button type="button" variant="ghost" aria-label={`Remove ${r.key}`} onClick={() => setRows(vars.filter((_, j) => j !== i))}><Trash2 className="size-4" /></Button>
-              </li>
-            ))}
-          </ul>
-          {vars.length === 0 && <p className="text-sm text-[var(--muted)]">No variables yet.</p>}
+      <p className="mb-4 text-sm text-[var(--muted)]">
+        One variable per line, like <span className="font-mono">NAME=value</span>. Stored in {site.home}/shared/.env (only the app user can read it). Saving restarts a running app.
+      </p>
+      {q.error ? <ErrorBox error={q.error} onRetry={() => q.refetch()} /> : !q.data ? <Skeleton className="h-40" /> : (
+        <form onSubmit={(e) => { e.preventDefault(); submit(); }} className="space-y-3">
+          {show ? (
+            <textarea
+              aria-label="Environment variables" data-testid="env" value={value} rows={14} spellCheck={false} autoComplete="off" autoCapitalize="off"
+              onChange={(e) => { setText(e.target.value); setProblem(null); }}
+              placeholder={"NODE_ENV=production\nPORT=3000"}
+              className="w-full rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 font-mono text-sm leading-relaxed outline-none focus:border-accent focus:ring-2 focus:ring-accent/20"
+            />
+          ) : (
+            <textarea
+              aria-label="Environment variables (values hidden)" data-testid="env-hidden" value={envMasked(q.data)} rows={Math.max(4, Math.min(14, q.data.length + 1))} readOnly
+              onClick={() => setShow(true)} placeholder="No variables yet. Press the eye to add some."
+              className="w-full cursor-pointer rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 font-mono text-sm leading-relaxed text-[var(--muted)] outline-none"
+            />
+          )}
+          {!show && <p className="text-xs text-[var(--muted)]">Values are hidden. Press the eye (or the box) to show and edit them.</p>}
+          {problem && <ErrorBox error={{ message: problem }} />}
           {save.error && <ErrorBox error={save.error} />}
-          <div className="flex gap-2">
-            <Button type="button" variant="secondary" onClick={() => setRows([...vars, { key: "", value: "" }])}><Plus className="size-4" /> Add</Button>
-            <Button type="submit" loading={save.isPending} disabled={rows === null}>Save</Button>
+          <div className="flex justify-end gap-2">
+            {dirty && <Button type="button" variant="ghost" onClick={() => { setText(null); setProblem(null); }}>Discard</Button>}
+            <Button type="submit" loading={save.isPending} disabled={!dirty}>Save</Button>
           </div>
         </form>
       )}

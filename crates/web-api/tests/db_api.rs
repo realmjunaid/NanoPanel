@@ -183,3 +183,103 @@ async fn databases_through_the_api() {
     let o = std::process::Command::new("mariadb").args(["-uroot", "-N", "-e", &format!("SHOW DATABASES LIKE '{site}\\_%'")]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn standalone_databases_connect_to_projects() {
+    if !mariadb_up() {
+        eprintln!("skipped: no MariaDB running");
+        return;
+    }
+    let t = T::new().await;
+    let tag = format!("t{}", std::process::id() % 100_000);
+    let db = format!("sa_{tag}");
+    let _ = std::process::Command::new("mariadb").args(["-uroot", "-e", &format!("DROP DATABASE IF EXISTS {db}; DROP USER IF EXISTS '{db}'@'localhost'; DROP USER IF EXISTS '{db}'@'127.0.0.1';")]).output();
+
+    // bad names
+    for bad in ["", "Bad-Name", "a b", "x;drop", "../x"] {
+        let (s, _) = t.call("POST", "/api/databases", Some(json!({"name": bad}))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    let (s, v) = t.call("POST", "/api/databases", Some(json!({"name": tag}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["name"], db);
+    assert_eq!(v["port"], 3306);
+    let pw = v["password"].as_str().unwrap().to_string();
+    assert!(v["url"].as_str().unwrap().starts_with(&format!("mysql://{db}:")), "{v}");
+    // works over the socket and over TCP-style host 127.0.0.1 account
+    assert_eq!(sql_as(&db, &pw, &db, "SELECT 1"), "1");
+    let o = std::process::Command::new("mariadb").args(["-uroot", "-N", "-e", &format!("SELECT COUNT(*) FROM mysql.user WHERE User='{db}'")]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "2");
+    let (s, _) = t.call("POST", "/api/databases", Some(json!({"name": tag}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "duplicate");
+
+    // listed, with a table and export/import
+    let (_, v) = t.call("GET", "/api/databases", None).await;
+    let row = v.as_array().unwrap().iter().find(|d| d["name"] == db).expect("listed").clone();
+    assert_eq!(row["standalone"], true);
+    assert_eq!(row["connected_to"], Value::Null);
+    sql_as(&db, &pw, &db, "CREATE TABLE posts (id INT PRIMARY KEY); INSERT INTO posts VALUES (1)");
+    let (s, v) = t.call("GET", &format!("/api/databases/standalone/{db}/tables"), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v[0]["name"], "posts");
+    let (_, v) = t.call("GET", &format!("/api/databases/standalone/{db}/password"), None).await;
+    assert_eq!(v["password"], pw);
+
+    // a project owned database name cannot be reached through the standalone routes
+    let (s, _) = t.call("GET", "/api/databases/standalone/other_main/tables", None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    // connect: only apps
+    t.call("POST", "/api/sites", Some(json!({"name": "blog", "kind": "static", "domain": "blog.example.com", "www_redirect": false}))).await;
+    let (s, _) = t.call("POST", &format!("/api/databases/standalone/{db}/connect"), Some(json!({"project": "blog"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let mk = |n: &str, d: &str| json!({"name": n, "kind": "node", "domain": d, "www_redirect": false, "app": {"node": "22", "start_cmd": "node a.js"}});
+    let (s, v) = t.call("POST", "/api/sites", Some(mk("shopapp", "shop.example.com"))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    t.call("PUT", "/api/sites/shopapp/env", Some(json!([{"key": "KEEP", "value": "me"}]))).await;
+    let (s, v) = t.call("POST", &format!("/api/databases/standalone/{db}/connect"), Some(json!({"project": "shopapp"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, env) = t.call("GET", "/api/sites/shopapp/env", None).await;
+    let text = env.to_string();
+    assert!(text.contains("KEEP") && text.contains("DATABASE_URL") && text.contains("DB_PASSWORD") && text.contains(&pw), "{text}");
+    let (_, v) = t.call("GET", "/api/databases", None).await;
+    assert_eq!(v.as_array().unwrap().iter().find(|d| d["name"] == db).unwrap()["connected_to"], "shopapp");
+
+    // one database per project; cannot delete while connected
+    let (s, v) = t.call("POST", "/api/databases", Some(json!({"name": format!("{tag}b")}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let db2 = format!("sa_{tag}b");
+    let (s, _) = t.call("POST", &format!("/api/databases/standalone/{db2}/connect"), Some(json!({"project": "shopapp"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = t.call("DELETE", &format!("/api/databases/standalone/{db}"), Some(json!({"confirm": db}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    // a new password reaches the project
+    let (s, v) = t.call("POST", &format!("/api/databases/standalone/{db}/password"), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let newpw = v["password"].as_str().unwrap().to_string();
+    assert_ne!(newpw, pw);
+    assert_eq!(sql_as(&db, &newpw, &db, "SELECT 1"), "1");
+    let (_, env) = t.call("GET", "/api/sites/shopapp/env", None).await;
+    assert!(env.to_string().contains(&newpw));
+
+    // disconnect removes only the connection variables
+    let (s, _) = t.call("POST", &format!("/api/databases/standalone/{db}/disconnect"), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, env) = t.call("GET", "/api/sites/shopapp/env", None).await;
+    let text = env.to_string();
+    assert!(text.contains("KEEP") && !text.contains("DATABASE_URL"), "{text}");
+
+    // deleting the project clears the link; delete both databases
+    t.call("POST", &format!("/api/databases/standalone/{db2}/connect"), Some(json!({"project": "shopapp"}))).await;
+    let (s, _) = t.call("DELETE", "/api/sites/shopapp", Some(json!({"confirm": "shopapp"}))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, v) = t.call("GET", "/api/databases", None).await;
+    assert_eq!(v.as_array().unwrap().iter().find(|d| d["name"] == db2).unwrap()["connected_to"], Value::Null);
+    for d in [&db, &db2] {
+        let (s, v) = t.call("DELETE", &format!("/api/databases/standalone/{d}"), Some(json!({"confirm": d}))).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+    }
+    let o = std::process::Command::new("mariadb").args(["-uroot", "-N", "-e", &format!("SELECT COUNT(*) FROM mysql.user WHERE User LIKE 'sa\\_{tag}%'")]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "0");
+}

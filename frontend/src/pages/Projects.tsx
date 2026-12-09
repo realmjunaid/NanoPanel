@@ -23,7 +23,7 @@ function SiteCard({ s }: { s: Site }) {
         <div className="flex items-start gap-3">
           <KindIcon kind={s.kind} />
           <div className="min-w-0 flex-1">
-            <p className="truncate font-semibold">{s.name}</p>
+            <p className="truncate font-semibold">{s.display_name}{s.display_name !== s.name && <span className="ml-2 font-mono text-xs font-normal text-[var(--muted)]">{s.name}</span>}</p>
             <p className="flex items-center gap-1 truncate text-sm text-[var(--muted)]"><Globe className="size-3.5" />{s.primary_domain || "no domain (background service)"}</p>
           </div>
         </div>

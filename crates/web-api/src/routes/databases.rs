@@ -47,7 +47,11 @@ fn done_msg(r: AgentResponse) -> String {
 
 #[derive(Serialize)]
 pub struct DbView {
+    /// The owning project, or `sa` for a database made on the Databases page.
     pub site: String,
+    pub standalone: bool,
+    /// The project a standalone database is connected to.
+    pub connected_to: Option<String>,
     pub name: String,
     /// Same as the database name.
     pub user: String,
@@ -86,7 +90,7 @@ async fn site_views(st: &AppState, site: &str, site_id: i64) -> ApiResult<Vec<Db
         .into_iter()
         .map(|(name, created_at)| {
             let info = live.iter().find(|d| d.name == name);
-            DbView { site: site.to_string(), user: name.clone(), size_bytes: info.map(|i| i.size_bytes).unwrap_or(0), tables: info.map(|i| i.tables).unwrap_or(0), name, created_at }
+            DbView { site: site.to_string(), standalone: false, connected_to: None, user: name.clone(), size_bytes: info.map(|i| i.size_bytes).unwrap_or(0), tables: info.map(|i| i.tables).unwrap_or(0), name, created_at }
         })
         .collect())
 }
@@ -97,7 +101,26 @@ pub async fn all(State(st): State<AppState>, _u: AuthUser) -> ApiResult<Json<Vec
     for (id, name) in sites {
         out.extend(site_views(&st, &name, id).await?);
     }
+    out.extend(standalone_views(&st).await?);
     Ok(Json(out))
+}
+
+async fn standalone_views(st: &AppState) -> ApiResult<Vec<DbView>> {
+    let rows: Vec<(String, Option<String>, i64)> = sqlx::query_as("SELECT name, connected_site, created_at FROM standalone_databases ORDER BY name").fetch_all(&st.db).await?;
+    if rows.is_empty() {
+        return Ok(vec![]);
+    }
+    let live = match call_api(&st.cfg.agent_socket, &AgentCommand::ListDatabases { site: cdb::STANDALONE.to_string() }).await {
+        Ok(AgentResponse::Databases { dbs }) => dbs,
+        _ => vec![],
+    };
+    Ok(rows
+        .into_iter()
+        .map(|(name, connected_to, created_at)| {
+            let info = live.iter().find(|d| d.name == name);
+            DbView { site: cdb::STANDALONE.to_string(), standalone: true, connected_to, user: name.clone(), size_bytes: info.map(|i| i.size_bytes).unwrap_or(0), tables: info.map(|i| i.tables).unwrap_or(0), name, created_at }
+        })
+        .collect())
 }
 
 pub async fn list(State(st): State<AppState>, _u: AuthUser, Path(name): Path<String>) -> ApiResult<Json<Vec<DbView>>> {
@@ -108,7 +131,14 @@ pub async fn list(State(st): State<AppState>, _u: AuthUser, Path(name): Path<Str
 // ---- one database ----
 
 /// The site id and stored password of a database that belongs to this project.
+/// For a standalone database the id is 0 (no project row).
 async fn owned(st: &AppState, site: &str, db: &str) -> ApiResult<(i64, String)> {
+    if site == cdb::STANDALONE {
+        cdb::db_name(site, db).map_err(|_| ApiError::not_found())?;
+        let row: Option<(Vec<u8>,)> = sqlx::query_as("SELECT password_enc FROM standalone_databases WHERE name = ?").bind(db).fetch_optional(&st.db).await?;
+        let (enc,) = row.ok_or_else(ApiError::not_found)?;
+        return Ok((0, String::from_utf8(st.secrets.open(&enc)?).map_err(ApiError::internal)?));
+    }
     let (id, _) = sites::load_pub(st, site).await?;
     cdb::db_name(site, db).map_err(|_| ApiError::not_found())?;
     let row: Option<(Vec<u8>,)> = sqlx::query_as("SELECT password_enc FROM databases WHERE site_id = ? AND name = ?").bind(id).bind(db).fetch_optional(&st.db).await?;
@@ -130,6 +160,15 @@ pub struct Created {
     pub user: String,
     pub password: String,
     pub host: &'static str,
+    pub port: u16,
+    /// A ready connection string for apps (TCP on 127.0.0.1).
+    pub url: String,
+}
+
+const MYSQL_PORT: u16 = 3306;
+
+pub(crate) fn mysql_url(user: &str, password: &str, db: &str) -> String {
+    format!("mysql://{user}:{password}@127.0.0.1:{MYSQL_PORT}/{db}")
 }
 
 /// Create the database and its user; insert the row only after the agent succeeded.
@@ -161,7 +200,7 @@ pub async fn create(State(st): State<AppState>, user: AuthUser, Path(site): Path
     let (id, _) = sites::load_pub(&st, &site).await?;
     let name = format!("{site}_{}", req.suffix.trim());
     let password = create_db(&st, &user.username, &user.ip, &site, id, &name).await?;
-    Ok(Json(Created { user: name.clone(), name, password, host: "localhost" }))
+    Ok(Json(Created { user: name.clone(), url: mysql_url(&name, &password, &name), name, password, host: "localhost", port: MYSQL_PORT }))
 }
 
 #[derive(Serialize)]
@@ -181,7 +220,13 @@ pub async fn reset_password(State(st): State<AppState>, user: AuthUser, Path((si
     let r = call_api(&st.cfg.agent_socket, &AgentCommand::SetDbPassword { site: site.clone(), db: db.clone(), password: password.clone() }).await;
     audit::record(&st.db, Entry { actor: &user.username, action: "db.password.reset", target: &site, ip: &user.ip, ok: r.is_ok(), detail: &db }).await;
     r?;
-    sqlx::query("UPDATE databases SET password_enc = ? WHERE site_id = ? AND name = ?").bind(st.secrets.seal(password.as_bytes())).bind(id).bind(&db).execute(&st.db).await?;
+    if id == 0 {
+        sqlx::query("UPDATE standalone_databases SET password_enc = ? WHERE name = ?").bind(st.secrets.seal(password.as_bytes())).bind(&db).execute(&st.db).await?;
+        // a connected project keeps working: its variables get the new password
+        refresh_connection(&st, &db, &password).await;
+    } else {
+        sqlx::query("UPDATE databases SET password_enc = ? WHERE site_id = ? AND name = ?").bind(st.secrets.seal(password.as_bytes())).bind(id).bind(&db).execute(&st.db).await?;
+    }
     Ok(Json(PasswordResp { password }))
 }
 
@@ -196,10 +241,20 @@ pub async fn delete(State(st): State<AppState>, user: AuthUser, Path((site, db))
     if req.confirm != db {
         return Err(ApiError::bad_request("Type the database name to confirm."));
     }
+    if id == 0 {
+        let c: Option<(Option<String>,)> = sqlx::query_as("SELECT connected_site FROM standalone_databases WHERE name = ?").bind(&db).fetch_optional(&st.db).await?;
+        if let Some(p) = c.and_then(|c| c.0) {
+            return Err(ApiError::bad_request(format!("{db} is connected to {p}.")).hint("Disconnect it from the project first."));
+        }
+    }
     let r = call_api(&st.cfg.agent_socket, &AgentCommand::DropDatabase { site: site.clone(), db: db.clone() }).await;
     audit::record(&st.db, Entry { actor: &user.username, action: "db.delete", target: &site, ip: &user.ip, ok: r.is_ok(), detail: &db }).await;
     let message = done_msg(r?);
-    sqlx::query("DELETE FROM databases WHERE site_id = ? AND name = ?").bind(id).bind(&db).execute(&st.db).await?;
+    if id == 0 {
+        sqlx::query("DELETE FROM standalone_databases WHERE name = ?").bind(&db).execute(&st.db).await?;
+    } else {
+        sqlx::query("DELETE FROM databases WHERE site_id = ? AND name = ?").bind(id).bind(&db).execute(&st.db).await?;
+    }
     Ok(Json(serde_json::json!({ "ok": true, "message": message })))
 }
 
@@ -252,6 +307,142 @@ pub async fn import(State(st): State<AppState>, user: AuthUser, Path((site, db))
     guard.0 = None;
     audit::record(&st.db, Entry { actor: &user.username, action: "db.import", target: &site, ip: &user.ip, ok: r.is_ok(), detail: &format!("{db}, {:.1} MB", size as f64 / 1e6) }).await;
     Ok(Json(serde_json::json!({ "ok": true, "message": done_msg(r?) })))
+}
+
+// ---- databases made on the Databases page (not inside a project) ----
+
+const MAX_STANDALONE: i64 = 50;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewStandalone {
+    /// The part after `sa_`.
+    pub name: String,
+}
+
+pub async fn create_standalone(State(st): State<AppState>, user: AuthUser, Json(req): Json<NewStandalone>) -> ApiResult<Json<Created>> {
+    let name = format!("{}_{}", cdb::STANDALONE, req.name.trim());
+    cdb::db_name(cdb::STANDALONE, &name)?;
+    let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM standalone_databases").fetch_one(&st.db).await?;
+    if count >= MAX_STANDALONE {
+        return Err(ApiError::bad_request("There are already 50 databases."));
+    }
+    let (taken,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM standalone_databases WHERE name = ?").bind(&name).fetch_one(&st.db).await?;
+    if taken > 0 {
+        return Err(ApiError::bad_request("A database with this name already exists."));
+    }
+    let password = gen_password();
+    let r = call_api(&st.cfg.agent_socket, &AgentCommand::CreateDatabase { site: cdb::STANDALONE.to_string(), db: name.clone(), password: password.clone() }).await;
+    audit::record(&st.db, Entry { actor: &user.username, action: "db.create", target: cdb::STANDALONE, ip: &user.ip, ok: r.is_ok(), detail: &name }).await;
+    r?;
+    sqlx::query("INSERT INTO standalone_databases (name, password_enc, created_at) VALUES (?, ?, ?)").bind(&name).bind(st.secrets.seal(password.as_bytes())).bind(now()).execute(&st.db).await?;
+    Ok(Json(Created { user: name.clone(), url: mysql_url(&name, &password, &name), name, password, host: "127.0.0.1", port: MYSQL_PORT }))
+}
+
+// the same actions as for a project's database, with the standalone owner
+pub async fn sa_reveal(st: State<AppState>, u: AuthUser, Path(db): Path<String>) -> ApiResult<Json<PasswordResp>> {
+    reveal_password(st, u, Path((cdb::STANDALONE.to_string(), db))).await
+}
+pub async fn sa_reset(st: State<AppState>, u: AuthUser, Path(db): Path<String>) -> ApiResult<Json<PasswordResp>> {
+    reset_password(st, u, Path((cdb::STANDALONE.to_string(), db))).await
+}
+pub async fn sa_delete(st: State<AppState>, u: AuthUser, Path(db): Path<String>, req: Json<DeleteReq>) -> ApiResult<Json<serde_json::Value>> {
+    delete(st, u, Path((cdb::STANDALONE.to_string(), db)), req).await
+}
+pub async fn sa_tables(st: State<AppState>, u: AuthUser, Path(db): Path<String>) -> ApiResult<Json<Vec<TableInfo>>> {
+    tables(st, u, Path((cdb::STANDALONE.to_string(), db))).await
+}
+pub async fn sa_export(st: State<AppState>, u: AuthUser, Path(db): Path<String>) -> ApiResult<Response> {
+    export(st, u, Path((cdb::STANDALONE.to_string(), db))).await
+}
+pub async fn sa_import(st: State<AppState>, u: AuthUser, Path(db): Path<String>, body: Body) -> ApiResult<Json<serde_json::Value>> {
+    import(st, u, Path((cdb::STANDALONE.to_string(), db)), body).await
+}
+
+/// The variables a connected project gets.
+const CONNECT_KEYS: [&str; 6] = ["DATABASE_URL", "DB_HOST", "DB_PORT", "DB_NAME", "DB_USER", "DB_PASSWORD"];
+
+fn connection_vars(db: &str, password: &str) -> Vec<(String, String)> {
+    vec![
+        ("DATABASE_URL".into(), mysql_url(db, password, db)),
+        ("DB_HOST".into(), "127.0.0.1".into()),
+        ("DB_PORT".into(), MYSQL_PORT.to_string()),
+        ("DB_NAME".into(), db.into()),
+        ("DB_USER".into(), db.into()),
+        ("DB_PASSWORD".into(), password.into()),
+    ]
+}
+
+async fn read_env(st: &AppState, project: &str) -> ApiResult<Vec<(String, String)>> {
+    match call_api(&st.cfg.agent_socket, &AgentCommand::GetEnv { name: project.to_string() }).await? {
+        AgentResponse::Env { vars } => Ok(vars),
+        _ => Err(unexpected()),
+    }
+}
+
+/// Replace the connection variables in the project's environment (None removes them). Restarts a running app.
+async fn write_connection(st: &AppState, project: &str, vars: Option<Vec<(String, String)>>) -> ApiResult<String> {
+    let mut env: Vec<(String, String)> = read_env(st, project).await?.into_iter().filter(|(k, _)| !CONNECT_KEYS.contains(&k.as_str())).collect();
+    env.extend(vars.unwrap_or_default());
+    Ok(done_msg(call_api(&st.cfg.agent_socket, &AgentCommand::SetEnv { name: project.to_string(), vars: env }).await?))
+}
+
+/// After a password change: keep a connected project working.
+async fn refresh_connection(st: &AppState, db: &str, password: &str) {
+    let c: Option<(Option<String>,)> = sqlx::query_as("SELECT connected_site FROM standalone_databases WHERE name = ?").bind(db).fetch_optional(&st.db).await.ok().flatten();
+    if let Some(project) = c.and_then(|c| c.0) {
+        if let Err(e) = write_connection(st, &project, Some(connection_vars(db, password))).await {
+            tracing::warn!("could not update the connection of {project}: {}", e.message);
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectReq {
+    pub project: String,
+}
+
+/// Put the database's connection into a project's environment (Node.js, Python and bots).
+pub async fn sa_connect(State(st): State<AppState>, user: AuthUser, Path(db): Path<String>, Json(req): Json<ConnectReq>) -> ApiResult<Json<serde_json::Value>> {
+    let (_, password) = owned(&st, cdb::STANDALONE, &db).await?;
+    let (_, project) = sites::load_pub(&st, &req.project).await?;
+    if !project.kind.is_app() {
+        return Err(ApiError::bad_request("Automatic connection works for Node.js, Python and bot projects.")
+            .hint("For WordPress and Laravel, copy the connection details into the project's wp-config.php or .env."));
+    }
+    let current: Option<(Option<String>,)> = sqlx::query_as("SELECT connected_site FROM standalone_databases WHERE name = ?").bind(&db).fetch_optional(&st.db).await?;
+    if let Some(p) = current.and_then(|c| c.0) {
+        if p != req.project {
+            return Err(ApiError::bad_request(format!("{db} is already connected to {p}.")).hint("Disconnect it there first."));
+        }
+    }
+    let other: Option<(String,)> = sqlx::query_as("SELECT name FROM standalone_databases WHERE connected_site = ? AND name != ?").bind(&req.project).bind(&db).fetch_optional(&st.db).await?;
+    if let Some((o,)) = other {
+        return Err(ApiError::bad_request(format!("{} already uses {o}.", req.project)).hint("A project connects to one database at a time. Disconnect the other one first."));
+    }
+    let r = write_connection(&st, &req.project, Some(connection_vars(&db, &password))).await;
+    audit::record(&st.db, Entry { actor: &user.username, action: "db.connect", target: &req.project, ip: &user.ip, ok: r.is_ok(), detail: &db }).await;
+    let message = r?;
+    sqlx::query("UPDATE standalone_databases SET connected_site = ? WHERE name = ?").bind(&req.project).bind(&db).execute(&st.db).await?;
+    Ok(Json(serde_json::json!({ "ok": true, "message": format!("{db} is connected to {}. {message}", req.project) })))
+}
+
+pub async fn sa_disconnect(State(st): State<AppState>, user: AuthUser, Path(db): Path<String>) -> ApiResult<Json<serde_json::Value>> {
+    owned(&st, cdb::STANDALONE, &db).await?;
+    let current: Option<(Option<String>,)> = sqlx::query_as("SELECT connected_site FROM standalone_databases WHERE name = ?").bind(&db).fetch_optional(&st.db).await?;
+    let Some(project) = current.and_then(|c| c.0) else {
+        return Ok(Json(serde_json::json!({ "ok": true, "message": "It was not connected." })));
+    };
+    // the project may be gone already
+    let r = match sites::load_pub(&st, &project).await {
+        Ok(_) => write_connection(&st, &project, None).await,
+        Err(_) => Ok(String::new()),
+    };
+    audit::record(&st.db, Entry { actor: &user.username, action: "db.disconnect", target: &project, ip: &user.ip, ok: r.is_ok(), detail: &db }).await;
+    r?;
+    sqlx::query("UPDATE standalone_databases SET connected_site = NULL WHERE name = ?").bind(&db).execute(&st.db).await?;
+    Ok(Json(serde_json::json!({ "ok": true, "message": format!("{db} is disconnected from {project}.") })))
 }
 
 // ---- WordPress ----

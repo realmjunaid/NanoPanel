@@ -220,6 +220,21 @@ pub fn site_name(s: &str) -> Result<(), ValidationError> {
     Ok(())
 }
 
+/// The title the owner types for a project: shown in the panel only, never
+/// used in a path, command or unit. 1-60 characters; letters (any language),
+/// digits, spaces and a few punctuation marks.
+pub fn display_name(s: &str) -> Result<(), ValidationError> {
+    let t = s.trim();
+    let n = t.chars().count();
+    if n == 0 || n > 60 || s != t {
+        return Err(ValidationError::Other("the project name must be 1-60 characters".into()));
+    }
+    if !t.chars().all(|c| c.is_alphanumeric() || " -_.&'()+!,@#".contains(c)) {
+        return Err(ValidationError::Other("the project name may use letters, digits, spaces and - _ . & ' ( ) + ! , @ #".into()));
+    }
+    Ok(())
+}
+
 pub fn linux_user_for(name: &str) -> String {
     format!("np_{name}")
 }
@@ -494,6 +509,19 @@ pub fn placeholder_html(spec: &SiteSpec) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::display_name;
+
+    #[test]
+    fn titles() {
+        for ok in ["Al Hadi Shop", "My Telegram Bot", "Shop (BD) 2", "a", "দোকান ১", "R&D - test_1.0", "Caf\u{e9} Noir"] {
+            assert!(display_name(ok).is_ok(), "{ok}");
+        }
+        for bad in ["", " ", " lead", "trail ", "<b>", "a\nb", "tab\tx", "a;b", "$(id)", "a/b", "a\\b", "`x`", "a\"b", &"x".repeat(61)] {
+            assert!(display_name(bad).is_err(), "{bad:?}");
+        }
+        assert!(display_name(&"x".repeat(60)).is_ok());
+    }
+
     use super::*;
 
     fn spec(kind: SiteKind) -> SiteSpec {

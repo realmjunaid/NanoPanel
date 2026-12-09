@@ -4,6 +4,21 @@ use serde::{Deserialize, Serialize};
 
 use crate::validate::ValidationError;
 
+/// Owner of the databases made on the Databases page, outside any project.
+/// Two letters is not a valid project name (3 or more), so no project can ever
+/// use it, and the usual `<owner>_<suffix>` naming keeps these databases apart
+/// from every project's.
+pub const STANDALONE: &str = "sa";
+
+/// A database owner: a project name or `STANDALONE`.
+pub fn owner(s: &str) -> Result<(), ValidationError> {
+    if s == STANDALONE {
+        Ok(())
+    } else {
+        crate::site::site_name(s)
+    }
+}
+
 /// Database (and its user) for a site: `<site>_<suffix>`, lowercase,
 /// letters/digits/underscore, at most 64 characters.
 pub fn db_name(site: &str, name: &str) -> Result<(), ValidationError> {
@@ -152,6 +167,10 @@ mod tests {
 
     #[test]
     fn names() {
+        assert!(owner("sa").is_ok() && owner("blog").is_ok() && owner("ab").is_err() && owner("").is_err());
+        assert!(db_name(STANDALONE, "sa_shop").is_ok() && db_name(STANDALONE, "sax_shop").is_err() && db_name(STANDALONE, "sa_").is_err());
+        // a project named like the start of another's database cannot see it
+        assert!(db_name("sale", "sa_shop").is_err() && db_name(STANDALONE, "sale_main").is_err());
         assert!(db_name("blog", "blog_wp").is_ok());
         assert!(db_name("blog", "blog_main_2").is_ok());
         assert!(db_name("blog", "blog2_wp").is_err());

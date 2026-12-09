@@ -3,7 +3,7 @@ import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Copy, Database, Download, Eye, KeyRound, LogIn, Plus, RefreshCw, Table2, Trash2, Upload } from "lucide-react";
-import { api, upload, type DbCreated, type DbServer, type DbView, type OkMsg, type Site, type TableInfo, type WpAction } from "../lib/api";
+import { api, isApp, upload, type DbCreated, type DbServer, type DbView, type OkMsg, type Site, type TableInfo, type WpAction } from "../lib/api";
 import { Badge, Button, Card, CardTitle, ConfirmDialog, EmptyState, ErrorBox, Field, Input, Meter, Skeleton, Toggle, useToast } from "../components/ui";
 import { formatBytes, formatTime, genPassword } from "../lib/utils";
 import { useWpLogin } from "../lib/wpLogin";
@@ -49,19 +49,110 @@ export function DbServerCard() {
   );
 }
 
+function ConnectBox({ d, onChanged }: { d: DbView; onChanged: () => void }) {
+  const toast = useToast();
+  const sites = useQuery({ queryKey: ["sites"], queryFn: () => api.get<Site[]>("/sites") });
+  const apps = (sites.data ?? []).filter((x) => isApp(x.kind));
+  const [project, setProject] = useState("");
+  const connect = useMutation({
+    mutationFn: () => api.post<OkMsg>(`/databases/standalone/${d.name}/connect`, { project: project || apps[0]?.name }),
+    onSuccess: (r) => { onChanged(); toast("ok", r.message || "Connected."); },
+  });
+  const disconnect = useMutation({
+    mutationFn: () => api.post<OkMsg>(`/databases/standalone/${d.name}/disconnect`),
+    onSuccess: (r) => { onChanged(); toast("ok", r.message || "Disconnected."); },
+  });
+  const err = connect.error || disconnect.error;
+  return (
+    <div className="space-y-2 rounded-xl border border-[var(--border)] p-3 text-sm" data-testid={`connect-${d.name}`}>
+      {d.connected_to ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <span>Connected to <Link to="/projects/$name" params={{ name: d.connected_to }} className="font-medium text-accent">{d.connected_to}</Link>. Its Environment has DATABASE_URL, DB_HOST, DB_PORT, DB_NAME, DB_USER and DB_PASSWORD.</span>
+          <Button variant="ghost" onClick={() => disconnect.mutate()} loading={disconnect.isPending}>Disconnect</Button>
+        </div>
+      ) : apps.length === 0 ? (
+        <p className="text-[var(--muted)]">To connect it to a Node.js, Python or bot project, create one first. For WordPress or Laravel, copy the details above into wp-config.php or .env.</p>
+      ) : (
+        <div className="flex flex-wrap items-center gap-2">
+          <label htmlFor={`pick-${d.name}`} className="text-[var(--muted)]">Connect to project</label>
+          <select id={`pick-${d.name}`} className="min-h-11 rounded-xl border border-[var(--border)] bg-transparent px-3 text-sm" value={project || apps[0]?.name} onChange={(e) => setProject(e.target.value)}>
+            {apps.map((a) => <option key={a.name} value={a.name}>{a.display_name || a.name}</option>)}
+          </select>
+          <Button onClick={() => connect.mutate()} loading={connect.isPending}>Connect</Button>
+        </div>
+      )}
+      {err ? <ErrorBox error={err} /> : null}
+    </div>
+  );
+}
+
+function NewDatabase({ onCreated }: { onCreated: () => void }) {
+  const toast = useToast();
+  const [name, setName] = useState("");
+  const [created, setCreated] = useState<DbCreated | null>(null);
+  const create = useMutation({
+    mutationFn: () => api.post<DbCreated>("/databases", { name }),
+    onSuccess: (r) => { setCreated(r); setName(""); onCreated(); toast("ok", "Database created."); },
+  });
+  return (
+    <Card>
+      <CardTitle icon={<Plus className="size-4" />}>New database</CardTitle>
+      <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); create.mutate(); }}>
+        <Field label="Name" htmlFor="sa-name" help="Lowercase letters, digits and _. It is not tied to a project, so you can connect it to any Node.js, Python or bot project, or copy the details into WordPress or Laravel. The user gets the same name and only this database.">
+          <div className="flex items-center gap-1">
+            <span className="font-mono text-sm text-[var(--muted)]">sa_</span>
+            <Input id="sa-name" value={name} onChange={(e) => setName(e.target.value.toLowerCase())} className="font-mono" autoComplete="off" />
+          </div>
+        </Field>
+        {create.error ? <ErrorBox error={create.error} /> : null}
+        <Button type="submit" loading={create.isPending} disabled={!name}>Create database</Button>
+      </form>
+      {created && (
+        <div className="mt-4 space-y-1 rounded-xl border border-[var(--border)] p-3 text-sm" data-testid="db-created">
+          <p className="font-medium">Save these details. The password can be shown again later.</p>
+          <p>Database and user: <code className="font-mono">{created.name}</code></p>
+          <p>Password: <code className="font-mono">{created.password}</code></p>
+          <p>Host: <code className="font-mono">{created.host}</code> · Port: <code className="font-mono">{created.port}</code></p>
+          {created.url && (
+            <p className="flex flex-wrap items-center gap-2">URL: <code className="break-all font-mono">{created.url}</code>
+              <Button variant="ghost" aria-label="Copy connection URL" onClick={() => { copy(created.url!); toast("ok", "Copied."); }}><Copy className="size-4" /></Button>
+            </p>
+          )}
+        </div>
+      )}
+    </Card>
+  );
+}
+
 export function DatabasesPage() {
+  const qc = useQueryClient();
+  const server = useDbServer();
   const q = useQuery({ queryKey: ["databases"], queryFn: () => api.get<DbView[]>("/databases") });
+  const changed = () => { q.refetch(); qc.invalidateQueries({ queryKey: ["tables"] }); };
+  const mine = (q.data ?? []).filter((d) => d.standalone);
+  const ofProjects = (q.data ?? []).filter((d) => !d.standalone);
   return (
     <div className="space-y-4">
       <h1 className="text-2xl font-semibold">Databases</h1>
       <DbServerCard />
+      {server.data?.running && <NewDatabase onCreated={changed} />}
       <Card>
-        <CardTitle icon={<Table2 className="size-4" />}>All databases</CardTitle>
-        {q.error ? <ErrorBox error={q.error} onRetry={() => q.refetch()} /> : !q.data ? <Skeleton className="h-16" /> : q.data.length === 0 ? (
-          <EmptyState icon={<Database className="size-6" />} title="No databases yet" text="Open a project and use its Database tab to create one." />
+        <CardTitle icon={<Database className="size-4" />}>Your databases</CardTitle>
+        {q.error ? <ErrorBox error={q.error} onRetry={() => q.refetch()} /> : !q.data ? <Skeleton className="h-16" /> : mine.length === 0 ? (
+          <EmptyState icon={<Database className="size-6" />} title="No databases of your own yet" text="Create one above, then connect it to a project." />
+        ) : (
+          <ul className="divide-y divide-[var(--border)]" data-testid="standalone-dbs">
+            {mine.map((d) => <DbRow key={d.name} site={SA} d={d} onChanged={changed} />)}
+          </ul>
+        )}
+      </Card>
+      <Card>
+        <CardTitle icon={<Table2 className="size-4" />}>Project databases</CardTitle>
+        {!q.data ? <Skeleton className="h-16" /> : ofProjects.length === 0 ? (
+          <EmptyState icon={<Database className="size-6" />} title="No project databases" text="Open a project and use its Database tab to create one." />
         ) : (
           <ul className="divide-y divide-[var(--border)]" data-testid="all-dbs">
-            {q.data.map((d) => (
+            {ofProjects.map((d) => (
               <li key={d.name} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-3 text-sm">
                 <span className="font-mono font-medium">{d.name}</span>
                 <span className="text-[var(--muted)]">{formatBytes(d.size_bytes)} · {d.tables} tables</span>
@@ -75,8 +166,11 @@ export function DatabasesPage() {
   );
 }
 
+const SA = "sa";
+const dbBase = (site: string, db: string) => (site === SA ? `/databases/standalone/${db}` : `/sites/${site}/databases/${db}`);
+
 function Tables({ site, db }: { site: string; db: string }) {
-  const q = useQuery({ queryKey: ["tables", site, db], queryFn: () => api.get<TableInfo[]>(`/sites/${site}/databases/${db}/tables`) });
+  const q = useQuery({ queryKey: ["tables", site, db], queryFn: () => api.get<TableInfo[]>(`${dbBase(site, db)}/tables`) });
   if (q.error) return <ErrorBox error={q.error} />;
   if (!q.data) return <Skeleton className="h-10" />;
   if (q.data.length === 0) return <p className="text-sm text-[var(--muted)]">No tables yet.</p>;
@@ -102,13 +196,14 @@ function DbRow({ site, d, onChanged }: { site: string; d: DbView; onChanged: () 
   const [del, setDel] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  const base = `/sites/${site}/databases/${d.name}`;
+  const base = dbBase(site, d.name);
+  const standalone = site === SA;
   const reveal = useMutation({ mutationFn: () => api.get<{ password: string }>(`${base}/password`), onSuccess: (r) => setPassword(r.password) });
   const reset = useMutation({
     mutationFn: () => api.post<{ password: string }>(`${base}/password`),
     onSuccess: (r) => { setPassword(r.password); toast("ok", "New password set. Update your app's config."); },
   });
-  const remove = useMutation({ mutationFn: () => api.del<OkMsg>(base, { confirm: d.name }), onSuccess: () => { setDel(false); onChanged(); toast("ok", "Database deleted. A dump was kept in the project's backups."); } });
+  const remove = useMutation({ mutationFn: () => api.del<OkMsg>(base, { confirm: d.name }), onSuccess: () => { setDel(false); onChanged(); toast("ok", standalone ? "Database deleted. A dump was kept in the backups folder." : "Database deleted. A dump was kept in the project's backups."); } });
   const imp = useMutation({
     mutationFn: (f: File) => upload<OkMsg>(`${base}/import`, f, setProgress, f.name.endsWith(".gz") ? "application/gzip" : "application/sql"),
     onSuccess: () => { onChanged(); qc.invalidateQueries({ queryKey: ["tables", site, d.name] }); toast("ok", "Import finished. The old data was dumped to backups first."); },
@@ -121,7 +216,8 @@ function DbRow({ site, d, onChanged }: { site: string; d: DbView; onChanged: () 
         <span className="text-sm text-[var(--muted)]">{formatBytes(d.size_bytes)} · {d.tables} tables · created {formatTime(d.created_at)}</span>
       </div>
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
-        <dt className="text-[var(--muted)]">Host</dt><dd className="font-mono">localhost</dd>
+        <dt className="text-[var(--muted)]">Host</dt><dd className="font-mono">{standalone ? "127.0.0.1" : "localhost"}</dd>
+        {standalone && <><dt className="text-[var(--muted)]">Port</dt><dd className="font-mono">3306</dd></>}
         <dt className="text-[var(--muted)]">Database</dt><dd className="font-mono">{d.name}</dd>
         <dt className="text-[var(--muted)]">User</dt><dd className="font-mono">{d.user}</dd>
         <dt className="text-[var(--muted)]">Password</dt>
@@ -136,6 +232,14 @@ function DbRow({ site, d, onChanged }: { site: string; d: DbView; onChanged: () 
           )}
         </dd>
       </dl>
+      {standalone && password && (
+        <div className="flex flex-wrap items-center gap-2 text-sm" data-testid="db-url">
+          <span className="text-[var(--muted)]">Connection URL</span>
+          <code className="break-all font-mono">{`mysql://${d.user}:${password}@127.0.0.1:3306/${d.name}`}</code>
+          <Button variant="ghost" aria-label="Copy connection URL" onClick={() => { copy(`mysql://${d.user}:${password}@127.0.0.1:3306/${d.name}`); toast("ok", "Copied."); }}><Copy className="size-4" /></Button>
+        </div>
+      )}
+      {standalone && <ConnectBox d={d} onChanged={onChanged} />}
       {reveal.error || reset.error || imp.error ? <ErrorBox error={reveal.error || reset.error || imp.error} /> : null}
       {progress !== null && <Meter value={progress * 100} label="Upload" />}
       <div className="flex flex-wrap gap-2">
@@ -151,7 +255,7 @@ function DbRow({ site, d, onChanged }: { site: string; d: DbView; onChanged: () 
       </div>
       {showTables && <Tables site={site} db={d.name} />}
       <ConfirmDialog open={del} onClose={() => setDel(false)} title="Delete database" word={d.name} action="Delete database"
-        text="The database and its user are removed. A final dump is saved in this project's backup folder."
+        text={standalone ? "The database and its user are removed. A final dump is saved in the backups folder." : "The database and its user are removed. A final dump is saved in this project's backup folder."}
         onConfirm={() => remove.mutate()} loading={remove.isPending} error={remove.error} />
     </li>
   );

@@ -132,7 +132,7 @@ test("github: connect the GitHub App like Dokploy, pick repo, deploy newest and 
   await page.getByRole("tab", { name: "Deploy" }).click();
   await page.getByLabel("Repository").selectOption("octocat/shop");
   await expect(page.getByLabel("Branch")).toHaveValue("main");
-  await page.getByRole("button", { name: "Use this repository" }).click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
   const src = page.getByTestId("git-source");
   await expect(src).toContainText("octocat/shop");
   await expect(page.getByText("Update available")).toBeVisible();
@@ -154,6 +154,20 @@ test("github: connect the GitHub App like Dokploy, pick repo, deploy newest and 
   await page.getByRole("tab", { name: "Overview" }).click();
   await page.getByRole("tab", { name: "Logs" }).click();
   await expect(page.getByTestId("app-logs")).toContainText("gh build 1111111");
+
+  // Overview: Redeploy fetches the newest commit of the saved branch (manual) and shows the deploy
+  await page.getByRole("tab", { name: "Overview" }).click();
+  await page.getByRole("button", { name: "Redeploy" }).click();
+  await expect(page.getByTestId("deploy-log")).toContainText("Deploy finished.", { timeout: 90_000 });
+  await expect(page.getByTestId("releases").locator("li").first()).toContainText("2222222 Add checkout", { timeout: 90_000 });
+  // Reload restarts the process, Stop and Start switch it off and on
+  await page.getByRole("tab", { name: "Overview" }).click();
+  await page.getByRole("button", { name: "Reload" }).click();
+  await expect(page.getByText(/restarted/i).first()).toBeVisible();
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Start", exact: true })).toBeVisible({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Start", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible({ timeout: 30_000 });
 
   // disconnect: the Deploy tab asks to connect again
   await page.goto("/settings");
