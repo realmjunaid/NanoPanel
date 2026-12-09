@@ -68,6 +68,9 @@ async fn main() -> anyhow::Result<()> {
             (vec![], None)
         }
     };
+    // the test sandbox may run as a normal user: then the panel is the same
+    // user and the socket keeps its owner (chown would need root)
+    let socket_gid = if sandbox.is_some() && unsafe { libc::geteuid() } != 0 { None } else { socket_gid };
     let cfg = AgentConfig { socket, allowed_uids, socket_gid };
     let listener = bind(&cfg)?;
     let agent = match &sandbox {
