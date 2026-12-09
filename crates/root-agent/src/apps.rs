@@ -246,6 +246,13 @@ fn node_arch() -> R<&'static str> {
 
 /// Download the newest release of a Node.js major line from nodejs.org,
 /// check it against SHASUMS256.txt, and unpack it into the runtimes folder.
+/// App users run Node.js from here: the folder must be world-readable. The
+/// agent's UMask=0077 makes the staging folder it unpacks into 0700, and that
+/// folder becomes this one; apps then failed to start ("permission denied").
+fn open_runtime(dir: &Path) -> R<()> {
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).map_err(io("chmod runtime"))
+}
+
 pub fn install_node(host: &dyn Host, paths: &Paths, v: NodeVersion, log: Option<&Path>) -> R<String> {
     let say = |m: &str| {
         if let Some(l) = log {
@@ -254,6 +261,8 @@ pub fn install_node(host: &dyn Host, paths: &Paths, v: NodeVersion, log: Option<
     };
     let dir = node_dir(paths, v);
     if dir.join("bin/node").exists() {
+        // repairs runtimes installed before v0.2.2 as root-only (0700)
+        open_runtime(&dir)?;
         return Ok(format!("Node.js {} is already installed.", v.major()));
     }
     let arch = node_arch()?;
@@ -310,6 +319,7 @@ pub fn install_node(host: &dyn Host, paths: &Paths, v: NodeVersion, log: Option<
             return Err(format!("unpack failed: {}", o.stderr.trim()));
         }
         fs::rename(&stage, &dir).map_err(io("install runtime"))?;
+        open_runtime(&dir)?;
         Ok(format!("Installed Node.js {} ({}).", v.major(), file.trim_end_matches(&suffix).trim_start_matches("node-")))
     })();
     let _ = fs::remove_dir_all(&work);
@@ -1299,6 +1309,21 @@ mod tests {
         assert!(release_id("20261209-101500").is_ok());
         assert!(release_id("../../etc/passwd").is_err());
         assert!(release_id("20261209_101500").is_err());
+    }
+
+    #[test]
+    fn node_runtime_is_readable_by_app_users() {
+        let d = tempfile::tempdir().unwrap();
+        let paths = crate::testing::temp_paths(d.path(), false);
+        let host = crate::testing::FakeHost::with_paths(false, &paths);
+        // installed by an older agent: root-only
+        let dir = node_dir(&paths, NodeVersion::V22);
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::write(dir.join("bin/node"), "").unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let m = install_node(&host, &paths, NodeVersion::V22, None).unwrap();
+        assert!(m.contains("already installed"), "{m}");
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o755);
     }
 
     #[test]

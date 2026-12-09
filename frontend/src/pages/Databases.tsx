@@ -95,6 +95,8 @@ function NewDatabase({ onCreated }: { onCreated: () => void }) {
   const pg = useQuery({ queryKey: ["pg-server"], queryFn: () => api.get<DbServer>("/databases/postgres") });
   const mysqlOn = !!mysql.data?.running;
   const pgOn = !!pg.data?.running;
+  // installed but stopped needs a start, not an install
+  const why = (s?: DbServer) => s?.installed ? " (not running: start it on the Services page)" : " (install it on the Services page first)";
   useEffect(() => {
     if (!mysql.isFetched) return;
     if (!mysqlOn && pgOn && engine === "mysql") setEngine("postgres");
@@ -111,8 +113,8 @@ function NewDatabase({ onCreated }: { onCreated: () => void }) {
       <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); create.mutate(); }}>
         <Field label="Type" htmlFor="sa-engine">
           <select id="sa-engine" className="min-h-11 rounded-xl border border-[var(--border)] bg-transparent px-3 text-sm" value={engine} onChange={(e) => setEngine(e.target.value as "mysql" | "postgres")}>
-            <option value="mysql" disabled={!mysqlOn}>MySQL / MariaDB{mysqlOn ? "" : " (install it on the Services page first)"}</option>
-            <option value="postgres" disabled={!pgOn}>PostgreSQL{pgOn ? "" : " (install it on the Services page first)"}</option>
+            <option value="mysql" disabled={!mysqlOn}>MySQL / MariaDB{mysqlOn ? "" : why(mysql.data)}</option>
+            <option value="postgres" disabled={!pgOn}>PostgreSQL{pgOn ? "" : why(pg.data)}</option>
           </select>
         </Field>
         <Field label="Name" htmlFor="sa-name" help="Lowercase letters, digits and _. It is not tied to a project, so you can connect it to any Node.js, Python or bot project, or copy the details into WordPress or Laravel. The user gets the same name and only this database.">

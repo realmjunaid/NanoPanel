@@ -159,11 +159,11 @@ export function ServicesPage() {
                 {pg.data?.installed && <Link to="/databases" className="text-sm font-medium text-accent">Open Databases</Link>}
                 {pg.data?.installed && uninstallBtn("PostgreSQL", "postgresql", "Removes PostgreSQL and its data from the server. A backup of every database is saved first (PostgreSQL must be running). Only possible when the panel has no PostgreSQL database left.", { component: "postgresql" })}
               </Row>
-              <Row logo="redis" name="Redis" text="Object cache with a separate user per project." status={!redis.data ? "unknown" : redis.data.running ? "running" : redis.data.configured ? "stopped" : "missing"}>
-                {redis.data && !redis.data.configured && <Button onClick={() => ask("Set up Redis?", "Installs Redis if needed, 128 MB memory cap, and turns off the default user.", () => api.post("/server/redis/setup", { max_mb: 128 }))}><Download className="size-4" /> Install</Button>}
+              <Row logo="redis" name="Redis" text="Object cache with a separate user per project." status={!redis.data ? "unknown" : redis.data.running ? "running" : redis.data.configured ? "stopped" : redis.data.installed ? "installed" : "missing"}>
+                {redis.data && !redis.data.configured && <Button onClick={() => ask(redis.data?.installed ? "Set up Redis?" : "Install Redis?", `${redis.data?.installed ? "Redis is installed but not set up for the panel yet. This sets" : "Installs Redis and sets"} a 128 MB memory cap and turns off the default user.`, () => api.post("/server/redis/setup", { max_mb: 128 }), redis.data?.installed ? "Set up" : "Install")}><Download className="size-4" /> {redis.data.installed ? "Set up" : "Install"}</Button>}
                 {redis.data?.configured && power("redis", "redis", "Redis", !!redis.data.running, "Projects that use Redis as a cache lose it while it is stopped.")}
                 {redis.data?.configured && <Link to="/server" className="text-sm font-medium text-accent">Settings on the Server page</Link>}
-                {redis.data?.configured && uninstallBtn("Redis", "redis", "Removes Redis from the server. Only possible when no project has Redis turned on.", { component: "redis" })}
+                {(redis.data?.configured || redis.data?.installed) && uninstallBtn("Redis", "redis", "Removes Redis from the server. Only possible when no project has Redis turned on.", { component: "redis" })}
               </Row>
             </div>
           </section>

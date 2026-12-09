@@ -298,12 +298,15 @@ pub fn set_journal(host: &dyn Host, paths: &Paths, max_mb: u32, vacuum: bool) ->
 
 // ---------------- services ----------------
 
-pub fn service_control(host: &dyn Host, service: ManagedService, action: ServiceAction) -> R<String> {
+pub fn service_control(host: &dyn Host, paths: &Paths, service: ManagedService, action: ServiceAction) -> R<String> {
     let unit = service.unit();
+    if matches!(action, ServiceAction::Start | ServiceAction::Stop) && !service.can_toggle() {
+        return Err(format!("{} cannot be stopped or started here: the panel needs it.", service.label()));
+    }
+    if service == ManagedService::Postgresql {
+        return crate::postgres::control(host, paths, action);
+    }
     if matches!(action, ServiceAction::Start | ServiceAction::Stop) {
-        if !service.can_toggle() {
-            return Err(format!("{} cannot be stopped or started here: the panel needs it.", service.label()));
-        }
         let (verb, done) = if action == ServiceAction::Start { ("enable", "started") } else { ("disable", "stopped") };
         run_ok(host, Prog::Systemctl, &[verb, "--now", unit], verb)?;
         return Ok(format!("{} {done}.", service.label()));

@@ -48,21 +48,45 @@ impl SystemOps for Systemd {
     fn service_state(&self, service: ManagedService)
         -> std::pin::Pin<Box<dyn std::future::Future<Output = ServiceState> + Send + '_>> {
         Box::pin(async move {
-            let out = Command::new("systemctl")
-                .arg("show")
-                .arg("--property=LoadState,ActiveState")
-                .arg("--value")
-                .arg(service.unit())
-                .env_clear()
-                .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
-                .output();
-            let out = match tokio::time::timeout(Duration::from_secs(5), out).await {
-                Ok(Ok(o)) => o,
-                _ => return ServiceState::Unknown,
-            };
-            parse_systemctl_show(&String::from_utf8_lossy(&out.stdout))
+            // PostgreSQL: the clusters, not the always-"active" umbrella unit
+            let mut units = vec![service.unit().to_string()];
+            if service == ManagedService::Postgresql {
+                let c = postgres::cluster_units(&sites::Paths::system().pg_conf);
+                if !c.is_empty() {
+                    units = c;
+                }
+            }
+            let mut states = Vec::new();
+            for unit in &units {
+                let out = Command::new("systemctl")
+                    .arg("show")
+                    .arg("--property=LoadState,ActiveState")
+                    .arg("--value")
+                    .arg(unit)
+                    .env_clear()
+                    .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+                    .output();
+                states.push(match tokio::time::timeout(Duration::from_secs(5), out).await {
+                    Ok(Ok(o)) => parse_systemctl_show(&String::from_utf8_lossy(&o.stdout)),
+                    _ => ServiceState::Unknown,
+                });
+            }
+            combine_states(&states)
         })
     }
+}
+
+/// One state for several units: active when any is, else the first problem.
+pub fn combine_states(states: &[ServiceState]) -> ServiceState {
+    if states.contains(&ServiceState::Active) {
+        return ServiceState::Active;
+    }
+    for s in [ServiceState::Failed, ServiceState::Activating, ServiceState::Inactive, ServiceState::NotInstalled] {
+        if states.contains(&s) {
+            return s;
+        }
+    }
+    ServiceState::Unknown
 }
 
 /// `systemctl show --value` prints LoadState then ActiveState, one per line.
@@ -402,7 +426,7 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
                     AgentCommand::ApplyUpdate { upload, sha256, version } => done(update::apply(h, p, &upload, &sha256, &version)),
                     AgentCommand::RollbackUpdate => done(update::rollback(h, p, None)),
                     AgentCommand::CloneSite { from, to, dbs, mode } => done(clone::clone_site(h, p, &from, &to, &dbs, mode)),
-                    AgentCommand::ServiceControl { service, action } => done(system::service_control(h, service, action)),
+                    AgentCommand::ServiceControl { service, action } => done(system::service_control(h, p, service, action)),
                     _ => AgentResponse::Error { message: "unsupported".into() },
                 }
             })

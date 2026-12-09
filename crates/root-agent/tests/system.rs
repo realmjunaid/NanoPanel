@@ -108,7 +108,10 @@ async fn site_logs_are_rotated_as_the_site_user() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn start_stop_only_for_optional_services() {
-    let (_d, a, h, _paths) = setup();
+    let (_d, a, h, paths) = setup();
+    std::fs::create_dir_all(paths.pg_conf.join("16/main")).unwrap();
+    std::fs::write(paths.pg_conf.join("16/main/postgresql.conf"), "").unwrap();
+    *h.pg_running.lock().unwrap() = Some(true);
     let ctl = |service, action| AgentCommand::ServiceControl { service, action };
     // stop keeps it stopped after a reboot; start brings it back the same way
     let m = msg(handle(ctl(ManagedService::OpenLiteSpeed, ServiceAction::Stop), &a).await);
@@ -118,7 +121,7 @@ async fn start_stop_only_for_optional_services() {
     msg(handle(ctl(ManagedService::Fail2ban, ServiceAction::Stop), &a).await);
     msg(handle(ctl(ManagedService::Postgresql, ServiceAction::Start), &a).await);
     let calls = h.calls.lock().unwrap().clone();
-    for c in ["Systemctl disable --now lshttpd.service", "Systemctl enable --now redis-server.service", "Systemctl disable --now fail2ban.service", "Systemctl enable --now postgresql.service"] {
+    for c in ["Systemctl disable --now lshttpd.service", "Systemctl enable --now redis-server.service", "Systemctl disable --now fail2ban.service", "Systemctl enable --now postgresql.service", "Systemctl start postgresql@16-main.service"] {
         assert!(calls.iter().any(|x| x == c), "{c} missing: {calls:?}");
     }
     // the panel needs these: never stopped from here
@@ -131,4 +134,37 @@ async fn start_stop_only_for_optional_services() {
     }
     assert!(h.calls.lock().unwrap().is_empty());
     assert!(ManagedService::Redis.can_toggle() && !ManagedService::Nginx.can_toggle());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn postgresql_start_means_the_database_answers() {
+    // Seen on the real VPS: postgresql.service (an umbrella on Ubuntu) was
+    // "active" while the 16-main cluster was down, so Start did nothing.
+    let (_d, a, h, paths) = setup();
+    std::fs::create_dir_all(paths.pg_conf.join("16/main")).unwrap();
+    std::fs::write(paths.pg_conf.join("16/main/postgresql.conf"), "").unwrap();
+    std::fs::create_dir_all(paths.pg_conf.join("16/bad name")).unwrap();
+    assert_eq!(nanopanel_root_agent::postgres::cluster_units(&paths.pg_conf), vec!["postgresql@16-main.service"]);
+    let ctl = |action| AgentCommand::ServiceControl { service: ManagedService::Postgresql, action };
+
+    // the cluster does not come up: say so, with its log, instead of "started"
+    *h.pg_running.lock().unwrap() = Some(false);
+    let r = handle(ctl(ServiceAction::Start), &a).await;
+    assert!(matches!(&r, AgentResponse::Error { message } if message.contains("did not start")), "{r:?}");
+    assert!(h.calls.lock().unwrap().iter().any(|c| c == "Systemctl start postgresql@16-main.service"));
+    assert!(h.calls.lock().unwrap().iter().any(|c| c.starts_with("Journalctl -u postgresql@16-main.service")));
+
+    *h.pg_running.lock().unwrap() = Some(true);
+    assert!(msg(handle(ctl(ServiceAction::Restart), &a).await).contains("restarted"));
+    assert!(h.calls.lock().unwrap().iter().any(|c| c == "Systemctl restart postgresql@16-main.service"));
+    h.calls.lock().unwrap().clear();
+    assert!(msg(handle(ctl(ServiceAction::Stop), &a).await).contains("stopped"));
+    let calls = h.calls.lock().unwrap().clone();
+    assert!(calls.iter().any(|c| c == "Systemctl stop postgresql@16-main.service"), "{calls:?}");
+
+    // the Server page shows the cluster's state, not the umbrella's
+    use nanopanel_core::protocol::ServiceState as S;
+    assert_eq!(nanopanel_root_agent::combine_states(&[S::Inactive, S::Active]), S::Active);
+    assert_eq!(nanopanel_root_agent::combine_states(&[S::Failed]), S::Failed);
+    assert_eq!(nanopanel_root_agent::combine_states(&[]), S::Unknown);
 }

@@ -2,7 +2,7 @@
 // restarting the services the panel manages.
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Ban, BrickWall, HardDrive, Plus, RefreshCw, RotateCw, ScrollText, ServerCog, ShieldAlert, Trash2 } from "lucide-react";
+import { Ban, BrickWall, HardDrive, Plus, RefreshCw, RotateCw, ScrollText, ServerCog, ShieldAlert, ShieldCheck, Trash2, Zap } from "lucide-react";
 import {
   api, type Fail2banStatus, type FirewallReq, type FirewallView, type JournalStatus, type Msg, type OpenPort, type RedisStatus, type ServicesResp,
   type SwapStatus, type UpdatesStatus,
@@ -234,7 +234,7 @@ function ServicesCard() {
         <ul className="divide-y divide-[var(--border)]" data-testid="services">
           {v.services.filter((s) => s.service !== "nano_panel" && s.state !== "not_installed").map((s) => (
             <li key={s.service} className="flex flex-wrap items-center gap-2 py-2">
-              <span className="flex size-5 items-center justify-center">{serviceLogo(s.label) && <Logo name={serviceLogo(s.label)!} className="size-4" />}</span>
+              <span className="flex size-5 items-center justify-center">{serviceLogo(s.label) ? <Logo name={serviceLogo(s.label)!} className="size-4" /> : s.service === "open_lite_speed" ? <Zap className="size-4 text-sky-500" /> : s.service === "fail2ban" ? <ShieldCheck className="size-4 text-emerald-600" /> : null}</span>
               <span className="flex-1 text-sm font-medium">{s.label}</span>
               <Badge tone={s.state === "active" ? "green" : s.state === "failed" ? "red" : "neutral"}>{s.state}</Badge>
               <Button variant="ghost" onClick={() => setPending({ service: s.service, label: s.label, action: "reload" })}>Reload</Button>

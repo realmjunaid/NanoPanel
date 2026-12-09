@@ -275,6 +275,103 @@ fn sql(host: &dyn Host, q: &str) -> R<String> {
     sql_in(host, "postgres", q)
 }
 
+/// The systemd units of the database clusters (`postgresql@16-main.service`),
+/// from /etc/postgresql/<version>/<cluster>/. On Ubuntu `postgresql.service`
+/// only groups them: it says "active" even when every cluster is down.
+pub fn cluster_units(pg_conf: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let Ok(versions) = fs::read_dir(pg_conf) else { return out };
+    for v in versions.flatten() {
+        let ver = v.file_name().to_string_lossy().into_owned();
+        if ver.is_empty() || ver.len() > 8 || !ver.chars().all(|c| c.is_ascii_digit() || c == '.') {
+            continue;
+        }
+        let Ok(clusters) = fs::read_dir(v.path()) else { continue };
+        for c in clusters.flatten() {
+            let name = c.file_name().to_string_lossy().into_owned();
+            let ok = !name.is_empty() && name.len() <= 32 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+            if ok && c.path().join("postgresql.conf").is_file() {
+                out.push(format!("postgresql@{ver}-{name}.service"));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Wait up to ~6 s for PostgreSQL to answer.
+fn wait_running(host: &dyn Host) -> bool {
+    for i in 0..12 {
+        if sql(host, "SELECT 1;").is_ok() {
+            return true;
+        }
+        if i < 11 {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    }
+    false
+}
+
+/// Why the clusters did not start: the last lines of their journal.
+fn start_failure(host: &dyn Host, units: &[String]) -> String {
+    let mut args: Vec<&str> = Vec::new();
+    for u in units {
+        args.extend(["-u", u.as_str()]);
+    }
+    args.extend(["-n", "6", "--no-pager", "--quiet", "-o", "cat"]);
+    let log = host.run(Prog::Journalctl, &args).map(|o| o.stdout).unwrap_or_default();
+    let log: Vec<&str> = log.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    if log.is_empty() {
+        "PostgreSQL did not start. See: sudo journalctl -u 'postgresql@*' -n 30".into()
+    } else {
+        format!("PostgreSQL did not start: {}", log.join(" | ").chars().take(600).collect::<String>())
+    }
+}
+
+/// Start, stop or restart the real database clusters (not only the
+/// `postgresql.service` umbrella), and check that it answers after a start.
+pub fn control(host: &dyn Host, paths: &Paths, action: nanopanel_core::system::ServiceAction) -> R<String> {
+    use nanopanel_core::system::ServiceAction as A;
+    let units = cluster_units(&paths.pg_conf);
+    if units.is_empty() {
+        return Err("PostgreSQL is not installed (no cluster under /etc/postgresql).".into());
+    }
+    let run = |args: &[&str]| -> R<()> {
+        let o = host.run(Prog::Systemctl, args).map_err(io("systemctl"))?;
+        if o.ok { Ok(()) } else { Err(first_line(&o.stderr)) }
+    };
+    let units_s: Vec<&str> = units.iter().map(String::as_str).collect();
+    match action {
+        A::Stop => {
+            let mut args = vec!["stop"];
+            args.extend(&units_s);
+            run(&args).map_err(|e| format!("stopping PostgreSQL failed: {e}"))?;
+            let _ = run(&["disable", "--now", "postgresql.service"]);
+            return Ok("PostgreSQL stopped.".into());
+        }
+        A::Start => {
+            let _ = run(&["enable", "--now", "postgresql.service"]);
+            let mut args = vec!["start"];
+            args.extend(&units_s);
+            let _ = run(&args);
+        }
+        A::Restart | A::Reload => {
+            let mut args = vec![if action == A::Reload { "reload" } else { "restart" }];
+            args.extend(&units_s);
+            let _ = run(&args);
+        }
+    }
+    if !wait_running(host) {
+        return Err(start_failure(host, &units));
+    }
+    Ok(match action {
+        A::Start => "PostgreSQL started.",
+        A::Reload => "PostgreSQL reloaded.",
+        _ => "PostgreSQL restarted.",
+    }
+    .into())
+}
+
 fn installed() -> bool {
     fs::read_dir(PG_LIB).map(|d| d.flatten().any(|e| e.path().join("bin/postgres").exists())).unwrap_or(false)
 }
@@ -282,7 +379,7 @@ fn installed() -> bool {
 pub fn server_status(host: &dyn Host, _paths: &Paths) -> DbServer {
     match sql(host, "SHOW server_version;") {
         Ok(v) => DbServer { installed: true, running: true, version: Some(v.trim().to_string()) },
-        Err(_) => DbServer { installed: installed(), running: false, version: None },
+        Err(_) => DbServer { installed: installed() || !cluster_units(&_paths.pg_conf).is_empty(), running: false, version: None },
     }
 }
 
@@ -346,10 +443,8 @@ pub fn install(host: &dyn Host, paths: &Paths) -> R<String> {
     if !o.ok {
         return Err(format!("enable postgresql failed: {}", first_line(&o.stderr)));
     }
-    let o = host.run(Prog::Systemctl, &["restart", "postgresql.service"]).map_err(io("systemctl"))?;
-    if !o.ok {
-        return Err(format!("starting PostgreSQL failed: {}", first_line(&o.stderr)));
-    }
+    // the umbrella unit "succeeds" even when a cluster fails: start and check the clusters
+    control(host, paths, nanopanel_core::system::ServiceAction::Restart)?;
     Ok("PostgreSQL is installed, listens on 127.0.0.1 only, and is tuned for this server's RAM.".into())
 }
 

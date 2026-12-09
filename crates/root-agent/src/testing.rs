@@ -43,6 +43,8 @@ pub struct FakeHost {
     pub pg_dumpall_fails: Mutex<bool>,
     /// When systemd says OpenLiteSpeed last started (unix seconds); None: unknown.
     pub ols_started: Mutex<Option<u64>>,
+    /// Fake PostgreSQL: Some(answers?) instead of a real local psql.
+    pub pg_running: Mutex<Option<bool>>,
 }
 
 impl Drop for FakeHost {
@@ -289,6 +291,11 @@ impl Host for FakeHost {
                     std::fs::write(p, &o.stdout)?;
                 }
                 Ok(o)
+            }
+            Prog::Setpriv if args.contains(&"/usr/bin/psql") && self.pg_running.lock().unwrap().is_some() => {
+                let ok = self.pg_running.lock().unwrap().unwrap();
+                Ok(CmdOut { ok, stdout: if ok { "16.4
+".into() } else { String::new() }, stderr: if ok { String::new() } else { "psql: error: connection to server failed".into() } })
             }
             Prog::Setpriv if args.iter().any(|a| *a == "/usr/bin/pg_dumpall") => {
                 let ok = !*self.pg_dumpall_fails.lock().unwrap();
