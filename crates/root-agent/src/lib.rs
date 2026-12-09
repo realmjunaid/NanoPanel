@@ -128,6 +128,10 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
             Ok(cert) => AgentResponse::Cert { cert },
             Err(message) => AgentResponse::Error { message },
         },
+        AgentCommand::PanelCertStatus => match sites::panel_cert_status(agent.host.as_ref(), &agent.paths) {
+            Ok(cert) => AgentResponse::Cert { cert },
+            Err(message) => AgentResponse::Error { message },
+        },
         AgentCommand::ListBackups { name } => match sites::list_backups(&agent.paths, &name) {
             Ok(backups) => AgentResponse::Backups { backups },
             Err(message) => AgentResponse::Error { message },
@@ -335,6 +339,18 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
                     AgentCommand::IssueCert { name, method, email, cloudflare_token } => {
                         done(sites::issue_cert(h, p, &name, method, email.as_deref(), cloudflare_token.as_deref()))
                     }
+                    AgentCommand::ApplyPanelDomain { domain, panel_port, ssl } => {
+                        done(sites::apply_panel_domain(h, p, domain.as_deref(), panel_port, ssl))
+                    }
+                    AgentCommand::IssuePanelCert { domain, panel_port, method, email, cloudflare_token } => done(sites::issue_panel_cert(
+                        h,
+                        p,
+                        &domain,
+                        panel_port,
+                        method,
+                        email.as_deref(),
+                        cloudflare_token.as_deref(),
+                    )),
                     AgentCommand::Deploy { name, upload, commit } => match apps::start_deploy(&a, &name, &upload, commit) {
                         Ok(release) => AgentResponse::Release { release },
                         Err(message) => AgentResponse::Error { message },
@@ -406,6 +422,7 @@ async fn serve_conn(mut stream: UnixStream, agent: Arc<Agent>) {
         Ok(Ok(cmd)) => {
             match &cmd {
                 AgentCommand::IssueCert { name, method, .. } => tracing::info!(name, ?method, "agent command: issue_cert"),
+                AgentCommand::IssuePanelCert { domain, method, .. } => tracing::info!(domain, ?method, "agent command: issue_panel_cert"),
                 AgentCommand::CreateDatabase { site, db, .. } | AgentCommand::SetDbPassword { site, db, .. } | AgentCommand::ImportDatabase { site, db, .. } => {
                     tracing::info!(site, db, "agent command: database (password not logged)")
                 }

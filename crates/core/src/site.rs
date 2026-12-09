@@ -301,6 +301,39 @@ fn ssl_lines(spec: &SiteSpec) -> String {
     )
 }
 
+/// Let's Encrypt certificate name for the panel's own domain.
+pub const PANEL_CERT_NAME: &str = "np-panel";
+
+fn panel_ssl_lines() -> String {
+    let live = format!("{LETSENCRYPT_LIVE}/{PANEL_CERT_NAME}");
+    format!(
+        "    ssl_certificate {live}/fullchain.pem;\n    ssl_certificate_key {live}/privkey.pem;\n    ssl_protocols TLSv1.2 TLSv1.3;\n    ssl_prefer_server_ciphers off;\n    ssl_session_cache shared:np_ssl:10m;\n    ssl_session_timeout 1d;\n    ssl_session_tickets off;\n"
+    )
+}
+
+/// Nginx for opening the panel at `https://domain` (443 → panel port).
+/// Without SSL only ACME challenges are served on port 80; the UI stays on
+/// the panel port until a certificate is issued.
+pub fn render_panel_nginx(domain: &str, panel_port: u16, ssl: bool) -> String {
+    let mut out = format!("# Managed by NanoPanel. Panel domain. Do not edit.\n");
+    if ssl {
+        out += &format!(
+            "server {{\n    listen 80;\n    listen [::]:80;\n    server_name {domain};\n\n{acme}\n    location / {{\n        return 301 https://$host$request_uri;\n    }}\n}}\n\n",
+            acme = acme_location(),
+        );
+        out += &format!(
+            "server {{\n    listen 443 ssl http2;\n    listen [::]:443 ssl http2;\n{ssl}    server_name {domain};\n\n    access_log /var/log/nginx/np-panel.access.log;\n    error_log /var/log/nginx/np-panel.error.log warn;\n    client_max_body_size 2048m;\n\n    location / {{\n        proxy_pass https://127.0.0.1:{panel_port};\n        proxy_ssl_verify off;\n        proxy_http_version 1.1;\n        proxy_set_header Host $host;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header X-Forwarded-For $remote_addr;\n        proxy_set_header X-Forwarded-Proto $scheme;\n        proxy_set_header X-Forwarded-Host $host;\n        proxy_set_header Upgrade $http_upgrade;\n        proxy_set_header Connection $np_connection_upgrade;\n        proxy_read_timeout 3600s;\n        proxy_send_timeout 3600s;\n    }}\n}}\n",
+            ssl = panel_ssl_lines(),
+        );
+    } else {
+        out += &format!(
+            "server {{\n    listen 80;\n    listen [::]:80;\n    server_name {domain};\n\n{acme}\n    location / {{\n        return 404;\n    }}\n}}\n",
+            acme = acme_location(),
+        );
+    }
+    out
+}
+
 /// Shared Nginx snippet (installed once) for WebSocket upgrades.
 pub const NGINX_COMMON: &str = "# Managed by NanoPanel.\nmap $http_upgrade $np_connection_upgrade {\n    default upgrade;\n    ''      close;\n}\n";
 
@@ -574,6 +607,27 @@ mod tests {
         assert!(c.contains("root /home/np_blog/public;"));
         assert!(c.contains("client_max_body_size 64m;"));
         assert!(!c.contains("proxy_pass"));
+    }
+
+    #[test]
+    fn panel_nginx_http_only_serves_acme() {
+        let c = render_panel_nginx("panel.example.com", 8443, false);
+        assert!(c.contains("server_name panel.example.com;"));
+        assert!(c.contains("acme-challenge"));
+        assert!(c.contains("return 404;"));
+        assert!(!c.contains("listen 443"));
+        assert!(!c.contains("proxy_pass"));
+    }
+
+    #[test]
+    fn panel_nginx_https_proxies_to_panel_port() {
+        let c = render_panel_nginx("panel.example.com", 8443, true);
+        assert!(c.contains("listen 443 ssl http2;"));
+        assert!(c.contains(&format!("ssl_certificate {LETSENCRYPT_LIVE}/{PANEL_CERT_NAME}/fullchain.pem;")));
+        assert!(c.contains("proxy_pass https://127.0.0.1:8443;"));
+        assert!(c.contains("proxy_ssl_verify off;"));
+        assert!(c.contains("proxy_set_header X-Forwarded-For $remote_addr;"));
+        assert!(c.contains("return 301 https://$host$request_uri;"));
     }
 
     #[test]

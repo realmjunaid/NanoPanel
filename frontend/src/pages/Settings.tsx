@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bell, KeyRound, Lock, Palette, ShieldCheck, Award } from "lucide-react";
+import { Bell, CheckCircle2, Globe, KeyRound, Lock, Palette, ShieldCheck, Award, XCircle } from "lucide-react";
 import { GithubSettings } from "./GitHub";
 import { UpdateCard } from "./Update";
-import { api, type AcmeView, type Me, type TelegramView, type TotpSetup } from "../lib/api";
-import { Badge, Button, Card, CardTitle, ErrorBox, Field, Input, Skeleton, useToast } from "../components/ui";
+import { api, type AcmeView, type Me, type PanelDomainView, type TelegramView, type TotpSetup } from "../lib/api";
+import { Badge, Button, Card, CardTitle, ErrorBox, Field, Input, Skeleton, Toggle, useToast } from "../components/ui";
 import { PageHeader } from "../components/Layout";
 import { getTheme, setTheme, type Theme } from "../lib/theme";
 
@@ -131,6 +131,94 @@ function Telegram() {
   );
 }
 
+function PanelDomain() {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const q = useQuery({ queryKey: ["panel-domain"], queryFn: () => api.get<PanelDomainView>("/settings/panel-domain") });
+  const [domain, setDomain] = useState("");
+  const [method, setMethod] = useState<"http" | "cloudflare">("http");
+  const [skipDns, setSkipDns] = useState(false);
+  useEffect(() => { if (q.data?.domain) setDomain(q.data.domain); }, [q.data?.domain]);
+  const save = useMutation({
+    mutationFn: () => api.put<PanelDomainView>("/settings/panel-domain", { domain }),
+    onSuccess: (d) => { qc.setQueryData(["panel-domain"], d); toast("ok", "Panel domain saved. Add an A record, then enable HTTPS."); },
+  });
+  const remove = useMutation({
+    mutationFn: () => api.del<PanelDomainView>("/settings/panel-domain"),
+    onSuccess: (d) => { qc.setQueryData(["panel-domain"], d); setDomain(""); toast("ok", "Panel domain removed."); },
+  });
+  const ssl = useMutation({
+    mutationFn: () => api.post<PanelDomainView>("/settings/panel-domain/ssl", { method, skip_dns_check: skipDns }),
+    onSuccess: (d) => { qc.setQueryData(["panel-domain"], d); toast("ok", d.url ? `Open ${d.url}` : "HTTPS is on."); },
+  });
+  const refresh = useMutation({
+    mutationFn: () => api.get<PanelDomainView>("/settings/panel-domain"),
+    onSuccess: (d) => qc.setQueryData(["panel-domain"], d),
+  });
+
+  return (
+    <Card>
+      <CardTitle
+        icon={<Globe className="size-4" />}
+        action={q.data?.ssl ? <Badge tone="green">HTTPS</Badge> : q.data?.domain ? <Badge tone="amber">DNS</Badge> : <Badge>Off</Badge>}
+      >
+        Panel domain
+      </CardTitle>
+      {q.error ? <ErrorBox error={q.error} /> : !q.data ? <Skeleton className="h-32" /> : (
+        <div className="space-y-4">
+          <p className="text-sm text-[var(--muted)]">
+            Open the panel at a domain instead of the VPS IP and port. Add an A record to this server
+            {q.data.server_ips.length ? ` (${q.data.server_ips.join(", ")})` : ""}, then enable HTTPS.
+          </p>
+          <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
+            <Field label="Domain" htmlFor="panel-domain" help="Example: panel.example.com">
+              <Input id="panel-domain" value={domain} onChange={(e) => setDomain(e.target.value.toLowerCase())} placeholder="panel.example.com" required />
+            </Field>
+            {(save.error || remove.error) && <ErrorBox error={save.error || remove.error} />}
+            <div className="flex flex-wrap gap-2">
+              <Button type="submit" loading={save.isPending}>Save domain</Button>
+              {q.data.domain && <Button type="button" variant="ghost" loading={remove.isPending} onClick={() => remove.mutate()}>Remove</Button>}
+              {q.data.domain && <Button type="button" variant="secondary" loading={refresh.isPending} onClick={() => refresh.mutate()}>Check DNS</Button>}
+            </div>
+          </form>
+          {q.data.domain && q.data.dns && (
+            <div className="flex items-start gap-2 text-sm" data-testid="panel-dns">
+              {q.data.dns.points_here ? <CheckCircle2 className="mt-0.5 size-4 text-emerald-600" /> : <XCircle className="mt-0.5 size-4 text-amber-600" />}
+              <div>
+                <p className="font-medium">{q.data.domain}</p>
+                <p className="text-[var(--muted)]">
+                  {q.data.dns.points_here
+                    ? "points to this server"
+                    : q.data.dns.addresses.length
+                      ? `points to ${q.data.dns.addresses.join(", ")}`
+                      : "no DNS record yet"}
+                </p>
+              </div>
+            </div>
+          )}
+          {q.data.domain && q.data.url && (
+            <p className="text-sm">Panel URL: <a className="text-accent" href={q.data.url}>{q.data.url}</a></p>
+          )}
+          {q.data.domain && !q.data.ssl && (
+            <form className="space-y-3 border-t border-[var(--border)] pt-4" onSubmit={(e) => { e.preventDefault(); ssl.mutate(); }}>
+              <p className="text-sm font-medium">Enable HTTPS</p>
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" variant={method === "http" ? "primary" : "secondary"} onClick={() => setMethod("http")}>HTTP (port 80)</Button>
+                <Button type="button" variant={method === "cloudflare" ? "primary" : "secondary"} disabled={!q.data.cloudflare_available} onClick={() => setMethod("cloudflare")}>
+                  Cloudflare DNS
+                </Button>
+              </div>
+              {method === "http" && <Toggle id="panel-skipdns" checked={skipDns} onChange={setSkipDns} label="Skip the DNS check" />}
+              {ssl.error && <ErrorBox error={ssl.error} />}
+              <Button type="submit" loading={ssl.isPending}>Get certificate</Button>
+            </form>
+          )}
+        </div>
+      )}
+    </Card>
+  );
+}
+
 function Certificates() {
   const qc = useQueryClient();
   const toast = useToast();
@@ -192,6 +280,7 @@ export function SettingsPage({ me }: { me: Me }) {
       <div className="grid gap-6 lg:grid-cols-2">
         <TwoFactor me={me} />
         <Password />
+        <PanelDomain />
         <Telegram />
         <GithubSettings />
         <Certificates />

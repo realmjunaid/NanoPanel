@@ -190,6 +190,30 @@ fn generated_nginx_config_passes_real_nginx_test() {
 }
 
 #[test]
+fn apply_panel_domain_writes_and_removes_nginx() {
+    use nanopanel_core::protocol::CertMethod;
+    let (_d, paths, h) = setup(false);
+    sites::apply_panel_domain(&h, &paths, Some("panel.example.com"), 8443, false).unwrap();
+    let conf = paths.nginx_conf_dir.join("00-nanopanel-panel.conf");
+    let text = std::fs::read_to_string(&conf).unwrap();
+    assert!(text.contains("server_name panel.example.com;"));
+    assert!(text.contains("acme-challenge"));
+    assert!(!text.contains("listen 443"));
+
+    *h.certbot_fails.lock().unwrap() = false;
+    sites::issue_panel_cert(&h, &paths, "panel.example.com", 8443, CertMethod::Http, Some("me@example.com"), None).unwrap();
+    let text = std::fs::read_to_string(&conf).unwrap();
+    assert!(text.contains("listen 443 ssl http2;"));
+    assert!(text.contains("proxy_pass https://127.0.0.1:8443;"));
+    let call = h.calls.lock().unwrap().iter().rev().find(|c| c.starts_with("Certbot certonly")).cloned().unwrap();
+    assert!(call.contains("-d panel.example.com") && call.contains("--cert-name np-panel"), "{call}");
+
+    sites::apply_panel_domain(&h, &paths, None, 8443, false).unwrap();
+    assert!(!conf.exists());
+    assert!(h.calls.lock().unwrap().iter().any(|c| c.contains("delete") && c.contains("np-panel")));
+}
+
+#[test]
 fn issue_cert_switches_site_to_https() {
     use nanopanel_core::protocol::CertMethod;
     let (_d, paths, h) = setup(false);

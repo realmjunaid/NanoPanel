@@ -62,6 +62,8 @@ pub fn router(st: AppState) -> Router {
         .route("/audit", get(s::audit_log))
         .route("/settings/telegram", get(cfg::get_telegram).put(cfg::put_telegram).delete(cfg::delete_telegram))
         .route("/settings/telegram/test", post(cfg::test_telegram))
+        .route("/settings/panel-domain", get(cfg::get_panel_domain).put(cfg::put_panel_domain).delete(cfg::delete_panel_domain))
+        .route("/settings/panel-domain/ssl", post(cfg::issue_panel_ssl))
         .route("/server/webstack", get(sites::webstack))
         .route("/server/components/install", post(routes::system::install_component))
         .route("/sites", get(sites::list).post(sites::create))

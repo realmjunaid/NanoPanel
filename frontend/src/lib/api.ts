@@ -76,6 +76,16 @@ export interface ServiceInfo { service: string; label: string; state: ServiceSta
 export interface ServicesResp { agent_ok: boolean; services: ServiceInfo[] }
 export interface AuditRow { id: number; ts: number; actor: string; action: string; target: string; ip: string; ok: boolean; detail: string }
 export interface TelegramView { configured: boolean; chat_id: string | null; token_set: boolean }
+export interface PanelDomainView {
+  domain: string | null;
+  ssl: boolean;
+  panel_port: number;
+  url: string | null;
+  dns: DnsHost | null;
+  cert: CertInfo;
+  cloudflare_available: boolean;
+  server_ips: string[];
+}
 
 export type SiteKind = "static" | "wordpress" | "laravel" | "node" | "python" | "bot";
 export const isApp = (k: SiteKind) => k === "node" || k === "python" || k === "bot";

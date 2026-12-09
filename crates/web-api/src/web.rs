@@ -1,9 +1,7 @@
 //! Embedded frontend, security headers, CSRF guard and IP allowlist.
 
-use std::net::SocketAddr;
-
 use axum::body::Body;
-use axum::extract::{ConnectInfo, Request, State};
+use axum::extract::{Request, State};
 use axum::http::{header, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -89,7 +87,7 @@ pub async fn csrf_guard(req: Request, next: Next) -> Response {
 /// Reject clients outside the configured allowlist (if any).
 pub async fn ip_allowlist(State(st): State<AppState>, req: Request, next: Next) -> Response {
     if !st.allowlist.is_empty() {
-        let ip = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip());
+        let ip = crate::auth::client_ip_from_request(&req);
         let allowed = ip.map(|ip| st.allowlist.iter().any(|c| c.contains(ip))).unwrap_or(false);
         if !allowed {
             return (StatusCode::FORBIDDEN, "Forbidden").into_response();

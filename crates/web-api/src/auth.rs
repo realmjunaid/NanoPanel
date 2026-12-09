@@ -1,12 +1,13 @@
 //! Passwords (Argon2id), TOTP 2FA, sessions and the `AuthUser` extractor.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use argon2::password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::Argon2;
 use axum::extract::{ConnectInfo, FromRequestParts};
 use axum::http::request::Parts;
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, Request};
+use axum::body::Body;
 use subtle::ConstantTimeEq;
 use totp_rs::{Algorithm, Secret, TOTP};
 
@@ -140,12 +141,29 @@ pub async fn create_session(st: &AppState, user_id: i64, ip: &str, ua: &str) -> 
     Ok((id, token))
 }
 
+/// Real client IP. When Nginx on this machine proxies to the panel, the peer
+/// is 127.0.0.1 and `X-Forwarded-For` (set by our Nginx, not the browser) is used.
 pub fn client_ip(parts: &Parts) -> String {
-    parts
-        .extensions
-        .get::<ConnectInfo<SocketAddr>>()
-        .map(|c| c.0.ip().to_string())
-        .unwrap_or_else(|| "unknown".into())
+    let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip());
+    forwarded_client_ip(peer, &parts.headers).unwrap_or_else(|| "unknown".into())
+}
+
+pub fn client_ip_from_request(req: &Request<Body>) -> Option<IpAddr> {
+    let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip());
+    forwarded_client_ip(peer, req.headers()).and_then(|s| s.parse().ok()).or(peer)
+}
+
+fn forwarded_client_ip(peer: Option<IpAddr>, headers: &HeaderMap) -> Option<String> {
+    let peer = peer?;
+    if peer.is_loopback() {
+        if let Some(v) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+            let first = v.split(',').next()?.trim();
+            if !first.is_empty() && first.parse::<IpAddr>().is_ok() {
+                return Some(first.to_string());
+            }
+        }
+    }
+    Some(peer.to_string())
 }
 
 pub fn user_agent(headers: &HeaderMap) -> String {

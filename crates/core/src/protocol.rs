@@ -128,6 +128,22 @@ pub enum AgentCommand {
         cloudflare_token: Option<String>,
     },
     CertStatus { name: String },
+    /// Point Nginx at the panel on `panel_port`, or remove it when `domain` is None.
+    ApplyPanelDomain {
+        domain: Option<String>,
+        panel_port: u16,
+        #[serde(default)]
+        ssl: bool,
+    },
+    /// Certificate for the panel's own domain, then switch Nginx to HTTPS.
+    IssuePanelCert {
+        domain: String,
+        panel_port: u16,
+        method: CertMethod,
+        email: Option<String>,
+        cloudflare_token: Option<String>,
+    },
+    PanelCertStatus,
     /// Start a deploy of an uploaded zip (`upload` is the 64-hex file id in
     /// the uploads folder). Runs in the background; poll with DeployStatus.
     Deploy {
@@ -350,7 +366,8 @@ impl AgentCommand {
     pub fn timeout_secs(&self) -> u64 {
         match self {
             AgentCommand::Ping | AgentCommand::ServiceStatus { .. } | AgentCommand::WebStackStatus
-            | AgentCommand::ListBackups { .. } | AgentCommand::DeleteBackup { .. } | AgentCommand::CertStatus { .. } => 15,
+            | AgentCommand::ListBackups { .. } | AgentCommand::DeleteBackup { .. } | AgentCommand::CertStatus { .. }
+            | AgentCommand::PanelCertStatus => 15,
             AgentCommand::DeployStatus { .. } | AgentCommand::ListReleases { .. } | AgentCommand::AppStatus { .. }
             | AgentCommand::AppLogs { .. } | AgentCommand::GetEnv { .. } | AgentCommand::Deploy { .. } => 30,
             AgentCommand::AppControl { .. } | AgentCommand::SetEnv { .. } | AgentCommand::Rollback { .. } => 180,
@@ -362,10 +379,10 @@ impl AgentCommand {
             AgentCommand::InstallComponent { .. } => 1800,
             AgentCommand::DropDatabase { .. } | AgentCommand::ExportDatabase { .. } | AgentCommand::ImportDatabase { .. }
             | AgentCommand::PgDrop { .. } | AgentCommand::PgExport { .. } | AgentCommand::PgImport { .. } => 3600,
-            AgentCommand::IssueCert { .. } | AgentCommand::InstallNode { .. } => 300,
+            AgentCommand::IssueCert { .. } | AgentCommand::IssuePanelCert { .. } | AgentCommand::InstallNode { .. } => 300,
             AgentCommand::Files { .. } | AgentCommand::DownloadLog { .. } => 1800,
             AgentCommand::SetCronJobs { .. } | AgentCommand::RunCronJob { .. } | AgentCommand::CronStatus { .. } | AgentCommand::ReadLog { .. } => 60,
-            AgentCommand::ApplySite { .. } => 120,
+            AgentCommand::ApplySite { .. } | AgentCommand::ApplyPanelDomain { .. } => 120,
             AgentCommand::RemoveSite { .. } | AgentCommand::CreateBackup { .. } | AgentCommand::RestoreBackup { .. }
             | AgentCommand::DownloadBackup { .. } | AgentCommand::StorePanelBackup { .. } => 3600,
             AgentCommand::PruneBackups { .. } => 60,

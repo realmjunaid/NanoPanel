@@ -777,6 +777,126 @@ pub fn cert_status(host: &dyn Host, paths: &Paths, name: &str) -> R<CertInfo> {
     Ok(parse_cert_text(&out.stdout))
 }
 
+fn panel_nginx_conf(paths: &Paths) -> PathBuf {
+    paths.nginx_conf_dir.join("00-nanopanel-panel.conf")
+}
+
+/// Write or remove the Nginx vhost that exposes the panel on a domain.
+pub fn apply_panel_domain(host: &dyn Host, paths: &Paths, domain: Option<&str>, panel_port: u16, ssl: bool) -> R<String> {
+    if !(1024..=65535).contains(&panel_port) {
+        return Err("panel port must be between 1024 and 65535".into());
+    }
+    ensure_common_nginx(paths)?;
+    let conf = panel_nginx_conf(paths);
+    match domain {
+        None => {
+            apply_nginx(host, paths, &conf, None)?;
+            let _ = host.run(Prog::Certbot, &["delete", "--non-interactive", "--cert-name", site::PANEL_CERT_NAME]);
+            Ok("Panel domain removed.".into())
+        }
+        Some(d) => {
+            let d = d.trim().to_ascii_lowercase();
+            nanopanel_core::validate::domain(&d).map_err(|e| e.to_string())?;
+            let content = site::render_panel_nginx(&d, panel_port, ssl);
+            apply_nginx(host, paths, &conf, Some(&content))?;
+            if ssl {
+                Ok(format!("Panel is available at https://{d}."))
+            } else {
+                Ok(format!("Domain {d} is ready. Point DNS here, then enable HTTPS."))
+            }
+        }
+    }
+}
+
+pub fn issue_panel_cert(
+    host: &dyn Host,
+    paths: &Paths,
+    domain: &str,
+    panel_port: u16,
+    method: CertMethod,
+    email: Option<&str>,
+    cloudflare_token: Option<&str>,
+) -> R<String> {
+    let domain = domain.trim().to_ascii_lowercase();
+    nanopanel_core::validate::domain(&domain).map_err(|e| e.to_string())?;
+    if !(1024..=65535).contains(&panel_port) {
+        return Err("panel port must be between 1024 and 65535".into());
+    }
+    if !host.exists(Prog::Certbot) {
+        return Err("certbot is not installed. Run: sudo ./scripts/install.sh".into());
+    }
+    if let Some(e) = email {
+        nanopanel_core::validate::email(e).map_err(|e| e.to_string())?;
+    }
+    let mut args: Vec<String> = vec![
+        "certonly".into(),
+        "--non-interactive".into(),
+        "--agree-tos".into(),
+        "--cert-name".into(),
+        site::PANEL_CERT_NAME.into(),
+        "--keep-until-expiring".into(),
+    ];
+    match email {
+        Some(e) => args.extend(["--email".into(), e.to_string()]),
+        None => args.push("--register-unsafely-without-email".into()),
+    }
+    match method {
+        CertMethod::Http => {
+            fs::create_dir_all(paths.acme_webroot.join(".well-known/acme-challenge")).map_err(io("acme webroot"))?;
+            let _ = fs::set_permissions(&paths.acme_webroot, fs::Permissions::from_mode(0o755));
+            apply_panel_domain(host, paths, Some(&domain), panel_port, false)?;
+            args.extend(["--webroot".into(), "-w".into(), paths.acme_webroot.to_string_lossy().into_owned()]);
+        }
+        CertMethod::Cloudflare => {
+            let token = cloudflare_token.ok_or("Save a Cloudflare API token in Settings first.")?;
+            nanopanel_core::validate::cloudflare_token(token).map_err(|e| e.to_string())?;
+            if let Some(dir) = paths.cloudflare_ini.parent() {
+                fs::create_dir_all(dir).map_err(io("config dir"))?;
+            }
+            write_atomic(&paths.cloudflare_ini, &format!("dns_cloudflare_api_token = {token}\n"), 0o600)?;
+            args.extend([
+                "--dns-cloudflare".into(),
+                "--dns-cloudflare-credentials".into(),
+                paths.cloudflare_ini.to_string_lossy().into_owned(),
+                "--dns-cloudflare-propagation-seconds".into(),
+                "30".into(),
+            ]);
+        }
+    }
+    args.extend(["-d".into(), domain.clone()]);
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = host.run(Prog::Certbot, &refs).map_err(io("certbot"))?;
+    if !out.ok {
+        let msg = format!("{}\n{}", out.stderr, out.stdout);
+        let detail: Vec<&str> = msg
+            .lines()
+            .filter(|l| l.contains("Detail:") || l.contains("Error") || l.contains("Type:") || l.contains("Domain:"))
+            .take(3)
+            .collect();
+        return Err(format!(
+            "Let's Encrypt did not issue the certificate: {}",
+            if detail.is_empty() { first_lines(&msg, 3) } else { detail.join(" | ") }
+        ));
+    }
+    apply_panel_domain(host, paths, Some(&domain), panel_port, true)?;
+    Ok(format!("HTTPS is on for {domain}. Open https://{domain}"))
+}
+
+pub fn panel_cert_status(host: &dyn Host, paths: &Paths) -> R<CertInfo> {
+    let pem = paths.letsencrypt_live.join(site::PANEL_CERT_NAME).join("fullchain.pem");
+    if !pem.exists() {
+        return Ok(CertInfo { exists: false, not_after: None, names: vec![] });
+    }
+    let p = pem.to_string_lossy().into_owned();
+    let out = host
+        .run(Prog::Openssl, &["x509", "-in", &p, "-noout", "-enddate", "-dateopt", "iso_8601", "-ext", "subjectAltName"])
+        .map_err(io("openssl"))?;
+    if !out.ok {
+        return Err(format!("could not read certificate: {}", first_lines(&out.stderr, 2)));
+    }
+    Ok(parse_cert_text(&out.stdout))
+}
+
 /// Parse `openssl x509 -enddate -dateopt iso_8601 -ext subjectAltName` output.
 pub fn parse_cert_text(s: &str) -> CertInfo {
     let mut not_after = None;

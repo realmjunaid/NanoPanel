@@ -437,6 +437,9 @@ still to do.
 - Security fix found while testing: a MariaDB import ran the dump through `mariadb` as root, so a dump line like `\! command` ran as root. Imports and restores now use `--sandbox`. PostgreSQL imports run as the unprivileged `nobody` user over 127.0.0.1 with the role's own login (password in a file only `nobody` can read) and in one transaction, so a failed import changes nothing. psql has no sandbox switch: only import dumps you trust.
 - Tests: db_api `postgres_databases_connect_to_projects` (real PostgreSQL), MariaDB shell-escape test, e2e phase19.
 
+## v0.1.5 (2026-12-09): panel domain
+- Settings → Panel domain: save a hostname, point its A record at the server, then enable HTTPS (HTTP-01 or Cloudflare DNS). Nginx proxies `https://domain` to the panel port. The same domain cannot be used by a project. When Nginx proxies, the panel reads the real client IP from `X-Forwarded-For`.
+
 ## v0.1.4 (2026-12-09): DNS on a NAT server, GitHub install tokens
 - A cloud server's public address is often not on the network card. When none is, the panel learns it from Cloudflare's trace (ipify if that fails) and uses it for the DNS card and Let's Encrypt checks. `public_ips` in the config still wins when set.
 - Name lookups use Cloudflare DNS-over-HTTPS, then the system resolver. A broken resolver on the VPS no longer shows "no DNS record" for a record that already exists.

@@ -166,6 +166,13 @@ pub(crate) fn spec_of(v: &SiteView) -> SiteSpec {
 
 /// Check that no other site uses any host of `spec` (including www aliases).
 pub(crate) async fn check_domains_free(st: &AppState, spec: &SiteSpec) -> ApiResult<()> {
+    if let Some(panel) = crate::routes::settings::panel_domain(st).await {
+        for h in spec.all_hosts() {
+            if h == panel {
+                return Err(ApiError::bad_request(format!("{h} is used by the panel. Change it in Settings first.")));
+            }
+        }
+    }
     let names: Vec<(String,)> = sqlx::query_as("SELECT name FROM sites WHERE name != ?").bind(&spec.name).fetch_all(&st.db).await?;
     for (n,) in names {
         let (_, other) = load(st, &n).await?;
