@@ -1,0 +1,66 @@
+# Builds a release when the version in Cargo.toml changes on main.
+# Publishes vX.Y.Z with:
+#   nanopanel-X.Y.Z-linux-x86_64.tar.gz  (binaries + VERSION, used by the panel's Update button)
+#   latest.json                          (version, file, SHA-256, notes)
+# The panel reads https://github.com/realmjunaid/NanoPanel/releases/latest/download/latest.json
+# and scripts/get.sh installs the same files.
+name: release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        id: v
+        run: |
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - uses: actions/setup-node@v4
+        if: steps.v.outputs.exists == 'false'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.v.outputs.exists == 'false'
+
+      - name: Build
+        if: steps.v.outputs.exists == 'false'
+        run: |
+          (cd frontend && npm ci && npm run build)
+          cargo build --release --locked -p nanopanel-web-api -p nanopanel-root-agent
+
+      - name: Package
+        if: steps.v.outputs.exists == 'false'
+        run: |
+          NOTES="$(git log -1 --pretty=%s)"
+          ./scripts/package.sh --skip-build --notes "$NOTES"
+
+      - name: Publish
+        if: steps.v.outputs.exists == 'false'
+        run: |
+          gh release create "v${{ steps.v.outputs.version }}" dist/*.tar.gz dist/latest.json \
+            --title "NanoPanel ${{ steps.v.outputs.version }}" \
+            --notes "Install: curl -fsSL https://raw.githubusercontent.com/realmjunaid/NanoPanel/main/scripts/get.sh | sudo bash" \
+            --target "${{ github.sha }}"
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -115,9 +115,8 @@ async fn update_flow() {
     let (s, v) = t.call("GET", "/api/update", None).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["current"], env!("CARGO_PKG_VERSION"));
-    assert!(v["source"].is_null());
-    let (s, _) = t.call("POST", "/api/update/check", None).await;
-    assert_eq!(s, StatusCode::BAD_REQUEST);
+    // official GitHub releases unless another address is set
+    assert_eq!(v["source"], "https://github.com/realmjunaid/NanoPanel/releases/latest/download/latest.json");
     let (s, _) = t.call("PUT", "/api/update/source", Some(json!({"url": "http://example.com/latest.json"}))).await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "plain http is refused");
 

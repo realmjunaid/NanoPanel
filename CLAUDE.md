@@ -43,3 +43,6 @@ Source of truth: docs/PLAN.md. If a request conflicts with it, ask first.
 - `make test` (Rust unit + integration, TS typecheck), `make e2e` (Playwright, starts a throwaway panel), `make release`, `make package` (self-update release + latest.json), `sudo ./scripts/install.sh`, `sudo ./scripts/smoke.sh`.
 - In a container without Playwright's download, set `PW_CHROME=/path/to/chrome`.
 - Progress log: docs/PROGRESS.md. Update it at the end of every phase.
+
+## Releases
+- GitHub repo: realmjunaid/NanoPanel (branch main). `.github/workflows/release.yml` publishes vX.Y.Z when the version in the root Cargo.toml changes. Bump the version to ship an update; the panel's Update button and `scripts/get.sh` read releases/latest/download/latest.json.

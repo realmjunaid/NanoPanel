@@ -50,8 +50,13 @@ async fn put_setting(st: &AppState, key: &str, value: Option<&str>) -> ApiResult
     Ok(())
 }
 
+/// Official releases, built by .github/workflows/release.yml.
+pub const DEFAULT_UPDATE_URL: &str = "https://github.com/realmjunaid/NanoPanel/releases/latest/download/latest.json";
+
+/// The release address: the one set in Settings, or the official GitHub
+/// releases when none is set.
 async fn source(st: &AppState) -> Option<String> {
-    setting(st, "update_url").await.filter(|u| up::check_url(u).is_ok())
+    setting(st, "update_url").await.filter(|u| up::check_url(u).is_ok()).or_else(|| Some(DEFAULT_UPDATE_URL.to_string()))
 }
 
 async fn last_check(st: &AppState) -> Option<Check> {

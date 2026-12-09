@@ -51,7 +51,7 @@ export function UpdateCard() {
           {last && <p className={last.ok ? "text-green-700 dark:text-green-400" : "text-red-600"}>{last.message} <span className="text-[var(--muted)]">({timeAgo(last.at)})</span></p>}
           <form className="flex flex-wrap items-end gap-2" onSubmit={(e) => { e.preventDefault(); saveSource.mutate(); }}>
             <div className="min-w-60 flex-1">
-              <Field label="Release address (latest.json)" htmlFor="upd-url" help="An https address where you publish releases made with scripts/package.sh.">
+              <Field label="Release address (latest.json)" htmlFor="upd-url" help="Official releases from GitHub by default. Change it only if you publish your own builds (scripts/package.sh).">
                 <Input id="upd-url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://example.com/nanopanel/latest.json" />
               </Field>
             </div>
