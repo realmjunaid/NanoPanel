@@ -39,6 +39,14 @@ pub fn router(st: AppState) -> Router {
         .route("/auth/2fa/disable", post(a::totp_disable))
         .route("/server/stats", get(s::stats))
         .route("/server/services", get(s::services))
+        .route("/server/services/{service}/{action}", post(routes::system::service_action))
+        .route("/server/firewall", get(routes::system::get_firewall).put(routes::system::put_firewall))
+        .route("/server/fail2ban", get(routes::system::get_fail2ban))
+        .route("/server/fail2ban/setup", post(routes::system::setup_fail2ban))
+        .route("/server/fail2ban/unban", post(routes::system::unban))
+        .route("/server/swap", get(routes::system::get_swap).put(routes::system::put_swap))
+        .route("/server/updates", get(routes::system::get_updates).put(routes::system::put_updates))
+        .route("/server/journal", get(routes::system::get_journal).put(routes::system::put_journal))
         .route("/audit", get(s::audit_log))
         .route("/settings/telegram", get(cfg::get_telegram).put(cfg::put_telegram).delete(cfg::delete_telegram))
         .route("/settings/telegram/test", post(cfg::test_telegram))
@@ -152,6 +160,7 @@ pub fn spawn_background(st: AppState) {
         loop {
             iv.tick().await;
             routes::ssl::check_expiry(&s2).await;
+            routes::system::daily_check(&s2).await;
         }
     });
     let s5 = st.clone();

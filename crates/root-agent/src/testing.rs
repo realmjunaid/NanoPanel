@@ -436,6 +436,9 @@ pub fn temp_paths(root: &Path, ols: bool) -> Paths {
         cgroup_root: p("cgroup"),
         mariadb_conf: p("mysql/conf.d"),
         nginx_logs: p("log/nginx"),
+        etc: p("etc"),
+        swapfile: p("swap.nanopanel"),
+        run_dir: p("run"),
     };
     std::fs::create_dir_all(&paths.uploads).unwrap();
     std::fs::create_dir_all(&paths.home_root).unwrap();

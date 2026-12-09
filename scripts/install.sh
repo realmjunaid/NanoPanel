@@ -109,6 +109,9 @@ if [ "$WITH_OLS" = 1 ]; then
 fi
 install -d -m 0700 -o root -g root /var/backups/nanopanel /etc/nanopanel/sites
 
+say "Installing ufw, fail2ban and unattended-upgrades (turned on from the Server page)"
+DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ufw fail2ban unattended-upgrades || warn "ufw/fail2ban not installed: the Server page cannot manage them"
+
 say "Installing rclone (off-server backups to S3, Google Drive or a mounted disk)"
 command -v rclone >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y -qq rclone || warn "rclone not installed: off-server backups will not work"
 

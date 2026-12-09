@@ -1,6 +1,6 @@
 import { Link, Outlet, useRouterState } from "@tanstack/react-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Activity, Archive, Database, FolderGit2, Home, LogOut, Moon, Settings, Shield, Sun, Monitor } from "lucide-react";
+import { Activity, Archive, Database, FolderGit2, Home, LogOut, Moon, ServerCog, Settings, Shield, Sun, Monitor } from "lucide-react";
 import { NewProjectLink } from "../pages/Projects";
 import { useState } from "react";
 import { api, type Me } from "../lib/api";
@@ -15,6 +15,7 @@ const NAV = [
   { to: "/monitoring", label: "Monitoring", icon: Activity },
   { to: "/backups", label: "Backups", icon: Archive },
   { to: "/databases", label: "Databases", icon: Database },
+  { to: "/server", label: "Server", icon: ServerCog },
   { to: "/security", label: "Security", icon: Shield },
   { to: "/settings", label: "Settings", icon: Settings },
 ] as const;

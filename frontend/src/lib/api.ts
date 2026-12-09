@@ -161,3 +161,20 @@ export interface BackupOverview { storage: StorageView; panel: BackupOwner; site
 export interface RemoteFile { file: string; size: number; created_at: number }
 export interface PanelFiles { local: Backup[]; remote: RemoteFile[] }
 export interface Msg { message: string }
+
+// Phase 11: server page
+export type Proto = "tcp" | "udp";
+export interface OpenPort { port: number; proto: Proto; note: string }
+export interface FirewallReq { panel_from: string[]; tailscale: boolean; extra: OpenPort[] }
+export interface FirewallView {
+  status: { installed: boolean; active: boolean; ssh_port: number; rules: string[] };
+  config: FirewallReq | null; panel_port: number; your_ip: string;
+}
+export interface Jail { name: string; currently_failed: number; total_banned: number; banned: string[] }
+export interface Fail2banStatus { installed: boolean; running: boolean; jails: Jail[] }
+export interface SwapStatus { total_bytes: number; used_bytes: number; panel_swap_bytes: number | null; other: string[]; swappiness: number; disk_free_bytes: number }
+export interface UpdatesStatus {
+  auto_enabled: boolean; unattended_installed: boolean; pending: number; security: number; packages: string[];
+  reboot_required: boolean; reboot_packages: string[]; checked_at: number | null;
+}
+export interface JournalStatus { disk_bytes: number; max_mb: number | null }

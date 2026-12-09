@@ -18,6 +18,7 @@ import { ProjectPage } from "./pages/Project";
 import { DatabasesPage } from "./pages/Databases";
 import { MonitoringPage } from "./pages/Monitoring";
 import { BackupsPage } from "./pages/Backups";
+import { ServerPage } from "./pages/Server";
 
 applyTheme();
 
@@ -83,6 +84,7 @@ const routes = [
   createRoute({ getParentRoute: () => appRoute, path: "/databases", component: DatabasesPage }),
   createRoute({ getParentRoute: () => appRoute, path: "/monitoring", component: MonitoringPage }),
   createRoute({ getParentRoute: () => appRoute, path: "/backups", component: BackupsPage }),
+  createRoute({ getParentRoute: () => appRoute, path: "/server", component: ServerPage }),
   createRoute({ getParentRoute: () => appRoute, path: "/security", component: SecurityPage }),
   createRoute({ getParentRoute: () => appRoute, path: "/settings", component: () => <MePage page={SettingsPage} /> }),
 ];

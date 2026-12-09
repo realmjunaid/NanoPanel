@@ -12,6 +12,7 @@ pub mod host;
 pub mod metrics;
 pub mod remote;
 pub mod sites;
+pub mod system;
 pub mod testing;
 pub mod usage;
 pub mod wordpress;
@@ -227,6 +228,34 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
             let a = agent.clone();
             blocking(move || remote::remote(a.host.as_ref(), &a.paths, &dest, &op).unwrap_or_else(|message| AgentResponse::Error { message })).await
         }
+        AgentCommand::FirewallStatus => {
+            let a = agent.clone();
+            blocking(move || AgentResponse::Firewall { info: system::firewall_status(a.host.as_ref(), &a.paths) }).await
+        }
+        AgentCommand::Fail2banStatus => {
+            let a = agent.clone();
+            blocking(move || AgentResponse::Fail2ban { info: system::fail2ban_status(a.host.as_ref()) }).await
+        }
+        AgentCommand::SwapStatus => {
+            let a = agent.clone();
+            blocking(move || AgentResponse::Swap { info: system::swap_status(&a.paths) }).await
+        }
+        AgentCommand::JournalStatus => {
+            let a = agent.clone();
+            blocking(move || AgentResponse::Journal { info: system::journal_status(a.host.as_ref(), &a.paths) }).await
+        }
+        AgentCommand::UpdatesStatus { refresh: false } => {
+            let a = agent.clone();
+            blocking(move || match system::updates_status(a.host.as_ref(), &a.paths, false) {
+                Ok(info) => AgentResponse::Updates { info },
+                Err(message) => AgentResponse::Error { message },
+            })
+            .await
+        }
+        AgentCommand::Unban { jail, ip } => {
+            let a = agent.clone();
+            blocking(move || done(system::unban(a.host.as_ref(), &jail, &ip))).await
+        }
         AgentCommand::DownloadBackup { name, file } => {
             let a = agent.clone();
             blocking(move || match remote::download_backup(a.host.as_ref(), &a.paths, &name, &file) {
@@ -289,6 +318,17 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
                     }
                     AgentCommand::WpCli { name, action } => done(wordpress::cli(h, p, &name, &action)),
                     AgentCommand::SetCronJobs { name, jobs } => done(files::set_cron(h, p, &name, &jobs)),
+                    AgentCommand::SetFirewall { config } => done(system::set_firewall(h, p, &config)),
+                    AgentCommand::SetupFail2ban { panel_port } => done(system::setup_fail2ban(h, p, panel_port)),
+                    AgentCommand::SetSwap { size_mb, swappiness } => done(system::set_swap(h, p, size_mb, swappiness)),
+                    // apt-get update and installs hold the dpkg lock: one at a time
+                    AgentCommand::UpdatesStatus { refresh } => match system::updates_status(h, p, refresh) {
+                        Ok(info) => AgentResponse::Updates { info },
+                        Err(message) => AgentResponse::Error { message },
+                    },
+                    AgentCommand::SetAutoUpdates { enabled } => done(system::set_auto_updates(h, p, enabled)),
+                    AgentCommand::SetJournal { max_mb, vacuum } => done(system::set_journal(h, p, max_mb, vacuum)),
+                    AgentCommand::ServiceControl { service, action } => done(system::service_control(h, service, action)),
                     _ => AgentResponse::Error { message: "unsupported".into() },
                 }
             })

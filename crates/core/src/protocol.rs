@@ -83,6 +83,21 @@ pub enum AgentCommand {
     /// Keep `<uploads>/<upload>.put` (the panel's own backup, a .tar.gz) in
     /// the backup folder as `_panel-<time>-<reason>.tar.gz`.
     StorePanelBackup { upload: String, reason: BackupReason },
+    FirewallStatus,
+    /// Make UFW allow exactly what the config says (plus web and SSH).
+    SetFirewall { config: crate::system::FirewallConfig },
+    Fail2banStatus,
+    /// Install fail2ban with jails for SSH, panel logins and wp-login.
+    SetupFail2ban { panel_port: u16 },
+    Unban { jail: String, ip: String },
+    SwapStatus,
+    /// size_mb 0 removes NanoPanel's swap file.
+    SetSwap { size_mb: u32, swappiness: u32 },
+    UpdatesStatus { refresh: bool },
+    SetAutoUpdates { enabled: bool },
+    JournalStatus,
+    SetJournal { max_mb: u32, vacuum: bool },
+    ServiceControl { service: ManagedService, action: crate::system::ServiceAction },
     /// Off-server copies through rclone, encrypted with age.
     Remote { dest: crate::backup::RemoteDest, op: crate::backup::RemoteOp },
     /// Get or renew the Let's Encrypt certificate for every host of the site,
@@ -272,6 +287,11 @@ impl AgentCommand {
             AgentCommand::RemoveSite { .. } | AgentCommand::CreateBackup { .. } | AgentCommand::RestoreBackup { .. }
             | AgentCommand::DownloadBackup { .. } | AgentCommand::StorePanelBackup { .. } => 3600,
             AgentCommand::PruneBackups { .. } => 60,
+            AgentCommand::FirewallStatus | AgentCommand::Fail2banStatus | AgentCommand::SwapStatus | AgentCommand::JournalStatus
+            | AgentCommand::Unban { .. } | AgentCommand::SetAutoUpdates { .. } => 30,
+            AgentCommand::SetFirewall { .. } | AgentCommand::SetJournal { .. } | AgentCommand::ServiceControl { .. } => 120,
+            AgentCommand::SetSwap { .. } => 600,
+            AgentCommand::SetupFail2ban { .. } | AgentCommand::UpdatesStatus { .. } => 900,
             AgentCommand::Remote { op, .. } => match op {
                 crate::backup::RemoteOp::Upload { .. } | crate::backup::RemoteOp::Download { .. } | crate::backup::RemoteOp::Verify { .. } => 6 * 3600,
                 _ => 180,
@@ -349,6 +369,11 @@ pub enum AgentResponse {
     Usage { usage: ResourceUsage },
     Samples { samples: Vec<SiteSample> },
     RemoteFiles { files: Vec<crate::backup::RemoteFile> },
+    Firewall { info: crate::system::FirewallStatus },
+    Fail2ban { info: crate::system::Fail2banStatus },
+    Swap { info: crate::system::SwapStatus },
+    Updates { info: crate::system::UpdatesStatus },
+    Journal { info: crate::system::JournalStatus },
     DbServer { server: DbServer },
     Databases { dbs: Vec<DbInfo> },
     Tables { tables: Vec<TableInfo> },

@@ -59,6 +59,8 @@ pub async fn login(
     };
     if !ok {
         let hit_limit = st.limiter.fail(&ip_key) | st.limiter.fail(&user_key);
+        // read by fail2ban (jail "nanopanel"); nothing user-typed on this line
+        tracing::warn!("nanopanel login failed from {ip}");
         audit::record(&st.db, Entry { actor: &req.username, action: "auth.login_failed", target: "", ip: &ip, ok: false, detail: "bad username or password" }).await;
         if hit_limit {
             telegram::alert(&st, format!("Login locked for 15 minutes after repeated failures from {ip}."));
@@ -133,6 +135,7 @@ pub async fn login_2fa(
         }
         None => {
             st.limiter.fail(&ip_key);
+            tracing::warn!("nanopanel login failed from {ip}");
             audit::record(&st.db, Entry { actor: &username, action: "auth.2fa_failed", target: "", ip: &ip, ok: false, detail: "" }).await;
             Err(ApiError::new(axum::http::StatusCode::UNAUTHORIZED, "bad_code", "That code is not valid.")
                 .hint("Use the current 6-digit code from your authenticator app. Check the phone's clock."))

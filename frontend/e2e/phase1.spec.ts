@@ -108,8 +108,9 @@ test("security page, telegram validation, theme, mobile layout", async ({ page }
 
   await nav.getByRole("link", { name: "Security" }).click();
   await expect(page.getByTestId("sessions")).toContainText("This device");
-  await expect(page.getByTestId("audit")).toContainText("auth.2fa_enabled");
+  // the full list shows the newest 100 entries; by now earlier phases fill it
   await page.getByRole("tab", { name: "Sign-in" }).click();
+  await expect(page.getByTestId("audit")).toContainText("auth.2fa_enabled");
   await expect(page.getByTestId("audit")).toContainText("auth.login_failed");
 
   await nav.getByRole("link", { name: "Settings" }).click();

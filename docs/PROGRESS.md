@@ -249,3 +249,32 @@ Nginx log format of the installed config (default `combined`).
 
 Needs a real VPS: real S3/R2 and Google Drive accounts (only the mounted-disk
 backend could be tested here), rclone from Ubuntu's repository (1.60).
+
+## Phase 11: done (2026-12-09)
+- Server page (nav "Server").
+- Firewall (UFW): web 80/443 always open; SSH always open on the port read
+  from sshd_config and rate limited (`ufw limit`), added before the firewall
+  is turned on. Panel port open to anyone or only to listed IPs/ranges,
+  optionally Tailscale (100.64.0.0/10). Extra ports with a note. Rules are
+  applied as a diff against `ufw show added`. The panel refuses a list that
+  leaves out the browser making the change.
+- Fail2ban: jails for SSH, panel sign-in (panel logs
+  "nanopanel login failed from IP") and WordPress logins; 5 failures in 10
+  minutes ban for 1 hour. Banned IPs listed with Unban.
+- Swap file /swap.nanopanel (256 MB to 32 GB, or off), fstab entry,
+  swappiness through sysctl.d.
+- OS updates: pending and security counts, packages, reboot needed; toggle
+  for unattended-upgrades (security only). Daily Telegram alert when
+  security updates wait and automatic updates are off, or a reboot is needed.
+- Journal size limit (journald drop-in) with "clean up now" (vacuum).
+- Project logs rotate daily, 14 kept, compressed, as the project user.
+- Services: reload or restart Nginx, OpenLiteSpeed, MariaDB, PostgreSQL
+  (the panel itself only from SSH).
+- install.sh installs ufw, fail2ban and unattended-upgrades but turns
+  nothing on; the admin does that from the Server page.
+- Tests: rule planning and validation, parsers (fail2ban, swaps, apt
+  simulate, journal), agent commands against the sandbox, lockout guard,
+  API flow, Playwright.
+
+Needs a real VPS: real ufw/fail2ban/apt/journalctl output and behaviour,
+swapon on the real filesystem (btrfs/ZFS need extra steps).

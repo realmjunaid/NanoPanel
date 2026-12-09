@@ -31,6 +31,14 @@ pub enum Prog {
     Sha512sum,
     Setpriv,
     Rclone,
+    Ufw,
+    Fail2banClient,
+    Fallocate,
+    Mkswap,
+    Swapon,
+    Swapoff,
+    Sysctl,
+    UnattendedUpgrade,
 }
 
 impl Prog {
@@ -58,6 +66,14 @@ impl Prog {
             Prog::Sha512sum => "/usr/bin/sha512sum",
             Prog::Setpriv => "/usr/bin/setpriv",
             Prog::Rclone => "/usr/bin/rclone",
+            Prog::Ufw => "/usr/sbin/ufw",
+            Prog::Fail2banClient => "/usr/bin/fail2ban-client",
+            Prog::Fallocate => "/usr/bin/fallocate",
+            Prog::Mkswap => "/usr/sbin/mkswap",
+            Prog::Swapon => "/usr/sbin/swapon",
+            Prog::Swapoff => "/usr/sbin/swapoff",
+            Prog::Sysctl => "/usr/sbin/sysctl",
+            Prog::UnattendedUpgrade => "/usr/bin/unattended-upgrade",
         }
     }
 }

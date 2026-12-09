@@ -186,3 +186,15 @@ inline styles (needed for progress bars).
   and still be there after resolving links. Site and file names are checked
   against strict patterns before any rclone call.
 - Settings are saved only after a successful write, read back and delete.
+
+## Server settings (Phase 11)
+- The firewall never closes SSH: its port is read from sshd_config and the
+  SSH rule is added before UFW is enabled. The panel API refuses a panel
+  allow list that does not include the requesting IP (loopback excepted).
+- Every value reaching ufw, fail2ban-client, sysctl and journald is
+  validated (ports, IPs/CIDRs, jail names from a fixed pattern, sizes in
+  bounds) and passed as separate arguments, never through a shell.
+- Fail2ban bans brute force on SSH, panel sign-in and wp-login.php.
+- Service control is limited to the fixed service list; the panel cannot
+  restart itself from the web (that would cut the request).
+- Unattended-upgrades installs security updates only.

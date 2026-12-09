@@ -31,6 +31,11 @@ pub struct Paths {
     pub cgroup_root: PathBuf,
     pub mariadb_conf: PathBuf,
     pub nginx_logs: PathBuf,
+    /// Root of system configuration (/etc): fstab, logrotate.d, sysctl.d, apt, fail2ban, ssh.
+    pub etc: PathBuf,
+    pub swapfile: PathBuf,
+    /// /run (reboot-required marker).
+    pub run_dir: PathBuf,
 }
 
 impl Paths {
@@ -51,6 +56,9 @@ impl Paths {
             cgroup_root: "/sys/fs/cgroup/system.slice".into(),
             mariadb_conf: "/etc/mysql/mariadb.conf.d".into(),
             nginx_logs: "/var/log/nginx".into(),
+            etc: "/etc".into(),
+            swapfile: "/swap.nanopanel".into(),
+            run_dir: "/run".into(),
         }
     }
     fn nginx_conf(&self, name: &str) -> PathBuf {
@@ -359,6 +367,7 @@ pub fn apply_site(host: &dyn Host, paths: &Paths, spec: &SiteSpec) -> R<String> 
     }
     let (uid, gid) = ensure_user(host, spec)?;
     ensure_dirs(host, paths, spec, uid, gid)?;
+    crate::system::write_logrotate(paths, &spec.name, &paths.home(&spec.name), &spec.linux_user())?;
 
     ensure_common_nginx(paths)?;
     apply_nginx_for(host, paths, spec)?;
@@ -412,6 +421,7 @@ pub fn remove_site(host: &dyn Host, paths: &Paths, name: &str) -> R<String> {
         }
     }
     let _ = fs::remove_file(paths.state_file(name));
+    let _ = fs::remove_file(crate::system::logrotate_path(paths, name));
     if spec.ssl || paths.letsencrypt_live.join(spec.cert_name()).exists() {
         let _ = host.run(Prog::Certbot, &["delete", "--non-interactive", "--cert-name", &spec.cert_name()]);
     }

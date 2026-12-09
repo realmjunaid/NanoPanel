@@ -12,3 +12,4 @@ pub mod settings;
 pub mod setup;
 pub mod sites;
 pub mod ssl;
+pub mod system;
