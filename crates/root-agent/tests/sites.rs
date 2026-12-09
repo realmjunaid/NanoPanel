@@ -105,7 +105,8 @@ fn php_needs_ols_and_writes_vhost() {
     let s = spec("wpsite", SiteKind::Wordpress, "wp.example.com");
     sites::apply_site(&h, &paths, &s).unwrap();
     let main = std::fs::read_to_string(paths.ols_root.join("conf/httpd_config.conf")).unwrap();
-    assert!(main.starts_with("serverName test\n"));
+    // the server settings are kept; the lockdown adds the proxy-header line above them
+    assert!(main.starts_with("useIpInProxyHeader        2\nserverName test\n"), "{main}");
     assert!(main.contains("virtualhost np_wpsite"));
     assert!(paths.ols_root.join("conf/vhosts/np_wpsite/vhconf.conf").exists());
 
@@ -211,6 +212,55 @@ fn apply_panel_domain_writes_and_removes_nginx() {
     sites::apply_panel_domain(&h, &paths, None, 8443, false).unwrap();
     assert!(!conf.exists());
     assert!(h.calls.lock().unwrap().iter().any(|c| c.contains("delete") && c.contains("np-panel")));
+}
+
+const TCP_HEADER: &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
+// 0.0.0.0:8088 LISTEN (the stock OpenLiteSpeed listener) and 127.0.0.1:8443 LISTEN
+const TCP_STALE: &str = "   0: 00000000:1F98 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1 1 0 100 0 0 10 0\n   1: 0100007F:20FB 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 2 1 0 100 0 0 10 0\n";
+
+#[test]
+fn ols_gets_a_full_restart_when_the_old_public_listener_survives() {
+    // Seen on a real VPS: a graceful `lswsctrl restart` kept the stock
+    // 0.0.0.0:8088 socket, so the new 127.0.0.1:8088 listener never started,
+    // Nginx reached the Example site and port 8088 was open to the internet.
+    let (_d, paths, h) = setup(true);
+    std::fs::create_dir_all(&paths.proc_net).unwrap();
+    let tcp = paths.proc_net.join("tcp");
+    std::fs::write(&tcp, format!("{TCP_HEADER}{TCP_STALE}")).unwrap();
+    sites::apply_site(&h, &paths, &spec("wpsite", SiteKind::Wordpress, "wp.example.com")).unwrap();
+    let calls = h.calls.lock().unwrap().clone();
+    let at = |c: &str| calls.iter().position(|x| x == c).unwrap_or_else(|| panic!("{c} not run: {calls:?}"));
+    assert!(at("Lswsctrl restart") < at("Lswsctrl stop") && at("Lswsctrl stop") < at("Lswsctrl start"), "{calls:?}");
+    assert!(!std::fs::read_to_string(&tcp).unwrap().contains(":1F98"));
+
+    // a healthy server keeps the cheap graceful restart
+    h.calls.lock().unwrap().clear();
+    sites::apply_site(&h, &paths, &spec("wpsite", SiteKind::Wordpress, "wp.example.com")).unwrap();
+    assert!(!h.calls.lock().unwrap().iter().any(|c| c == "Lswsctrl stop"));
+
+    // if the public socket will not go away, say so instead of reporting success
+    std::fs::write(&tcp, format!("{TCP_HEADER}{TCP_STALE}")).unwrap();
+    *h.ols_socket_sticks.lock().unwrap() = true;
+    let err = sites::apply_site(&h, &paths, &spec("wpsite", SiteKind::Wordpress, "wp.example.com")).unwrap_err();
+    assert!(err.contains("8088"), "{err}");
+}
+
+#[test]
+fn agent_start_repairs_a_public_ols_listener_once() {
+    let (_d, paths, h) = setup(true);
+    sites::apply_site(&h, &paths, &spec("wpsite", SiteKind::Wordpress, "wp.example.com")).unwrap();
+    // nothing to do on a healthy server
+    h.calls.lock().unwrap().clear();
+    assert_eq!(sites::secure_ols_on_start(&h, &paths), Ok(false));
+    assert!(h.calls.lock().unwrap().is_empty());
+    // the stale public listener from before the update: rewrite and fully restart
+    std::fs::create_dir_all(&paths.proc_net).unwrap();
+    std::fs::write(paths.proc_net.join("tcp"), format!("{TCP_HEADER}{TCP_STALE}")).unwrap();
+    assert_eq!(sites::secure_ols_on_start(&h, &paths), Ok(true));
+    assert!(h.calls.lock().unwrap().iter().any(|c| c == "Lswsctrl start"));
+    let main = std::fs::read_to_string(paths.ols_root.join("conf/httpd_config.conf")).unwrap();
+    assert!(main.contains("map                     np_wpsite wp.example.com"), "{main}");
+    assert_eq!(sites::secure_ols_on_start(&h, &paths), Ok(false));
 }
 
 #[test]

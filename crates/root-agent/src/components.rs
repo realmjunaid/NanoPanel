@@ -140,10 +140,7 @@ fn install_ols(host: &dyn Host, paths: &Paths) -> R<String> {
         sites::write_atomic(&admin, &lockdown_admin_conf(&text), 0o640)?;
     }
     let _ = host.run(Prog::Systemctl, &["enable", "lsws"]);
-    let o = host.run(Prog::Lswsctrl, &["restart"]).map_err(|e| format!("lswsctrl: {e}"))?;
-    if !o.ok {
-        return Err(format!("OpenLiteSpeed did not start: {}", o.stderr.trim()));
-    }
+    sites::restart_ols(host, paths)?;
     Ok("OpenLiteSpeed is installed, listens on 127.0.0.1 only and sits behind Nginx. Install a PHP version next.".into())
 }
 

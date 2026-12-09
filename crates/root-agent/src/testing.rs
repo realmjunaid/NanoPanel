@@ -33,6 +33,10 @@ pub struct FakeHost {
     pub ols_marker: Option<PathBuf>,
     /// chown is real for files here (the panel's uploads folder), a no-op elsewhere.
     pub real_chown_dir: Option<PathBuf>,
+    /// Fake /proc/net: `lswsctrl stop` removes port 8088 listeners from its tcp file.
+    pub proc_net: Mutex<Option<PathBuf>>,
+    /// `lswsctrl stop` leaves the port 8088 listener in place (a stuck server).
+    pub ols_socket_sticks: Mutex<bool>,
 }
 
 impl Drop for FakeHost {
@@ -118,6 +122,7 @@ impl FakeHost {
         *h.units_dir.lock().unwrap() = Some(paths.systemd_dir.clone());
         *h.journal_dir.lock().unwrap() = Some(paths.deploy_logs.parent().unwrap().join("journal"));
         *h.fake_prefixes.lock().unwrap() = vec![paths.ols_root.clone()];
+        *h.proc_net.lock().unwrap() = Some(paths.proc_net.clone());
         let mut h = h;
         h.real_chown_dir = Some(paths.uploads.clone());
         h
@@ -359,6 +364,18 @@ impl Host for FakeHost {
                 Ok(CmdOut { ok: o.status.success(), stdout: String::from_utf8_lossy(&o.stdout).into(), stderr: String::from_utf8_lossy(&o.stderr).into() })
             }
             Prog::Openlitespeed => ok(!*self.ols_fails.lock().unwrap()),
+            Prog::Lswsctrl if args == ["stop"] => {
+                // a full stop closes OpenLiteSpeed's port 8088 sockets
+                if let (Some(dir), false) = (self.proc_net.lock().unwrap().clone(), *self.ols_socket_sticks.lock().unwrap()) {
+                    for f in ["tcp", "tcp6"] {
+                        if let Ok(t) = std::fs::read_to_string(dir.join(f)) {
+                            let kept: String = t.lines().filter(|l| !l.contains(":1F98 ")).map(|l| format!("{l}\n")).collect();
+                            std::fs::write(dir.join(f), kept)?;
+                        }
+                    }
+                }
+                ok(true)
+            }
             Prog::Certbot => self.fake_certbot(args),
             Prog::Openssl => {
                 let o = std::process::Command::new("openssl").args(args).output()?;
@@ -461,6 +478,7 @@ pub fn temp_paths(root: &Path, ols: bool) -> Paths {
         run_dir: p("run"),
         bin_dir: p("bin"),
         update_dir: p("update"),
+        proc_net: p("proc/net"),
     };
     std::fs::create_dir_all(&paths.uploads).unwrap();
     std::fs::create_dir_all(&paths.home_root).unwrap();

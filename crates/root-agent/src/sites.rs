@@ -42,6 +42,8 @@ pub struct Paths {
     pub bin_dir: PathBuf,
     /// Self-update state: previous binaries, pending marker, last result.
     pub update_dir: PathBuf,
+    /// /proc/net (tcp, tcp6): which ports are listening.
+    pub proc_net: PathBuf,
 }
 
 impl Paths {
@@ -68,6 +70,7 @@ impl Paths {
             run_dir: "/run".into(),
             bin_dir: "/usr/local/bin".into(),
             update_dir: "/opt/nanopanel/update".into(),
+            proc_net: "/proc/net".into(),
         }
     }
     fn nginx_conf(&self, name: &str) -> PathBuf {
@@ -332,11 +335,7 @@ fn apply_ols(host: &dyn Host, paths: &Paths, sites: &[SiteSpec], removed: Option
         if let Some(why) = ols_config_rejected(&t) {
             return Err(format!("OpenLiteSpeed rejected the config: {why}"));
         }
-        let r = host.run(Prog::Lswsctrl, &["restart"]).map_err(io("lswsctrl"))?;
-        if !r.ok {
-            return Err(format!("OpenLiteSpeed restart failed: {}", first_lines(&r.stderr, 2)));
-        }
-        Ok(())
+        restart_ols(host, paths)
     })();
     match result {
         Ok(()) => {
@@ -353,6 +352,86 @@ fn apply_ols(host: &dyn Host, paths: &Paths, sites: &[SiteSpec], removed: Option
             Err(e)
         }
     }
+}
+
+/// Lines of /proc/net/tcp and tcp6 that LISTEN on `port`: their local address in hex.
+fn listeners(proc_text: &str, port: u16) -> impl Iterator<Item = &str> {
+    let want = format!("{port:04X}");
+    proc_text.lines().filter_map(move |l| {
+        let mut w = l.split_whitespace();
+        let (_sl, local, _rem, st) = (w.next()?, w.next()?, w.next()?, w.next()?);
+        let (addr, p) = local.split_once(':')?;
+        (st == "0A" && p == want).then_some(addr)
+    })
+}
+
+/// Something listens on `port` (any address).
+pub fn listens_on(proc_text: &str, port: u16) -> bool {
+    listeners(proc_text, port).next().is_some()
+}
+
+/// Something listens on `port` on an address other than loopback.
+pub fn listens_publicly_on(proc_text: &str, port: u16) -> bool {
+    listeners(proc_text, port).any(|addr| match addr.len() {
+        // IPv4: the address bytes in memory order, 127.x.x.x is loopback
+        8 => u32::from_str_radix(addr, 16).map(|x| x.to_le_bytes()[0] != 127).unwrap_or(true),
+        // IPv6: ::1, and ::ffff:127.x.x.x (mapped), are loopback
+        32 => {
+            let a = addr.to_ascii_uppercase();
+            !(a == "00000000000000000000000001000000" || (a.starts_with("0000000000000000FFFF0000") && a.ends_with("7F")))
+        }
+        _ => true,
+    })
+}
+
+fn proc_tcp(paths: &Paths) -> String {
+    let mut t = fs::read_to_string(paths.proc_net.join("tcp")).unwrap_or_default();
+    t += &fs::read_to_string(paths.proc_net.join("tcp6")).unwrap_or_default();
+    t
+}
+
+/// Restart OpenLiteSpeed so the managed 127.0.0.1 listener is live.
+/// A graceful restart keeps the listening sockets it already has: on a
+/// server that once ran the stock `*:8088` listener, that public socket
+/// survives, holds the port, and the managed listener never starts (Nginx
+/// then reaches the Example site). In that case stop and start it fully.
+pub fn restart_ols(host: &dyn Host, paths: &Paths) -> R<()> {
+    let r = host.run(Prog::Lswsctrl, &["restart"]).map_err(io("lswsctrl"))?;
+    if !r.ok {
+        return Err(format!("OpenLiteSpeed restart failed: {}", first_lines(&r.stderr, 2)));
+    }
+    let port = site::OLS_PORT;
+    if !listens_publicly_on(&proc_tcp(paths), port) {
+        return Ok(());
+    }
+    let _ = host.run(Prog::Lswsctrl, &["stop"]);
+    for _ in 0..20 {
+        if !listens_on(&proc_tcp(paths), port) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    let r = host.run(Prog::Lswsctrl, &["start"]).map_err(io("lswsctrl"))?;
+    if !r.ok {
+        return Err(format!("OpenLiteSpeed did not start: {}", first_lines(&r.stderr, 2)));
+    }
+    if listens_publicly_on(&proc_tcp(paths), port) {
+        return Err(format!(
+            "OpenLiteSpeed still listens on port {port} for every address. Run `sudo systemctl restart lsws` and check /usr/local/lsws/conf/httpd_config.conf for a listener other than NanoPanel."
+        ));
+    }
+    Ok(())
+}
+
+/// At agent start: when OpenLiteSpeed still listens on port 8088 for every
+/// address (servers set up before v0.1.9), rewrite its config and restart it
+/// fully. Returns whether it had to.
+pub fn secure_ols_on_start(host: &dyn Host, paths: &Paths) -> R<bool> {
+    if !host.exists(Prog::Lswsctrl) || !listens_publicly_on(&proc_tcp(paths), site::OLS_PORT) {
+        return Ok(false);
+    }
+    apply_ols(host, paths, &load_specs(paths), None)?;
+    Ok(true)
 }
 
 pub fn apply_site(host: &dyn Host, paths: &Paths, spec: &SiteSpec) -> R<String> {
@@ -952,6 +1031,27 @@ mod tests {
         let (d, t) = s.split_once('-').unwrap();
         assert_eq!(parse_stamp(d, t), ts);
         assert_eq!(stamp(0), "19700101-000000");
+    }
+
+    #[test]
+    fn proc_net_listeners() {
+        use super::{listens_on, listens_publicly_on};
+        let h = "  sl  local_address rem_address   st tx_queue\n";
+        let line = |local: &str, st: &str| format!("{h}   0: {local} 00000000:0000 {st} 00000000:00000000 00:00000000 00000000     0        0 1\n");
+        // 0.0.0.0:8088 listening
+        assert!(listens_publicly_on(&line("00000000:1F98", "0A"), 8088));
+        // 127.0.0.1:8088 listening: fine
+        let lo = line("0100007F:1F98", "0A");
+        assert!(listens_on(&lo, 8088) && !listens_publicly_on(&lo, 8088));
+        // an established connection from port 8088 is not a listener
+        assert!(!listens_on(&line("00000000:1F98", "01"), 8088));
+        // other port
+        assert!(!listens_on(&line("00000000:0050", "0A"), 8088));
+        // IPv6: :: is public, ::1 and ::ffff:127.0.0.1 are not
+        assert!(listens_publicly_on(&line("00000000000000000000000000000000:1F98", "0A"), 8088));
+        assert!(!listens_publicly_on(&line("00000000000000000000000001000000:1F98", "0A"), 8088));
+        assert!(!listens_publicly_on(&line("0000000000000000FFFF00000100007F:1F98", "0A"), 8088));
+        assert!(!listens_on("garbage\n\n", 8088));
     }
 
     #[test]

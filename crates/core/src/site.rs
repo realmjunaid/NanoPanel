@@ -327,7 +327,7 @@ pub fn render_panel_nginx(domain: &str, panel_port: u16, ssl: bool) -> String {
         );
     } else {
         out += &format!(
-            "server {{\n    listen 80;\n    listen [::]:80;\n    server_name {domain};\n\n{acme}\n    location / {{\n        return 404;\n    }}\n}}\n",
+            "server {{\n    listen 80;\n    listen [::]:80;\n    server_name {domain};\n\n{acme}\n    location / {{\n        default_type text/plain;\n        return 404 \"NanoPanel: this panel domain is saved. Turn on HTTPS in Settings > Panel domain to open the panel here.\\n\";\n    }}\n}}\n",
             acme = acme_location(),
         );
     }
@@ -335,7 +335,7 @@ pub fn render_panel_nginx(domain: &str, panel_port: u16, ssl: bool) -> String {
 }
 
 /// Shared Nginx snippet (installed once) for WebSocket upgrades.
-pub const NGINX_COMMON: &str = "# Managed by NanoPanel.\nmap $http_upgrade $np_connection_upgrade {\n    default upgrade;\n    ''      close;\n}\n";
+pub const NGINX_COMMON: &str = "# Managed by NanoPanel.\nmap $http_upgrade $np_connection_upgrade {\n    default upgrade;\n    ''      close;\n}\n\n# HTTPS for a host name no project owns: refuse the handshake, so it never\n# lands on another project's site.\nserver {\n    listen 443 ssl default_server;\n    listen [::]:443 ssl default_server;\n    server_name _;\n    ssl_reject_handshake on;\n}\n";
 
 /// Nginx server blocks for one site.
 pub fn render_nginx(spec: &SiteSpec) -> String {
@@ -614,9 +614,20 @@ mod tests {
         let c = render_panel_nginx("panel.example.com", 8443, false);
         assert!(c.contains("server_name panel.example.com;"));
         assert!(c.contains("acme-challenge"));
-        assert!(c.contains("return 404;"));
+        // a short note instead of a bare 404 until HTTPS is on
+        assert!(c.contains("return 404 \"NanoPanel: this panel domain is saved."), "{c}");
+        assert!(c.contains("default_type text/plain;"));
         assert!(!c.contains("listen 443"));
         assert!(!c.contains("proxy_pass"));
+    }
+
+    #[test]
+    fn unknown_hosts_get_no_https_answer() {
+        // Seen on a real VPS: a domain without its own certificate landed on
+        // another project's site. A default 443 server refuses the handshake.
+        assert!(NGINX_COMMON.contains("listen 443 ssl default_server;"));
+        assert!(NGINX_COMMON.contains("listen [::]:443 ssl default_server;"));
+        assert!(NGINX_COMMON.contains("ssl_reject_handshake on;"));
     }
 
     #[test]
