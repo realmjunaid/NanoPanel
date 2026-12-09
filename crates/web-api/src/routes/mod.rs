@@ -15,3 +15,4 @@ pub mod sites;
 pub mod ssl;
 pub mod staging;
 pub mod system;
+pub mod update;

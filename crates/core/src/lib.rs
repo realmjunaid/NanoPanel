@@ -13,6 +13,7 @@ pub mod protocol;
 pub mod redis;
 pub mod site;
 pub mod system;
+pub mod update;
 pub mod validate;
 
 /// Product name. Change it here only.

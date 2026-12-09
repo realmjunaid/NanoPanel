@@ -214,3 +214,17 @@ inline styles (needed for progress bars).
   openat2 without following links.
 - Push to live always takes a backup of the live project first and is
   audit-logged and reported to Telegram.
+
+## Self-update (Phase 13)
+- Releases are checked against the SHA-256 in the manifest twice: by the
+  panel while downloading and by the agent before installing. The manifest
+  and archive must be https (plain http only to 127.0.0.1 for tests).
+- The checksum protects against damage and a changed file next to an
+  honest manifest, not against someone who controls the release server.
+  Signing releases with a pinned key is the next step; until then, host
+  releases only where you control the account.
+- The agent accepts only an archive with exactly `nanopanel`,
+  `nanopanel-agent` and `VERSION` as regular files (no links, no paths),
+  and only ELF binaries; it installs with rename (no half-written files).
+- Updating and going back need the admin password, are audit-logged and
+  reported to Telegram. A panel backup is taken first.

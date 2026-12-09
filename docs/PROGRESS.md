@@ -308,3 +308,32 @@ swapon on the real filesystem (btrfs/ZFS need extra steps).
 Needs a real VPS: Ubuntu's redis-server package and its systemd unit,
 the Redis Object Cache plugin download, WordPress search-replace on a real
 site.
+
+## Phase 13: done (2026-12-09)
+- `scripts/package.sh` (`make package`) builds a release:
+  `dist/nanopanel-<version>-linux-<arch>.tar.gz` (the two binaries and
+  VERSION) and `dist/latest.json` (version, file, SHA-256, notes). Publish
+  both in one https folder.
+- Settings > Panel updates: release address, Check now (also daily, with
+  one Telegram message per new version), release notes, Update (password
+  needed).
+- Update: the panel fetches the manifest again, downloads the release
+  (300 MB cap), checks the SHA-256, makes a panel backup on this server
+  (an off-server copy problem does not block the update), then the agent
+  checks the SHA-256 again, accepts only the three expected regular files
+  (ELF binaries, VERSION must match), keeps the running binaries in
+  /opt/nanopanel/update/previous, swaps the new ones in with rename and
+  restarts both services 3 seconds later.
+- The new agent waits 120 seconds for the new panel to report in; if it
+  does not, the previous binaries go back by themselves. "Go back" in
+  Settings does the same on demand. Over SSH:
+  `sudo /opt/nanopanel/update/previous/nanopanel-agent rollback`.
+- Database migrations only add, and the panel ignores migrations it does
+  not know, so an older version runs on a newer database after a rollback.
+- Tests: version and manifest rules, archive listing rules, agent install /
+  refusals / health window rollback, API flow with a stand-in release
+  server (tampered archive refused), Playwright.
+
+Needs a real VPS: the systemd restart of both services and a real release
+built with package.sh. A signature on releases (not only a checksum) is
+still to do.

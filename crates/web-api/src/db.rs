@@ -12,7 +12,11 @@ pub async fn connect(path: &Path) -> anyhow::Result<SqlitePool> {
         .foreign_keys(true)
         .busy_timeout(std::time::Duration::from_secs(5));
     let pool = SqlitePoolOptions::new().max_connections(4).connect_with(opts).await?;
-    sqlx::migrate!("./migrations").run(&pool).await?;
+    // migrations only add; an older panel (after a rollback) runs fine on
+    // a database that a newer one has migrated
+    let mut m = sqlx::migrate!("./migrations");
+    m.set_ignore_missing(true);
+    m.run(&pool).await?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

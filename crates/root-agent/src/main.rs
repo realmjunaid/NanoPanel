@@ -7,6 +7,8 @@ use nanopanel_root_agent::sites::Paths;
 use nanopanel_root_agent::{bind, lookup_user, run, Agent, AgentConfig, Systemd};
 
 const USAGE: &str = "usage: nanopanel-agent [--socket PATH] [--panel-user NAME]
+       nanopanel-agent --version
+       nanopanel-agent rollback     put back the binaries kept by the last update
 
 Privileged helper for NanoPanel. Run as root by nanopanel-agent.service.
 Only the panel user (default: nanopanel) and root may connect.";
@@ -17,6 +19,25 @@ async fn main() -> anyhow::Result<()> {
     let argv: Vec<String> = std::env::args().collect();
     if argv.get(1).map(String::as_str) == Some("fsop") {
         std::process::exit(nanopanel_root_agent::fsops::helper_main(&argv[2..]));
+    }
+    match argv.get(1).map(String::as_str) {
+        Some("--version") => {
+            println!("{} agent {}", nanopanel_core::PRODUCT_NAME, nanopanel_root_agent::update::VERSION);
+            return Ok(());
+        }
+        // over SSH, when an update left the panel unreachable:
+        //   sudo /opt/nanopanel/update/previous/nanopanel-agent rollback
+        Some("rollback") => {
+            let paths = Paths::system();
+            match nanopanel_root_agent::update::rollback(&RealHost, &paths, None) {
+                Ok(m) => {
+                    println!("{m}");
+                    return Ok(());
+                }
+                Err(e) => anyhow::bail!(e),
+            }
+        }
+        _ => {}
     }
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
@@ -62,6 +83,10 @@ async fn main() -> anyhow::Result<()> {
         None => Agent::new(Arc::new(Systemd), Arc::new(RealHost), Paths::system()),
     };
     nanopanel_root_agent::apps::recover_interrupted(&agent.paths);
+    let window = std::time::Duration::from_secs(
+        std::env::var("NANOPANEL_UPDATE_WINDOW_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(nanopanel_core::update::HEALTH_WINDOW_SECS),
+    );
+    nanopanel_root_agent::update::on_start(agent.host.clone(), agent.paths.clone(), window);
     tracing::info!(socket = %cfg.socket.display(), "nanopanel-agent listening");
     tokio::select! {
         r = run(listener, cfg.allowed_uids.clone(), agent) => r,

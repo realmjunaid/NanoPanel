@@ -134,6 +134,7 @@ say "Installing app runtimes support (python3-venv, xz-utils)"
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 python3-venv python3-pip xz-utils curl ca-certificates
 # Node.js versions are downloaded (checksum-verified) on first use into:
 install -d -m 0755 -o root -g root /opt/nanopanel /opt/nanopanel/runtimes
+install -d -m 0700 -o root -g root /opt/nanopanel/update
 install -d -m 0700 -o root -g root /var/log/nanopanel /var/log/nanopanel/deploys
 
 say "Creating the 'nanopanel' service user"

@@ -36,6 +36,10 @@ pub struct Paths {
     pub swapfile: PathBuf,
     /// /run (reboot-required marker).
     pub run_dir: PathBuf,
+    /// Where the panel's binaries are installed.
+    pub bin_dir: PathBuf,
+    /// Self-update state: previous binaries, pending marker, last result.
+    pub update_dir: PathBuf,
 }
 
 impl Paths {
@@ -59,6 +63,8 @@ impl Paths {
             etc: "/etc".into(),
             swapfile: "/swap.nanopanel".into(),
             run_dir: "/run".into(),
+            bin_dir: "/usr/local/bin".into(),
+            update_dir: "/opt/nanopanel/update".into(),
         }
     }
     fn nginx_conf(&self, name: &str) -> PathBuf {

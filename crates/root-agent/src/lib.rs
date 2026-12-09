@@ -16,6 +16,7 @@ pub mod remote;
 pub mod sites;
 pub mod system;
 pub mod testing;
+pub mod update;
 pub mod usage;
 pub mod wordpress;
 
@@ -254,6 +255,14 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
             })
             .await
         }
+        AgentCommand::UpdateStatus => {
+            let a = agent.clone();
+            blocking(move || AgentResponse::Update { info: update::status(&a.paths) }).await
+        }
+        AgentCommand::UpdateHealthy { version } => {
+            let a = agent.clone();
+            blocking(move || done(update::healthy(&a.paths, &version))).await
+        }
         AgentCommand::RedisStatus => {
             let a = agent.clone();
             blocking(move || AgentResponse::Redis { info: redis::status(a.host.as_ref(), &a.paths) }).await
@@ -337,6 +346,8 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
                     AgentCommand::SetupRedis { max_mb } => done(redis::setup(h, p, max_mb)),
                     AgentCommand::SetRedisSite { site, password_hash } => done(redis::set_site(h, p, &site, password_hash.as_deref())),
                     AgentCommand::WpRedis { site, password } => done(redis::wp_redis(h, p, &site, password.as_deref())),
+                    AgentCommand::ApplyUpdate { upload, sha256, version } => done(update::apply(h, p, &upload, &sha256, &version)),
+                    AgentCommand::RollbackUpdate => done(update::rollback(h, p, None)),
                     AgentCommand::CloneSite { from, to, dbs, mode } => done(clone::clone_site(h, p, &from, &to, &dbs, mode)),
                     AgentCommand::ServiceControl { service, action } => done(system::service_control(h, service, action)),
                     _ => AgentResponse::Error { message: "unsupported".into() },

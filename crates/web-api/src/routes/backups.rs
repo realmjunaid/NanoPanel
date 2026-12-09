@@ -735,3 +735,15 @@ pub async fn download_site(State(st): State<AppState>, user: AuthUser, Path((nam
 pub(crate) async fn forget(st: &AppState, name: &str) {
     let _ = sqlx::query("DELETE FROM backup_status WHERE owner = ?").bind(name).execute(&st.db).await;
 }
+
+/// A backup of the panel itself on this server right now (before an
+/// update). Off-server copies follow the schedule; a broken off-server
+/// storage must not block an update.
+pub(crate) async fn panel_backup_now(st: &AppState, reason: BackupReason) -> Result<String, String> {
+    let _g = st.backup_lock.lock().await;
+    let (upload, _guard) = panel_snapshot(st).await.map_err(|e| e.message)?;
+    match call_api(&st.cfg.agent_socket, &AgentCommand::StorePanelBackup { upload, reason }).await.map_err(|e| e.message)? {
+        AgentResponse::Backup { backup } => Ok(backup.file),
+        _ => Err("unexpected agent answer".into()),
+    }
+}

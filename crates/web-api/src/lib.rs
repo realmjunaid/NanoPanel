@@ -53,6 +53,11 @@ pub fn router(st: AppState) -> Router {
         .route("/sites/{name}/clone", post(routes::staging::clone))
         .route("/sites/{name}/staging", post(routes::staging::staging))
         .route("/sites/{name}/push", post(routes::staging::push))
+        .route("/update", get(routes::update::get))
+        .route("/update/source", axum::routing::put(routes::update::put_source))
+        .route("/update/check", post(routes::update::check))
+        .route("/update/apply", post(routes::update::apply))
+        .route("/update/rollback", post(routes::update::rollback))
         .route("/server/journal", get(routes::system::get_journal).put(routes::system::put_journal))
         .route("/audit", get(s::audit_log))
         .route("/settings/telegram", get(cfg::get_telegram).put(cfg::put_telegram).delete(cfg::delete_telegram))
@@ -168,7 +173,14 @@ pub fn spawn_background(st: AppState) {
             iv.tick().await;
             routes::ssl::check_expiry(&s2).await;
             routes::system::daily_check(&s2).await;
+            routes::update::daily_check(&s2).await;
         }
+    });
+    let s6 = st.clone();
+    tokio::spawn(async move {
+        // once the panel is up and serving
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        routes::update::report_healthy(&s6).await;
     });
     let s5 = st.clone();
     tokio::spawn(async move {

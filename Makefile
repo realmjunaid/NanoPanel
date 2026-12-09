@@ -1,10 +1,13 @@
-.PHONY: frontend release test e2e smoke install check
+.PHONY: frontend release package test e2e smoke install check
 
 frontend:
 	cd frontend && npm ci && npm run build
 
 release: frontend
 	cargo build --release -p nanopanel-web-api -p nanopanel-root-agent
+
+package:
+	./scripts/package.sh
 
 test:
 	cargo test --workspace

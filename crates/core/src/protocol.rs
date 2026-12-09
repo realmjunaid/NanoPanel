@@ -108,6 +108,15 @@ pub enum AgentCommand {
     WpRedis { site: String, password: Option<String> },
     /// Copy a site's files and databases (see `clone::CloneMode`).
     CloneSite { from: String, to: SiteSpec, dbs: Vec<crate::clone::DbCopy>, mode: crate::clone::CloneMode },
+    // Phase 13: self-update
+    UpdateStatus,
+    /// Install the release in `<uploads>/<upload>.update` (checked against
+    /// `sha256` again), keep the current binaries, restart both services.
+    ApplyUpdate { upload: String, sha256: String, version: String },
+    /// The panel started fine on `version`: the update is kept.
+    UpdateHealthy { version: String },
+    /// Put the kept previous binaries back and restart.
+    RollbackUpdate,
     /// Off-server copies through rclone, encrypted with age.
     Remote { dest: crate::backup::RemoteDest, op: crate::backup::RemoteOp },
     /// Get or renew the Let's Encrypt certificate for every host of the site,
@@ -304,6 +313,8 @@ impl AgentCommand {
             AgentCommand::RedisStatus | AgentCommand::SetRedisSite { .. } => 30,
             AgentCommand::SetupRedis { .. } | AgentCommand::WpRedis { .. } => 900,
             AgentCommand::CloneSite { .. } => 6 * 3600,
+            AgentCommand::UpdateStatus | AgentCommand::UpdateHealthy { .. } => 15,
+            AgentCommand::ApplyUpdate { .. } | AgentCommand::RollbackUpdate => 300,
             AgentCommand::SetupFail2ban { .. } | AgentCommand::UpdatesStatus { .. } => 900,
             AgentCommand::Remote { op, .. } => match op {
                 crate::backup::RemoteOp::Upload { .. } | crate::backup::RemoteOp::Download { .. } | crate::backup::RemoteOp::Verify { .. } => 6 * 3600,
@@ -388,6 +399,7 @@ pub enum AgentResponse {
     Updates { info: crate::system::UpdatesStatus },
     Journal { info: crate::system::JournalStatus },
     Redis { info: crate::redis::RedisStatus },
+    Update { info: crate::update::UpdateState },
     DbServer { server: DbServer },
     Databases { dbs: Vec<DbInfo> },
     Tables { tables: Vec<TableInfo> },

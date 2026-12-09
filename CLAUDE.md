@@ -32,6 +32,7 @@ Source of truth: docs/PLAN.md. If a request conflicts with it, ask first.
 - Keep OS-specific code (apt, repos, paths) in one module so another distro can be supported later.
 - Resource limits (systemd/cgroup v2, OLS limits, Compose limits) follow docs/PLAN.md Section 6.
 - Idle panel RAM target < 50MB. Prefer small dependencies.
+- Database migrations only add (new tables/columns with defaults): after a self-update rollback the older panel must still run on the newer database.
 - Test only on the test VPS/VM, never on production.
 
 ## Communication
@@ -39,6 +40,6 @@ Source of truth: docs/PLAN.md. If a request conflicts with it, ask first.
 - If something is risky or ambiguous, ask one clear question instead of guessing.
 
 ## Repo commands
-- `make test` (Rust unit + integration, TS typecheck), `make e2e` (Playwright, starts a throwaway panel), `make release`, `sudo ./scripts/install.sh`, `sudo ./scripts/smoke.sh`.
+- `make test` (Rust unit + integration, TS typecheck), `make e2e` (Playwright, starts a throwaway panel), `make release`, `make package` (self-update release + latest.json), `sudo ./scripts/install.sh`, `sudo ./scripts/smoke.sh`.
 - In a container without Playwright's download, set `PW_CHROME=/path/to/chrome`.
 - Progress log: docs/PROGRESS.md. Update it at the end of every phase.

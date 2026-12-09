@@ -183,3 +183,13 @@ export interface JournalStatus { disk_bytes: number; max_mb: number | null }
 // Phase 12: Redis, clone and staging
 export interface RedisStatus { installed: boolean; configured: boolean; running: boolean; max_mb: number | null; used_bytes: number | null; version: string | null; sites: string[] }
 export interface SiteRedis { enabled: boolean; host: string; port: number; username: string; prefix: string; wordpress: boolean; password: string | null; message?: string }
+
+// Phase 13: self-update
+export interface UpdateManifest { version: string; url: string; sha256: string; notes: string }
+export interface UpdateResult { from: string; to: string; ok: boolean; message: string; at: number }
+export interface UpdateView {
+  current: string; source: string | null;
+  check: { checked_at: number; manifest: UpdateManifest | null; error: string | null } | null;
+  available: UpdateManifest | null;
+  agent: { agent_version: string; pending: { from: string; to: string; at: number } | null; last: UpdateResult | null; previous: string | null } | null;
+}

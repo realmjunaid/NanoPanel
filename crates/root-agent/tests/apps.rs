@@ -14,7 +14,8 @@ use nanopanel_root_agent::{apps, handle, Agent, Systemd};
 
 fn port_base() -> u16 {
     // spread parallel test runs over the port range
-    20000 + (std::process::id() % 400) as u16 * 20
+    // upper half: the panel tests hand out ports from 20000 up
+    25000 + (std::process::id() % 200) as u16 * 20
 }
 
 fn setup() -> (tempfile::TempDir, Arc<Agent>, Arc<FakeHost>) {

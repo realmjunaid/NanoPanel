@@ -444,6 +444,8 @@ pub fn temp_paths(root: &Path, ols: bool) -> Paths {
         etc: p("etc"),
         swapfile: p("swap.nanopanel"),
         run_dir: p("run"),
+        bin_dir: p("bin"),
+        update_dir: p("update"),
     };
     std::fs::create_dir_all(&paths.uploads).unwrap();
     std::fs::create_dir_all(&paths.home_root).unwrap();
