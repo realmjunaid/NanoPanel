@@ -116,7 +116,7 @@ pub fn status(host: &dyn Host, paths: &Paths) -> RedisStatus {
 pub fn setup(host: &dyn Host, paths: &Paths, max_mb: u32) -> R<String> {
     rd::check_max_mb(max_mb).map_err(|e| e.to_string())?;
     if !main_conf(paths).exists() {
-        run_ok(host, Prog::AptGet, &["update", "-q"], "apt-get update")?;
+        crate::pkg::update(host, paths)?;
         run_ok(host, Prog::AptGet, &["install", "-y", "-q", "redis-server"], "installing Redis")?;
         if !main_conf(paths).exists() {
             return Err("Redis was installed but /etc/redis/redis.conf is missing".into());

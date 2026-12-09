@@ -195,6 +195,26 @@ pub fn spawn_io(path: &str, args: &[&str], input: Input, stdout: Option<&Path>, 
     })
 }
 
+/// Package tools (apt, dpkg scripts, repository scripts) must create files
+/// other users can read: apt's `_apt` user reads repository keys, services
+/// read their config. The agent itself keeps UMask=0077.
+pub fn uses_package_umask(prog: Prog) -> bool {
+    matches!(prog, Prog::AptGet | Prog::Bash | Prog::UnattendedUpgrade)
+}
+
+fn package_umask(c: &mut Command, prog: Prog) {
+    if uses_package_umask(prog) {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: umask is async-signal-safe and touches only the child.
+        unsafe {
+            c.pre_exec(|| {
+                libc::umask(0o022);
+                Ok(())
+            });
+        }
+    }
+}
+
 const SYS_ENV: [(&str, &str); 3] = [("PATH", "/usr/sbin:/usr/bin:/sbin:/bin"), ("LANG", "C.UTF-8"), ("DEBIAN_FRONTEND", "noninteractive")];
 
 impl Host for RealHost {
@@ -260,13 +280,10 @@ impl Host for RealHost {
     }
 
     fn run_env(&self, prog: Prog, args: &[&str], env: &[(String, String)]) -> std::io::Result<CmdOut> {
-        let out = Command::new(prog.path())
-            .args(args)
-            .env_clear()
-            .envs(SYS_ENV)
-            .env("HOME", "/root")
-            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-            .output()?;
+        let mut c = Command::new(prog.path());
+        c.args(args).env_clear().envs(SYS_ENV).env("HOME", "/root").envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+        package_umask(&mut c, prog);
+        let out = c.output()?;
         Ok(CmdOut {
             ok: out.status.success(),
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -274,11 +291,10 @@ impl Host for RealHost {
         })
     }
     fn run(&self, prog: Prog, args: &[&str]) -> std::io::Result<CmdOut> {
-        let out = Command::new(prog.path())
-            .args(args)
-            .env_clear()
-            .envs(SYS_ENV)
-            .output()?;
+        let mut c = Command::new(prog.path());
+        c.args(args).env_clear().envs(SYS_ENV);
+        package_umask(&mut c, prog);
+        let out = c.output()?;
         Ok(CmdOut {
             ok: out.status.success(),
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -302,5 +318,19 @@ impl Host for RealHost {
         // lchown: never follow a symlink planted by a site user
         let rc = unsafe { libc::lchown(c.as_ptr(), uid, gid) };
         if rc == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn package_tools_run_with_umask_022() {
+        // bash (repository scripts) and apt get 022, whatever the agent's
+        // own mask (0077 in production), so apt's _apt user can read keys
+        let o = RealHost.run(Prog::Bash, &["-c", "umask"]).unwrap();
+        assert_eq!(o.stdout.trim(), "0022");
+        assert!(uses_package_umask(Prog::AptGet) && !uses_package_umask(Prog::Tar));
     }
 }

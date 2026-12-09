@@ -8,24 +8,11 @@ use nanopanel_core::protocol::Component;
 use nanopanel_core::site::PhpVersion;
 
 use crate::host::{Host, Prog};
+use crate::pkg;
 use crate::sites::{self, Paths, R};
 
 fn apt(host: &dyn Host, pkgs: &[&str]) -> R<()> {
-    let mut args = vec!["install", "-y", "-q"];
-    args.extend_from_slice(pkgs);
-    let o = host.run(Prog::AptGet, &args).map_err(|e| format!("apt-get: {e}"))?;
-    if !o.ok {
-        return Err(format!("installing {} failed: {}", pkgs.join(" "), o.stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim()));
-    }
-    Ok(())
-}
-
-fn apt_update(host: &dyn Host) -> R<()> {
-    let o = host.run(Prog::AptGet, &["update", "-q"]).map_err(|e| format!("apt-get: {e}"))?;
-    if !o.ok {
-        return Err(format!("apt-get update failed: {}", o.stderr.lines().next().unwrap_or("").trim()));
-    }
-    Ok(())
+    crate::pkg::install(host, pkgs, &pkgs.join(" "))
 }
 
 /// OpenLiteSpeed's main config, locked down for NanoPanel: no public
@@ -115,12 +102,19 @@ fn install_ols(host: &dyn Host, paths: &Paths) -> R<String> {
             let _ = fs::remove_dir_all(&dir);
             return Err(format!("could not download the LiteSpeed repository script: {}", o.stderr.trim()));
         }
+        let before = pkg::snapshot(paths);
         let o = host.run(Prog::Bash, &[&s]).map_err(|e| format!("bash: {e}"))?;
         let _ = fs::remove_dir_all(&dir);
-        if !o.ok {
-            return Err(format!("adding the LiteSpeed repository failed: {}", o.stderr.trim()));
+        // the script may leave a key apt cannot read (see pkg.rs); then the
+        // repository never loads and "openlitespeed" is not found
+        let added = pkg::update(host, paths).and_then(|_| apt(host, &["openlitespeed"]));
+        if let Err(e) = added {
+            // take the repository out again, so other installs keep working
+            pkg::remove_added(paths, &before);
+            let _ = pkg::update(host, paths);
+            let why = if o.ok { e } else { format!("adding the LiteSpeed repository failed: {}", pkg::apt_error(&o.stderr, &o.stdout)) };
+            return Err(format!("{why}. The LiteSpeed repository was removed again, so other installs are not affected."));
         }
-        apt(host, &["openlitespeed"])?;
     }
     let conf = paths.ols_root.join("conf/httpd_config.conf");
     if let Ok(text) = fs::read_to_string(&conf) {
@@ -167,15 +161,15 @@ fn install_php(host: &dyn Host, paths: &Paths, v: PhpVersion) -> R<String> {
 pub fn install(host: &dyn Host, paths: &Paths, c: Component) -> R<String> {
     match c {
         Component::OpenLiteSpeed => {
-            apt_update(host)?;
+            pkg::update(host, paths)?;
             install_ols(host, paths)
         }
         Component::Php { version } => {
-            apt_update(host)?;
+            pkg::update(host, paths)?;
             install_php(host, paths, version)
         }
         Component::Python => {
-            apt_update(host)?;
+            pkg::update(host, paths)?;
             apt(host, &["python3", "python3-venv", "python3-pip"])?;
             Ok("Python 3 with venv and pip is installed.".into())
         }

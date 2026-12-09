@@ -373,3 +373,21 @@ still to do.
 - Services page in the sidebar: status of Nginx, OpenLiteSpeed, PHP,
   Node.js, Python, MariaDB, Redis, Fail2ban, with one-click install
   (OpenLiteSpeed is locked to 127.0.0.1 the same way install.sh does).
+
+## v0.1.1 (2026-12-09): fix service installs on a real VPS
+
+- Found on the first real VPS (Ubuntu 24.04): installing OpenLiteSpeed said
+  "Unable to locate package openlitespeed", and after that every
+  `apt-get update` (MariaDB, Redis, PHP installs) failed. Cause: the agent
+  runs with UMask=0077, so LiteSpeed's repository script wrote its key
+  (`/etc/apt/trusted.gpg.d/lst_debian_repo.gpg`) as 0600 and apt's `_apt`
+  user could not read it.
+- Fix: package tools (apt-get, repository scripts) now run with umask 022.
+  Before every `apt-get update` the panel makes root-owned apt keys and
+  source lists readable again (symlinks and other files untouched), which
+  also repairs servers already hit by this. If the LiteSpeed repository
+  still does not work, the files it added are removed again, so other
+  installs keep working. apt errors now show the `E:` line.
+- All apt code moved into one module (`root-agent/src/pkg.rs`).
+- Tests: unit tests for the repair, the rollback, the error line, and that
+  bash/apt run with umask 022. `make test` passes.

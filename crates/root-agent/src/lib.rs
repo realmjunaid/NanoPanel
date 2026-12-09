@@ -13,6 +13,7 @@ pub mod files;
 pub mod fsops;
 pub mod host;
 pub mod metrics;
+pub mod pkg;
 pub mod redis;
 pub mod remote;
 pub mod sites;

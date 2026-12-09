@@ -247,7 +247,7 @@ pub fn set_swap(host: &dyn Host, paths: &Paths, size_mb: u32, swappiness: u32) -
 
 pub fn updates_status(host: &dyn Host, paths: &Paths, refresh: bool) -> R<UpdatesStatus> {
     if refresh {
-        run_ok(host, Prog::AptGet, &["update", "-q"], "apt-get update")?;
+        crate::pkg::update(host, paths)?;
     }
     let mut s = UpdatesStatus {
         auto_enabled: sys::auto_upgrades_on(&fs::read_to_string(paths.etc.join("apt/apt.conf.d/20auto-upgrades")).unwrap_or_default()),

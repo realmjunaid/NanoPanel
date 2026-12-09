@@ -102,14 +102,8 @@ pub fn install_mariadb(host: &dyn Host, paths: &Paths) -> R<String> {
     if server_status(host).running {
         return Ok("MariaDB is already installed and running.".into());
     }
-    let o = host.run(Prog::AptGet, &["update", "-q"]).map_err(io("apt-get"))?;
-    if !o.ok {
-        return Err(format!("apt-get update failed: {}", first_line(&o.stderr)));
-    }
-    let o = host.run(Prog::AptGet, &["install", "-y", "-q", "mariadb-server", "mariadb-client"]).map_err(io("apt-get"))?;
-    if !o.ok {
-        return Err(format!("installing MariaDB failed: {}", first_line(&o.stderr)));
-    }
+    crate::pkg::update(host, paths)?;
+    crate::pkg::install(host, &["mariadb-server", "mariadb-client"], "MariaDB")?;
     let conf = format!(
         "# Managed by NanoPanel\n[mysqld]\nbind-address = 127.0.0.1\nskip-name-resolve\ninnodb_buffer_pool_size = {}M\nmax_connections = 100\nperformance_schema = OFF\ncharacter-set-server = utf8mb4\ncollation-server = utf8mb4_unicode_ci\n",
         buffer_pool_mb(ram_mb())
