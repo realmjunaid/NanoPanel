@@ -780,6 +780,10 @@ fn dir_is_empty(p: &Path) -> R<bool> {
     Ok(fs::read_dir(p).map_err(io("read shared"))?.next().is_none())
 }
 
+fn is_real_dir(p: &Path) -> bool {
+    matches!(fs::symlink_metadata(p), Ok(m) if m.is_dir() && !m.file_type().is_symlink())
+}
+
 /// Move `from` to `to`. Same-filesystem rename first; copy+delete if needed.
 fn move_dir(from: &Path, to: &Path) -> R<()> {
     match fs::rename(from, to) {
@@ -827,6 +831,59 @@ fn copy_dir_nofollow(from: &Path, to: &Path) -> R<()> {
     Ok(())
 }
 
+/// Drop whatever occupies `path` so a fresh symlink can be created.
+fn clear_for_link(path: &Path, label: &str) -> R<()> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("stat {label}: {e}")),
+        Ok(meta) if meta.file_type().is_symlink() || meta.is_file() => {
+            fs::remove_file(path).map_err(|e| format!("remove old {label}: {e}"))
+        }
+        Ok(meta) if meta.is_dir() => fs::remove_dir_all(path).map_err(|e| format!("replace release {label}: {e}")),
+        Ok(_) => Err(format!("{label} is a special file; remove it before deploying")),
+    }
+}
+
+/// Replace `path` with a relative symlink via a temp name (same pattern as `current`).
+fn atomic_symlink(link: &Path, path: &Path) -> R<()> {
+    let tmp = path.with_file_name(format!(".{}.link.tmp", path.file_name().and_then(|s| s.to_str()).unwrap_or("persist")));
+    let _ = fs::remove_file(&tmp);
+    std::os::unix::fs::symlink(link, &tmp).map_err(io("link persistent folder"))?;
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("link persistent folder: {e}")
+    })
+}
+
+/// First seed goes through `shared/.<dir>.seeding` so a crash cannot leave a half-written `shared/data`.
+fn seed_shared(from: &Path, shared: &Path, staging: &Path, dir: &str, log: &Log) -> R<()> {
+    refuse_bad_entries(from)?;
+    if staging.exists() {
+        fs::remove_dir_all(staging).map_err(io("clear leftover seed"))?;
+    }
+    move_dir(from, staging)?;
+    if is_real_dir(shared) {
+        if !dir_is_empty(shared)? {
+            // Lost the race to another deploy; keep the winner and drop the seed.
+            let _ = fs::remove_dir_all(staging);
+            log.line(&format!("Keeping existing shared/{dir}"));
+            return Ok(());
+        }
+        fs::remove_dir(shared).map_err(io("clear empty shared data"))?;
+    } else if let Ok(meta) = fs::symlink_metadata(shared) {
+        if meta.file_type().is_symlink() || meta.is_file() {
+            return Err(format!("shared/{dir} must be a folder"));
+        }
+    }
+    fs::rename(staging, shared).map_err(|e| {
+        let msg = format!("finish seeding shared/{dir}: {e}");
+        // Leave staging in place for the next deploy to clean up / retry.
+        msg
+    })?;
+    log.line(&format!("Seeded shared/{dir} from this release"));
+    Ok(())
+}
+
 /// Keep `data/` (and other `PERSISTENT_DIRS`) in `shared/` across deploys.
 /// First deploy: move the release folder into `shared` when it is empty.
 /// Later deploys: the shared copy wins; the release only gets a symlink.
@@ -840,6 +897,19 @@ fn link_persistent(host: &dyn Host, paths: &Paths, name: &str, rel: &Path, uid: 
             return Err(format!("invalid persistent folder name: {dir}"));
         }
         let shared = shared_root.join(dir);
+        let staging = shared_root.join(format!(".{dir}.seeding"));
+        // Resume after a crashed seed: promote leftover staging if shared is missing/empty.
+        if is_real_dir(&staging) {
+            if !is_real_dir(&shared) || dir_is_empty(&shared)? {
+                if is_real_dir(&shared) {
+                    let _ = fs::remove_dir(&shared);
+                }
+                fs::rename(&staging, &shared).map_err(io("recover seeded data"))?;
+                log.line(&format!("Recovered shared/{dir} from a previous deploy"));
+            } else {
+                let _ = fs::remove_dir_all(&staging);
+            }
+        }
         if let Ok(meta) = fs::symlink_metadata(&shared) {
             if meta.file_type().is_symlink() {
                 return Err(format!("shared/{dir} is a symlink; remove it before deploying"));
@@ -855,27 +925,29 @@ fn link_persistent(host: &dyn Host, paths: &Paths, name: &str, rel: &Path, uid: 
             } else if meta.is_file() {
                 return Err(format!("{dir} in the release must be a folder to keep across deploys"));
             } else if meta.is_dir() {
-                let shared_ready = matches!(fs::symlink_metadata(&shared), Ok(m) if m.is_dir() && !m.file_type().is_symlink());
+                let shared_ready = is_real_dir(&shared);
                 let shared_empty = !shared_ready || dir_is_empty(&shared)?;
                 if shared_empty {
-                    refuse_bad_entries(&target)?;
-                    if shared_ready {
-                        fs::remove_dir(&shared).map_err(io("clear empty shared data"))?;
-                    }
-                    move_dir(&target, &shared)?;
-                    log.line(&format!("Seeded shared/{dir} from this release"));
+                    seed_shared(&target, &shared, &staging, dir, log)?;
                 } else {
                     fs::remove_dir_all(&target).map_err(io("replace release data"))?;
                     log.line(&format!("Keeping existing shared/{dir}"));
                 }
             }
         }
-        if !matches!(fs::symlink_metadata(&shared), Ok(m) if m.is_dir() && !m.file_type().is_symlink()) {
+        if !is_real_dir(&shared) {
             sites::mkdir(host, &shared, uid, gid, 0o750)?;
         }
+        clear_for_link(&target, dir)?;
         let link = PathBuf::from("../../shared").join(dir);
-        std::os::unix::fs::symlink(&link, &target).map_err(io("link persistent folder"))?;
+        atomic_symlink(&link, &target)?;
         host.chown(&target, uid, gid).map_err(io("chown data link"))?;
+        // Confirm the release path resolves into shared/ (catches a wrong relative link).
+        let got = fs::canonicalize(&target).map_err(io("resolve data link"))?;
+        let want = fs::canonicalize(&shared).map_err(io("resolve shared data"))?;
+        if got != want {
+            return Err(format!("persistent {dir}/ link points at {}, expected {}", got.display(), want.display()));
+        }
         fs::set_permissions(&shared, fs::Permissions::from_mode(0o750)).map_err(io("chmod shared data"))?;
         chown_tree(host, &shared, uid, gid)?;
         log.line(&format!("Persistent {dir}/ → shared/{dir}"));
@@ -1287,6 +1359,49 @@ mod tests {
         std::fs::create_dir_all(rel2.join("data")).unwrap();
         std::os::unix::fs::symlink("/etc/passwd", rel2.join("data/evil")).unwrap();
         assert!(link_persistent(&host, &paths, name, &rel2, 1000, 1000, &log).unwrap_err().contains("symlink"));
+    }
+
+    #[test]
+    fn persistent_data_recovers_crashed_seed_and_is_idempotent() {
+        let d = tempfile::tempdir().unwrap();
+        let paths = crate::testing::temp_paths(d.path(), false);
+        let host = crate::testing::FakeHost::with_paths(false, &paths);
+        let name = "bot";
+        let home = home(&paths, name);
+        std::fs::create_dir_all(home.join("shared")).unwrap();
+        let log = Log(d.path().join("link4.log"));
+
+        // Simulate a crash after staging but before rename into shared/data.
+        std::fs::create_dir_all(home.join("shared/.data.seeding")).unwrap();
+        std::fs::write(home.join("shared/.data.seeding/bot.db"), b"recovered").unwrap();
+
+        let rel = home.join("releases/20260101-000001");
+        std::fs::create_dir_all(&rel).unwrap();
+        link_persistent(&host, &paths, name, &rel, 1000, 1000, &log).unwrap();
+        assert_eq!(std::fs::read(home.join("shared/data/bot.db")).unwrap(), b"recovered");
+        assert!(!home.join("shared/.data.seeding").exists());
+        assert!(rel.join("data").symlink_metadata().unwrap().file_type().is_symlink());
+
+        // Same release again must keep working (re-link).
+        link_persistent(&host, &paths, name, &rel, 1000, 1000, &log).unwrap();
+        assert_eq!(std::fs::read(rel.join("data/bot.db")).unwrap(), b"recovered");
+    }
+
+    #[test]
+    fn persistent_data_seeds_after_empty_shared_placeholder() {
+        let d = tempfile::tempdir().unwrap();
+        let paths = crate::testing::temp_paths(d.path(), false);
+        let host = crate::testing::FakeHost::with_paths(false, &paths);
+        let name = "bot";
+        let home = home(&paths, name);
+        std::fs::create_dir_all(home.join("shared/data")).unwrap();
+        let log = Log(d.path().join("link5.log"));
+        let rel = home.join("releases/20260101-000001");
+        std::fs::create_dir_all(rel.join("data")).unwrap();
+        std::fs::write(rel.join("data/bot.db"), b"seed").unwrap();
+        link_persistent(&host, &paths, name, &rel, 1000, 1000, &log).unwrap();
+        assert_eq!(std::fs::read(home.join("shared/data/bot.db")).unwrap(), b"seed");
+        assert_eq!(std::fs::read(rel.join("data/bot.db")).unwrap(), b"seed");
     }
 
     #[test]
