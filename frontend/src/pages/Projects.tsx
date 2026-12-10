@@ -11,7 +11,7 @@ import { timeAgo } from "../lib/utils";
 
 export function NewProjectLink({ className = "", folder }: { className?: string; folder?: string }) {
   return (
-    <Link to="/projects/new" search={folder ? { folder } : {}} className={`inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-4 text-sm font-medium text-white shadow-sm hover:opacity-95 ${className}`}>
+    <Link to="/projects/new" search={folder ? { folder } : {}} className={`inline-flex min-h-[var(--ctl-h)] items-center justify-center gap-2 rounded-[var(--r-ctl)] bg-accent px-3.5 text-sm font-medium text-white shadow-[0_1px_2px_rgb(0_0_0/0.12)] transition-[background-color,transform] duration-150 hover:bg-[color-mix(in_srgb,var(--accent)_88%,black)] active:scale-[0.98] ${className}`}>
       <Plus className="size-4" /> New Project
     </Link>
   );

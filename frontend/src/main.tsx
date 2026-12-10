@@ -91,6 +91,7 @@ const routes = [
   createRoute({ getParentRoute: () => appRoute, path: "/settings", component: () => <MePage page={SettingsPage} /> }),
 ];
 const router = createRouter({
+  defaultViewTransition: true,
   routeTree: rootRoute.addChildren([appRoute.addChildren(routes)]),
   defaultNotFoundComponent: () => <div className="p-8 text-center text-[var(--muted)]">Page not found.</div>,
 });
