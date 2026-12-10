@@ -42,6 +42,8 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   }, [sites.data, q, nav, onClose]);
 
   useEffect(() => { setSel(0); }, [q]);
+  // keep the chosen row in sight when the arrow keys move past the visible part
+  useEffect(() => { document.getElementById(`np-cmd-${sel}`)?.scrollIntoView({ block: "nearest" }); }, [sel]);
   if (!open) return null;
 
   const key = (e: React.KeyboardEvent) => {

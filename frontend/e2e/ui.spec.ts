@@ -44,6 +44,9 @@ test("command palette finds a project and a page", async ({ page }, info) => {
 
   await page.keyboard.press("Control+k");
   await expect(page.getByRole("dialog", { name: "Search" })).toBeVisible();
+  // ArrowUp from the first entry wraps to the last; the list scrolls so it stays in sight
+  await page.keyboard.press("ArrowUp");
+  await expect(page.locator('[role="option"][aria-selected="true"]')).toBeInViewport({ ratio: 1 });
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog", { name: "Search" })).toHaveCount(0);
   expect(errors).toEqual([]);
