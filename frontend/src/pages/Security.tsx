@@ -67,14 +67,14 @@ function AuditLog() {
   return (
     <Card>
       <CardTitle icon={<History className="size-4" />}>Audit log</CardTitle>
-      <div className="mb-3 flex flex-wrap gap-2" role="tablist">
+      <div className="mb-3 inline-flex gap-0.5 rounded-[var(--r-ctl)] bg-[var(--hover)] p-0.5 flex-wrap" role="tablist">
         {FILTERS.map((f) => (
           <button
             key={f.v}
             role="tab"
             aria-selected={filter === f.v}
             onClick={() => setFilter(f.v)}
-            className={`min-h-9 rounded-full px-3 text-sm ${filter === f.v ? "bg-neutral-900 text-white dark:bg-white dark:text-neutral-900" : "bg-black/5 dark:bg-white/10"}`}
+            className={filter === f.v ? "min-h-8 rounded-[5px] px-3 text-[13px] font-medium transition-[background-color,color,box-shadow] bg-[var(--card)] text-[var(--fg)] shadow-[0_1px_2px_rgb(0_0_0/0.08)]" : "min-h-8 rounded-[5px] px-3 text-[13px] font-medium transition-[background-color,color,box-shadow] text-[var(--muted)] hover:text-[var(--fg)]"}
           >
             {f.label}
           </button>

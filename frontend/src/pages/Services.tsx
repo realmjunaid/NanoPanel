@@ -87,7 +87,7 @@ export function ServicesPage() {
   });
   const askRemove = (label: string, word: string, text: string, body: object) => { remove.reset(); setRemoval({ label, word, text, body }); };
   const uninstallBtn = (label: string, word: string, text: string, body: object) => (
-    <Button variant="ghost" className="text-red-600" onClick={() => askRemove(label, word, text, body)}><Trash2 className="size-4" /> Uninstall</Button>
+    <Button variant="ghost" className="text-danger" onClick={() => askRemove(label, word, text, body)}><Trash2 className="size-4" /> Uninstall</Button>
   );
 
   if (ws.error) return <ErrorBox error={ws.error} onRetry={() => ws.refetch()} />;
@@ -122,7 +122,7 @@ export function ServicesPage() {
                 {PHP.map((v) => stack.php.includes(v) ? (
                   <span key={v} className="inline-flex items-center gap-1">
                     <Badge tone="green">PHP {v}</Badge>
-                    <Button variant="ghost" className="min-h-8 px-2 text-red-600" aria-label={`Uninstall PHP ${v}`} title={`Uninstall PHP ${v}`}
+                    <Button variant="ghost" className="min-h-8 px-2 text-danger" aria-label={`Uninstall PHP ${v}`} title={`Uninstall PHP ${v}`}
                       onClick={() => askRemove(`PHP ${v}`, `php${v}`, `Removes PHP ${v} (lsphp${v.replace(".", "")} and its extensions) from the server. Only possible when no project uses PHP ${v}.`, { component: "php", version: v })}><Trash2 className="size-3.5" /></Button>
                   </span>
                 ) : (
@@ -133,7 +133,7 @@ export function ServicesPage() {
                 {NODE.map((v) => stack.node.includes(v) ? (
                   <span key={v} className="inline-flex items-center gap-1">
                     <Badge tone="green">Node {v}</Badge>
-                    <Button variant="ghost" className="min-h-8 px-2 text-red-600" aria-label={`Uninstall Node.js ${v}`} title={`Uninstall Node.js ${v}`}
+                    <Button variant="ghost" className="min-h-8 px-2 text-danger" aria-label={`Uninstall Node.js ${v}`} title={`Uninstall Node.js ${v}`}
                       onClick={() => askRemove(`Node.js ${v}`, `node${v}`, `Removes Node.js ${v} from the server. Only possible when no app uses Node.js ${v}.`, { component: "node", version: v })}><Trash2 className="size-3.5" /></Button>
                   </span>
                 ) : (
@@ -172,7 +172,7 @@ export function ServicesPage() {
           <section className="space-y-3">
             <h2 className="text-lg font-semibold">Security</h2>
             <div className="grid gap-4 md:grid-cols-2">
-              <Row icon={<ShieldCheck className="size-6 text-emerald-600" />} name="Fail2ban" text="Blocks IPs that keep failing SSH, panel or wp-login sign-ins." status={!f2b.data ? "unknown" : f2b.data.running ? "running" : f2b.data.installed ? "stopped" : "missing"}>
+              <Row icon={<ShieldCheck className="size-6 text-ok" />} name="Fail2ban" text="Blocks IPs that keep failing SSH, panel or wp-login sign-ins." status={!f2b.data ? "unknown" : f2b.data.running ? "running" : f2b.data.installed ? "stopped" : "missing"}>
                 {f2b.data && !f2b.data.installed && <Button onClick={() => ask("Set up Fail2ban?", "Installs fail2ban with jails for SSH, the panel and WordPress logins.", () => api.post("/server/fail2ban/setup"))}><Download className="size-4" /> Install</Button>}
                 {f2b.data?.installed && power("f2b", "fail2ban", "Fail2ban", !!f2b.data.running, "IPs that keep failing sign-ins are no longer blocked while it is stopped.")}
                 {f2b.data?.installed && uninstallBtn("Fail2ban", "fail2ban", "Removes fail2ban and the panel's jails. Failed sign-ins are no longer blocked.", { component: "fail2ban" })}

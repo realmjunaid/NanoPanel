@@ -92,7 +92,7 @@ export function AppOverview({ site, onDeploy }: { site: Site; onDeploy: () => vo
             <div key={k} className="flex justify-between gap-3"><dt className="shrink-0 text-[var(--muted)]">{k}</dt><dd className="truncate font-medium">{v}</dd></div>
           ))}
         </dl>
-        {url && <a href={url} target="_blank" rel="noreferrer noopener" className="mt-4 inline-flex min-h-11 items-center text-sm font-medium text-accent">Open {site.primary_domain} ↗</a>}
+        {url && <a href={url} target="_blank" rel="noreferrer noopener" className="mt-4 inline-flex min-h-[var(--ctl-h)] items-center text-sm font-medium text-accent">Open {site.primary_domain} ↗</a>}
       </Card>
     </div>
   );
@@ -142,14 +142,14 @@ function LiveDeploy({ site, id, onDone }: { site: Site; id: string; onDone: () =
       <ol className="mb-4 grid gap-2 sm:grid-cols-4" data-testid="deploy-steps">
         {steps.map((s) => (
           <li key={s.name} className="flex items-center gap-2 text-sm" data-state={s.st}>
-            {s.st === "done" ? <CheckCircle2 className="size-4 text-emerald-600" /> : s.st === "run" ? <Loader2 className="size-4 animate-spin text-accent" />
-              : s.st === "fail" ? <XCircle className="size-4 text-red-600" /> : <Circle className="size-4 text-[var(--muted)]" />}
+            {s.st === "done" ? <CheckCircle2 className="size-4 text-ok" /> : s.st === "run" ? <Loader2 className="size-4 animate-spin text-accent" />
+              : s.st === "fail" ? <XCircle className="size-4 text-danger" /> : <Circle className="size-4 text-[var(--muted)]" />}
             <span className={cn(s.st === "todo" && "text-[var(--muted)]")}>{s.name}</span>
           </li>
         ))}
       </ol>
       {state === "failed" && <div className="mb-3"><ErrorBox error={{ message: q.data!.release.message, hint: "The previous version keeps running." }} /></div>}
-      <pre ref={pre} data-testid="deploy-log" className="max-h-80 overflow-auto rounded-xl bg-neutral-950 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap text-neutral-200">
+      <pre ref={pre} data-testid="deploy-log" className="max-h-80 overflow-auto rounded-[var(--r-ctl)] bg-neutral-950 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap text-neutral-200">
         {q.data?.log || "Waiting..."}
       </pre>
     </Card>
@@ -192,11 +192,11 @@ export function Deploy({ site }: { site: Site }) {
         <form className="flex flex-wrap items-center gap-3" onSubmit={(e) => { e.preventDefault(); if (file) send.mutate(); }}>
           <input type="file" accept=".zip,application/zip" aria-label="Project zip" data-testid="zip-input"
             onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-            className="min-h-11 flex-1 text-sm file:mr-3 file:min-h-11 file:rounded-xl file:border-0 file:bg-black/5 file:px-4 file:font-medium dark:file:bg-white/10" />
+            className="min-h-[var(--ctl-h)] flex-1 text-sm file:mr-3 file:min-h-[var(--ctl-h)] file:rounded-[var(--r-ctl)] file:border-0 file:bg-[var(--hover)] file:px-4 file:font-medium dark:file:bg-white/10" />
           <Button type="submit" disabled={!file || !!running} loading={send.isPending}><Upload className="size-4" /> Deploy</Button>
         </form>
         {send.isPending && progress > 0 && progress < 1 && (
-          <div className="mt-3 h-2 overflow-hidden rounded-full bg-black/5 dark:bg-white/10" role="progressbar" aria-valuenow={Math.round(progress * 100)}>
+          <div className="mt-3 h-2 overflow-hidden rounded-full bg-[var(--hover)]" role="progressbar" aria-valuenow={Math.round(progress * 100)}>
             <div className="h-full bg-accent transition-all" style={{ width: `${progress * 100}%` }} />
           </div>
         )}
@@ -222,7 +222,7 @@ export function Deploy({ site }: { site: Site }) {
                 )}
                 {!r.live && r.state !== "running" && (
                   <Button variant="ghost" aria-label={`Delete release ${r.id}`} title="Delete this release" onClick={() => setDeleting(r)} disabled={!!running}>
-                    <Trash2 className="size-4 text-red-600 dark:text-red-400" />
+                    <Trash2 className="size-4 text-danger" />
                   </Button>
                 )}
               </li>
@@ -304,13 +304,13 @@ export function Environment({ site }: { site: Site }) {
               aria-label="Environment variables" data-testid="env" value={value} rows={14} spellCheck={false} autoComplete="off" autoCapitalize="off"
               onChange={(e) => { setText(e.target.value); setProblem(null); }}
               placeholder={"NODE_ENV=production\nPORT=3000"}
-              className="w-full rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 font-mono text-sm leading-relaxed outline-none focus:border-accent focus:ring-2 focus:ring-accent/20"
+              className="w-full rounded-[var(--r-ctl)] border border-[var(--border)] bg-[var(--card)] p-3 font-mono text-sm leading-relaxed outline-none focus:border-accent focus:ring-2 focus:ring-accent/20"
             />
           ) : (
             <textarea
               aria-label="Environment variables (values hidden)" data-testid="env-hidden" value={maskEnvText(value)} rows={Math.max(4, Math.min(14, value.split("\n").length))} readOnly
               onClick={() => setShow(true)} placeholder="No variables yet. Press the eye to add some."
-              className="w-full cursor-pointer rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 font-mono text-sm leading-relaxed text-[var(--muted)] outline-none"
+              className="w-full cursor-pointer rounded-[var(--r-ctl)] border border-[var(--border)] bg-[var(--card)] p-3 font-mono text-sm leading-relaxed text-[var(--muted)] outline-none"
             />
           )}
           {!show && <p className="text-xs text-[var(--muted)]">Values are hidden. Press the eye (or the box) to show and edit them.</p>}

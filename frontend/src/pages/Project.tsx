@@ -41,7 +41,7 @@ function Dns({ site }: { site: Site }) {
         <ul className="space-y-2" data-testid="dns">
           {q.data.hosts.map((h) => (
             <li key={h.host} className="flex items-center gap-2 text-sm">
-              {h.points_here ? <CheckCircle2 className="size-4 text-emerald-600" /> : <XCircle className="size-4 text-amber-600" />}
+              {h.points_here ? <CheckCircle2 className="size-4 text-ok" /> : <XCircle className="size-4 text-warn" />}
               <span className="font-medium">{h.host}</span>
               <span className="truncate text-[var(--muted)]">
                 {h.points_here ? "points to this server" : h.addresses.length ? `points to ${h.addresses.join(", ")}` : "no DNS record yet"}
@@ -76,7 +76,7 @@ function Overview({ site }: { site: Site }) {
             <div key={k} className="flex justify-between gap-3"><dt className="text-[var(--muted)]">{k}</dt><dd className="truncate font-medium">{v}</dd></div>
           ))}
         </dl>
-        <a href={`${site.ssl ? "https" : "http"}://${site.primary_domain}`} target="_blank" rel="noreferrer noopener" className="mt-4 inline-flex min-h-11 items-center text-sm font-medium text-accent">
+        <a href={`${site.ssl ? "https" : "http"}://${site.primary_domain}`} target="_blank" rel="noreferrer noopener" className="mt-4 inline-flex min-h-[var(--ctl-h)] items-center text-sm font-medium text-accent">
           Open {site.primary_domain} ↗
         </a>
       </Card>
@@ -104,7 +104,7 @@ function Ssl({ site }: { site: Site }) {
   const days = q.data?.cert.not_after ? Math.floor((q.data.cert.not_after * 1000 - Date.now()) / 86400000) : null;
   return (
     <Card>
-      <CardTitle icon={site.ssl ? <Lock className="size-4 text-emerald-600" /> : <LockOpen className="size-4" />}
+      <CardTitle icon={site.ssl ? <Lock className="size-4 text-ok" /> : <LockOpen className="size-4" />}
         action={site.ssl ? <Badge tone={days !== null && days < 14 ? "amber" : "green"}>HTTPS on</Badge> : <Badge>HTTP only</Badge>}>
         SSL certificate
       </CardTitle>
@@ -123,8 +123,8 @@ function Ssl({ site }: { site: Site }) {
           )}
           <fieldset className="space-y-2">
             <legend className="mb-1 text-sm font-medium">How to prove you own the domain</legend>
-            <label className="flex min-h-11 items-center gap-2 text-sm"><input type="radio" name="m" checked={method === "http"} onChange={() => setMethod("http")} className="size-4" /> HTTP (domain must point to this server)</label>
-            <label className={cn("flex min-h-11 items-center gap-2 text-sm", !q.data.cloudflare_available && "opacity-50")}>
+            <label className="flex min-h-[var(--ctl-h)] items-center gap-2 text-sm"><input type="radio" name="m" checked={method === "http"} onChange={() => setMethod("http")} className="size-4" /> HTTP (domain must point to this server)</label>
+            <label className={cn("flex min-h-[var(--ctl-h)] items-center gap-2 text-sm", !q.data.cloudflare_available && "opacity-50")}>
               <input type="radio" name="m" checked={method === "cloudflare"} disabled={!q.data.cloudflare_available} onChange={() => setMethod("cloudflare")} className="size-4" />
               Cloudflare DNS {q.data.cloudflare_available ? "" : "(add an API token in Settings)"}
             </label>
@@ -351,7 +351,7 @@ export function ProjectPage({ name }: { name: string }) {
     <>
       <Link to="/projects" className="mb-3 inline-flex min-h-8 items-center gap-1 text-[13px] text-[var(--muted)] transition-colors hover:text-[var(--fg)] md:hidden"><ArrowLeft className="size-4" /> Projects</Link>
       <div className="mb-5 flex items-center gap-3.5">
-        <KindIcon kind={site.kind} platform={site.bot_platform} node={!!site.app?.node} className="size-11" />
+        <KindIcon kind={site.kind} platform={site.bot_platform} node={!!site.app?.node} className="size-[var(--ctl-h)]" />
         <div className="min-w-0">
           <h1 className="truncate text-[22px] font-semibold leading-tight tracking-[-0.02em]">{site.display_name}</h1>
           <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-[var(--muted)]">

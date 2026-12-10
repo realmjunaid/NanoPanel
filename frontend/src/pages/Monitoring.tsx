@@ -38,13 +38,13 @@ export function ServerCharts() {
       {q.error ? <ErrorBox error={q.error} onRetry={() => q.refetch()} /> : !d ? <Skeleton className="h-96" /> : (
         <div className="grid gap-6 lg:grid-cols-2">
           <LineChart testId="chart-cpu" title="CPU" ts={d.ts} step={d.step} yMax={100} format={fmtPct} series={[{ name: "CPU", values: d.cpu, slot: 1 }]} />
-          <LineChart testId="chart-ram" title="RAM" ts={d.ts} step={d.step} bytes format={fmtBytes} series={[{ name: "RAM used", values: d.mem, slot: 1 }]}
+          <LineChart testId="chart-ram" title="RAM" ts={d.ts} step={d.step} bytes format={fmtBytes} series={[{ name: "RAM used", values: d.mem, slot: 2 }]}
             limit={s ? { value: s.mem_total, label: `Total ${formatBytes(s.mem_total)}` } : undefined} />
           <LineChart testId="chart-net" title="Network" ts={d.ts} step={d.step} bytes format={fmtRate}
             series={[{ name: "In", values: d.net_rx, slot: 1 }, { name: "Out", values: d.net_tx, slot: 2 }]} />
-          <LineChart testId="chart-disk" title="Disk" ts={d.ts} step={d.step} bytes format={fmtBytes} series={[{ name: "Disk used", values: d.disk, slot: 1 }]}
+          <LineChart testId="chart-disk" title="Disk" ts={d.ts} step={d.step} bytes format={fmtBytes} series={[{ name: "Disk used", values: d.disk, slot: 3 }]}
             limit={s ? { value: s.disk_total, label: `Size ${formatBytes(s.disk_total)}` } : undefined} />
-          <LineChart testId="chart-load" title="Load (1 min)" ts={d.ts} step={d.step} format={(v) => v.toFixed(2)} series={[{ name: "Load", values: d.load1, slot: 1 }]}
+          <LineChart testId="chart-load" title="Load (1 min)" ts={d.ts} step={d.step} format={(v) => v.toFixed(2)} series={[{ name: "Load", values: d.load1, slot: 4 }]}
             limit={s ? { value: s.cpu_cores, label: `${s.cpu_cores} cores` } : undefined} />
         </div>
       )}
@@ -94,7 +94,7 @@ function SitesTable() {
                     <td className="px-2 py-2.5 text-right">{l ? formatBytes(l.memory_bytes) : "–"}</td>
                     <td className="px-2 py-2.5 text-right">{l?.disk_bytes != null ? formatBytes(l.disk_bytes) : "–"}</td>
                     <td className="px-2 py-2.5 text-right">{s.kind === "bot" ? "–" : s.requests_24h.toLocaleString()}</td>
-                    <td className="px-2 py-2.5 text-right">{s.kind === "bot" ? "–" : s.errors_24h > 0 ? <span className="font-medium text-red-600 dark:text-red-400">{s.errors_24h.toLocaleString()}</span> : "0"}</td>
+                    <td className="px-2 py-2.5 text-right">{s.kind === "bot" ? "–" : s.errors_24h > 0 ? <span className="font-medium text-danger">{s.errors_24h.toLocaleString()}</span> : "0"}</td>
                     <td className="px-2 py-2.5 text-right">{s.kind === "bot" ? "–" : formatBytes(s.bytes_24h)}</td>
                     <td className="px-5 py-2.5 text-right">{l?.app_state ? l.restarts : "–"}</td>
                   </tr>
@@ -135,12 +135,12 @@ export function SiteCharts({ site }: { site: Site }) {
         <div className="grid gap-6 lg:grid-cols-2" data-testid="site-charts">
           <LineChart testId="site-chart-cpu" title="CPU" ts={d.ts} step={d.step} format={fmtPct} series={[{ name: "CPU", values: d.cpu, slot: 1 }]}
             limit={isApp(site.kind) && l.cpu_percent > 0 ? { value: l.cpu_percent, label: `Limit ${l.cpu_percent}%` } : undefined} />
-          <LineChart testId="site-chart-ram" title="RAM" ts={d.ts} step={d.step} bytes format={fmtBytes} series={[{ name: "RAM", values: d.mem, slot: 1 }]}
+          <LineChart testId="site-chart-ram" title="RAM" ts={d.ts} step={d.step} bytes format={fmtBytes} series={[{ name: "RAM", values: d.mem, slot: 2 }]}
             limit={isApp(site.kind) && l.memory_mb > 0 ? { value: l.memory_mb * 1048576, label: `Limit ${formatBytes(l.memory_mb * 1048576)}` } : undefined} />
           {web && <LineChart testId="site-chart-requests" title="Requests" ts={d.ts} step={d.step} format={fmtPerMin}
-            series={[{ name: "All", values: d.requests, slot: 1 }, { name: "5xx errors", values: d.errors, slot: 2 }]} />}
-          {web && <LineChart testId="site-chart-bandwidth" title="Bandwidth out" ts={d.ts} step={d.step} bytes format={fmtRate} series={[{ name: "Sent", values: d.bandwidth, slot: 1 }]} />}
-          <LineChart testId="site-chart-disk" title="Disk" ts={d.ts} step={d.step} bytes format={fmtBytes} series={[{ name: "Disk", values: d.disk, slot: 1 }]}
+            series={[{ name: "All", values: d.requests, slot: 1 }, { name: "5xx errors", values: d.errors, slot: 5 }]} />}
+          {web && <LineChart testId="site-chart-bandwidth" title="Bandwidth out" ts={d.ts} step={d.step} bytes format={fmtRate} series={[{ name: "Sent", values: d.bandwidth, slot: 4 }]} />}
+          <LineChart testId="site-chart-disk" title="Disk" ts={d.ts} step={d.step} bytes format={fmtBytes} series={[{ name: "Disk", values: d.disk, slot: 3 }]}
             limit={l.disk_mb > 0 ? { value: l.disk_mb * 1048576, label: `Quota ${formatBytes(l.disk_mb * 1048576)}` } : undefined} />
         </div>
       )}

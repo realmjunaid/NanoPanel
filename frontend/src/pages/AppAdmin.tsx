@@ -92,7 +92,7 @@ export function AppAdminTab({ site }: { site: Site }) {
             {laravel ? "Add this to routes/web.php and change /admin to your admin page." : site.kind === "node" ? "Add this to your Express app and sign the user in with your own auth where the comment says." : "Add this to your Flask app (FastAPI and Django work the same way) and sign the user in where the comment says."}
             {" "}It reads the one-time file the panel writes in the project folder, so nothing else is exposed.
           </p>
-          <pre className="max-h-96 overflow-auto rounded-xl bg-black/5 p-3 font-mono text-xs dark:bg-white/5" data-testid="connector">{d.connector}</pre>
+          <pre className="max-h-96 overflow-auto rounded-[var(--r-ctl)] bg-[var(--hover)] p-3 font-mono text-xs" data-testid="connector">{d.connector}</pre>
         </Card>
       )}
     </div>

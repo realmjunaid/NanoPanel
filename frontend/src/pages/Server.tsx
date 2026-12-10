@@ -40,7 +40,7 @@ function FirewallCard() {
       <CardTitle icon={<BrickWall className="size-5" />} action={q.data && (q.data.status.active ? <Badge tone="green">On</Badge> : <Badge tone="amber">Off</Badge>)}>Firewall</CardTitle>
       <Loading q={q}>{(v) => (
         <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); save.mutate(); }} data-testid="firewall">
-          {!v.status.installed && <p className="text-sm text-amber-600">UFW is not installed. Run <code>apt install ufw</code> first.</p>}
+          {!v.status.installed && <p className="text-sm text-warn">UFW is not installed. Run <code>apt install ufw</code> first.</p>}
           <p className="text-sm text-[var(--muted)]">Web (80, 443) is always open. SSH (port {v.status.ssh_port}) is always open and rate limited, so you cannot lock yourself out of SSH.</p>
           <Field label={`Who can open the panel (port ${v.panel_port})`} htmlFor="fw-from" help={`One IP or range per line. Empty means anyone. You are on ${v.your_ip}.`}>
             <textarea id="fw-from" rows={3} value={from} onChange={(e) => setFrom(e.target.value)} placeholder={v.your_ip}
@@ -92,7 +92,7 @@ function Fail2banCard() {
       <Loading q={q}>{(v) => (
         <div className="space-y-3" data-testid="fail2ban">
           <p className="text-sm text-[var(--muted)]">Bans an IP for an hour after 5 failed logins to SSH, this panel or a WordPress site.</p>
-          {!v.installed && <p className="text-sm text-amber-600">Fail2ban is not installed. Run <code>apt install fail2ban</code> first.</p>}
+          {!v.installed && <p className="text-sm text-warn">Fail2ban is not installed. Run <code>apt install fail2ban</code> first.</p>}
           {v.jails.length === 0 ? <p className="text-sm">No jails yet.</p> : (
             <ul className="divide-y divide-[var(--border)]">
               {v.jails.map((j) => (
@@ -178,7 +178,7 @@ function UpdatesCard() {
               <p className="mt-2 text-xs">{v.packages.join(", ")}</p></details>
           )}
           <Toggle id="auto-up" label="Install security updates automatically" checked={v.auto_enabled} onChange={(t) => auto.mutate(t)} />
-          {!v.unattended_installed && <p className="text-xs text-amber-600">unattended-upgrades is not installed; turning this on installs it.</p>}
+          {!v.unattended_installed && <p className="text-xs text-warn">unattended-upgrades is not installed; turning this on installs it.</p>}
           <p className="text-xs text-[var(--muted)]">Last checked {v.checked_at ? timeAgo(v.checked_at) : "never"}.</p>
           {(refresh.error || auto.error) && <ErrorBox error={refresh.error ?? auto.error} />}
           <Button variant="secondary" onClick={() => refresh.mutate()} loading={refresh.isPending}>Check now</Button>
@@ -234,7 +234,7 @@ function ServicesCard() {
         <ul className="divide-y divide-[var(--border)]" data-testid="services">
           {v.services.filter((s) => s.service !== "nano_panel" && s.state !== "not_installed").map((s) => (
             <li key={s.service} className="flex flex-wrap items-center gap-2 py-2">
-              <span className="flex size-5 items-center justify-center">{serviceLogo(s.label) ? <Logo name={serviceLogo(s.label)!} className="size-4" /> : s.service === "open_lite_speed" ? <Zap className="size-4 text-sky-500" /> : s.service === "fail2ban" ? <ShieldCheck className="size-4 text-emerald-600" /> : null}</span>
+              <span className="flex size-5 items-center justify-center">{serviceLogo(s.label) ? <Logo name={serviceLogo(s.label)!} className="size-4" /> : s.service === "open_lite_speed" ? <Zap className="size-4 text-sky-500" /> : s.service === "fail2ban" ? <ShieldCheck className="size-4 text-ok" /> : null}</span>
               <span className="flex-1 text-sm font-medium">{s.label}</span>
               <Badge tone={s.state === "active" ? "green" : s.state === "failed" ? "red" : "neutral"}>{s.state}</Badge>
               <Button variant="ghost" onClick={() => setPending({ service: s.service, label: s.label, action: "reload" })}>Reload</Button>

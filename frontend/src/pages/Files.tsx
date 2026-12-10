@@ -56,7 +56,7 @@ function Editor({ site, path, onClose }: { site: string; path: string; onClose: 
               requestAnimationFrame(() => { t.selectionStart = t.selectionEnd = s + 2; });
             }
           }}
-          className="h-[60vh] w-full resize-y rounded-xl border border-[var(--border)] bg-neutral-950 p-3 font-mono text-xs leading-relaxed text-neutral-100 outline-none focus:border-accent"
+          className="h-[60vh] w-full resize-y rounded-[var(--r-ctl)] border border-[var(--border)] bg-neutral-950 p-3 font-mono text-xs leading-relaxed text-neutral-100 outline-none focus:border-accent"
         />
       )}
       {save.error ? <ErrorBox error={save.error} /> : null}
@@ -156,10 +156,10 @@ export function FilesTab({ site }: { site: Site }) {
       {progress !== null && <div className="mb-3"><Meter value={progress * 100} label="Upload" /></div>}
       {up.error ? <ErrorBox error={up.error} /> : null}
       {sel.size > 0 && (
-        <div className="mb-3 flex flex-wrap items-center gap-2 rounded-xl bg-black/5 p-2 text-sm dark:bg-white/5">
+        <div className="mb-3 flex flex-wrap items-center gap-2 rounded-[var(--r-ctl)] bg-[var(--hover)] p-2 text-sm">
           <span>{sel.size} selected</span>
           <Button variant="ghost" onClick={() => openPrompt({ kind: "zip" })}>Zip</Button>
-          <Button variant="ghost" className="text-red-600" onClick={() => setDel([...sel].map((n) => join(dir, n)))}><Trash2 className="size-4" /> Delete</Button>
+          <Button variant="ghost" className="text-danger" onClick={() => setDel([...sel].map((n) => join(dir, n)))}><Trash2 className="size-4" /> Delete</Button>
         </div>
       )}
       {q.error ? <ErrorBox error={q.error} onRetry={() => q.refetch()} /> : !q.data ? <Skeleton className="h-40" /> : (
@@ -197,7 +197,7 @@ export function FilesTab({ site }: { site: Site }) {
                     <td className="hidden whitespace-nowrap text-[var(--muted)] sm:table-cell">{timeAgo(e.mtime)}</td>
                     <td className="font-mono text-xs">{e.kind === "symlink" ? "" : octal(e.mode)}</td>
                     <td className="whitespace-nowrap text-right">
-                      {e.kind === "file" && <a aria-label={`Download ${e.name}`} href={`/api/sites/${site.name}/files/download?path=${enc(p)}`} download className="inline-flex size-9 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"><Download className="size-4" /></a>}
+                      {e.kind === "file" && <a aria-label={`Download ${e.name}`} href={`/api/sites/${site.name}/files/download?path=${enc(p)}`} download className="inline-flex size-9 items-center justify-center rounded-[var(--r-ctl)] hover:bg-[var(--hover)]"><Download className="size-4" /></a>}
                       {e.kind === "file" && /\.zip$/i.test(e.name) && <Button variant="ghost" aria-label={`Extract ${e.name}`} onClick={() => openPrompt({ kind: "unzip", entry: e })}>Extract</Button>}
                       <Button variant="ghost" aria-label={`Rename ${e.name}`} onClick={() => openPrompt({ kind: "rename", entry: e })}><Pencil className="size-4" /></Button>
                       {e.kind !== "symlink" && <Button variant="ghost" aria-label={`Permissions of ${e.name}`} onClick={() => openPrompt({ kind: "chmod", entry: e })}><Shield className="size-4" /></Button>}
@@ -345,7 +345,7 @@ export function CronTab({ site, onShowLog }: { site: Site; onShowLog: (id: numbe
             {q.data.map((j) => (
               <li key={j.id} className="space-y-2 py-3" data-testid={`cron-${j.id}`}>
                 <div className="flex flex-wrap items-center gap-2">
-                  <code className="rounded bg-black/5 px-1.5 py-0.5 font-mono text-xs dark:bg-white/10">{j.schedule}</code>
+                  <code className="rounded bg-[var(--hover)] px-1.5 py-0.5 font-mono text-xs">{j.schedule}</code>
                   <code className="font-mono text-sm">{j.command}</code>
                   {resultBadge(j)}
                 </div>
@@ -357,9 +357,9 @@ export function CronTab({ site, onShowLog }: { site: Site; onShowLog: (id: numbe
                   <Button variant="ghost" onClick={() => onShowLog(j.id)}>Log</Button>
                   <Button variant="ghost" onClick={() => setEdit(edit === j.id ? null : j.id)}><Pencil className="size-4" /> Edit</Button>
                   <Toggle id={`cron-on-${j.id}`} label="On" checked={j.enabled} onChange={() => toggle.mutate(j)} />
-                  <Button variant="ghost" className="text-red-600" aria-label={`Delete job ${j.id}`} onClick={() => setDel(j)}><Trash2 className="size-4" /></Button>
+                  <Button variant="ghost" className="text-danger" aria-label={`Delete job ${j.id}`} onClick={() => setDel(j)}><Trash2 className="size-4" /></Button>
                 </div>
-                {edit === j.id && <div className="rounded-xl border border-[var(--border)] p-3"><JobForm site={site} job={j} onDone={done} /></div>}
+                {edit === j.id && <div className="rounded-[var(--r-ctl)] border border-[var(--border)] p-3"><JobForm site={site} job={j} onDone={done} /></div>}
               </li>
             ))}
           </ul>
@@ -426,7 +426,7 @@ export function LogsTab({ site, initial }: { site: Site; initial?: LogSel }) {
     <Card>
       <CardTitle action={
         <div className="flex items-center gap-1">
-          <a aria-label="Download log" href={`/api/sites/${site.name}/log/download?${qs}`} download className="inline-flex size-11 items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10"><Download className="size-4" /></a>
+          <a aria-label="Download log" href={`/api/sites/${site.name}/log/download?${qs}`} download className="inline-flex size-[var(--ctl-h)] items-center justify-center rounded-[var(--r-ctl)] hover:bg-[var(--hover)]"><Download className="size-4" /></a>
           <Button variant="ghost" aria-label="Refresh logs" onClick={() => q.refetch()} loading={q.isFetching}><RefreshCw className="size-4" /></Button>
         </div>
       }>Logs</CardTitle>
@@ -445,7 +445,7 @@ export function LogsTab({ site, initial }: { site: Site; initial?: LogSel }) {
       </form>
       <div className="mb-3"><Toggle id="follow" checked={follow} onChange={setFollow} label="Live (refresh every 2 seconds)" /></div>
       {q.error ? <ErrorBox error={q.error} onRetry={() => q.refetch()} /> : (
-        <pre ref={pre} data-testid="app-logs" className={cn("max-h-[60vh] min-h-40 overflow-auto rounded-xl bg-neutral-950 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap text-neutral-200")}>
+        <pre ref={pre} data-testid="app-logs" className={cn("max-h-[60vh] min-h-40 overflow-auto rounded-[var(--r-ctl)] bg-neutral-950 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap text-neutral-200")}>
           {q.data ? q.data.text || (filter ? "No matching lines." : "No output yet.") : "Loading..."}
         </pre>
       )}

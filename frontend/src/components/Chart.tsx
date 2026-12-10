@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Table2, LineChart as LineIcon } from "lucide-react";
 import { cn } from "../lib/utils";
 
-export type ChartSeries = { name: string; values: (number | null)[]; slot: 1 | 2 };
+export type ChartSeries = { name: string; values: (number | null)[]; slot: 1 | 2 | 3 | 4 | 5 };
 
 type Props = {
   title: string;
@@ -110,17 +110,17 @@ export function LineChart({ title, ts, step, series, format, limit, yMax, bytes,
         )}
         {!empty && (
           <button type="button" onClick={() => setTable(!table)} aria-pressed={table} aria-label={table ? `Show ${title} as a chart` : `Show ${title} as a table`}
-            className="ml-auto flex size-8 items-center justify-center rounded-lg text-[var(--muted)] hover:bg-black/5 dark:hover:bg-white/5">
+            className="ml-auto flex size-8 items-center justify-center rounded-[var(--r-ctl)] text-[var(--muted)] hover:bg-[var(--hover)]">
             {table ? <LineIcon className="size-4" /> : <Table2 className="size-4" />}
           </button>
         )}
       </figcaption>
       {empty ? (
-        <div className="flex h-[168px] items-center justify-center rounded-xl border border-dashed border-[var(--border)] text-sm text-[var(--muted)]">
+        <div className="flex h-[168px] items-center justify-center rounded-[var(--r-ctl)] border border-dashed border-[var(--border)] text-sm text-[var(--muted)]">
           No data yet. The first samples appear within a minute.
         </div>
       ) : table ? (
-        <div className="max-h-[168px] overflow-auto rounded-xl border border-[var(--border)]">
+        <div className="max-h-[168px] overflow-auto rounded-[var(--r-ctl)] border border-[var(--border)]">
           <table className="w-full text-xs tabular-nums">
             <thead className="sticky top-0 bg-[var(--card)] text-left text-[var(--muted)]">
               <tr><th className="px-2 py-1 font-medium">Time</th>{series.map((s) => <th key={s.name} className="px-2 py-1 text-right font-medium">{s.name}</th>)}</tr>
@@ -173,7 +173,7 @@ export function LineChart({ title, ts, step, series, format, limit, yMax, bytes,
             )}
           </svg>
           {hover !== null && (
-            <div role="status" className={cn("pointer-events-none absolute top-1 z-10 min-w-36 rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 py-1.5 text-xs shadow-sm")}
+            <div role="status" className={cn("pointer-events-none absolute top-1 z-10 min-w-36 rounded-[var(--r-ctl)] border border-[var(--border)] bg-[var(--card)] px-2.5 py-1.5 text-xs shadow-sm")}
               style={hx > w / 2 ? { right: w - hx + 10 } : { left: hx + 10 }}>
               <p className="mb-1 text-[var(--muted)]">{new Date(ts[hover] * 1000).toLocaleString()}</p>
               {series.map((s) => (
@@ -196,10 +196,10 @@ export type Range = (typeof RANGES)[number];
 
 export function RangePicker({ value, onChange }: { value: Range; onChange: (r: Range) => void }) {
   return (
-    <div role="radiogroup" aria-label="Time range" className="inline-flex rounded-xl border border-[var(--border)] bg-[var(--card)] p-1">
+    <div role="radiogroup" aria-label="Time range" className="inline-flex gap-0.5 rounded-[var(--r-ctl)] bg-[var(--hover)] p-0.5">
       {RANGES.map((r) => (
         <button key={r} type="button" role="radio" aria-checked={value === r} onClick={() => onChange(r)}
-          className={cn("min-h-9 rounded-lg px-3 text-sm", value === r ? "bg-neutral-900 text-white dark:bg-white dark:text-neutral-900" : "text-[var(--muted)] hover:bg-black/5 dark:hover:bg-white/5")}>
+          className={value === r ? "min-h-8 rounded-[5px] px-3 text-[13px] font-medium transition-[background-color,color,box-shadow] bg-[var(--card)] text-[var(--fg)] shadow-[0_1px_2px_rgb(0_0_0/0.08)]" : "min-h-8 rounded-[5px] px-3 text-[13px] font-medium transition-[background-color,color,box-shadow] text-[var(--muted)] hover:text-[var(--fg)]"}>
           {r}
         </button>
       ))}

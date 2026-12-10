@@ -64,7 +64,7 @@ function ConnectBox({ d, onChanged }: { d: DbView; onChanged: () => void }) {
   });
   const err = connect.error || disconnect.error;
   return (
-    <div className="space-y-2 rounded-xl border border-[var(--border)] p-3 text-sm" data-testid={`connect-${d.name}`}>
+    <div className="space-y-2 rounded-[var(--r-ctl)] border border-[var(--border)] p-3 text-sm" data-testid={`connect-${d.name}`}>
       {d.connected_to ? (
         <div className="flex flex-wrap items-center gap-2">
           <span>Connected to <Link to="/projects/$name" params={{ name: d.connected_to }} className="font-medium text-accent">{d.connected_to}</Link>. Its Environment has DATABASE_URL, DB_HOST, DB_PORT, DB_NAME, DB_USER and DB_PASSWORD.</span>
@@ -75,7 +75,7 @@ function ConnectBox({ d, onChanged }: { d: DbView; onChanged: () => void }) {
       ) : (
         <div className="flex flex-wrap items-center gap-2">
           <label htmlFor={`pick-${d.name}`} className="text-[var(--muted)]">Connect to project</label>
-          <select id={`pick-${d.name}`} className="min-h-11 rounded-xl border border-[var(--border)] bg-transparent px-3 text-sm" value={project || apps[0]?.name} onChange={(e) => setProject(e.target.value)}>
+          <select id={`pick-${d.name}`} className="min-h-[var(--ctl-h)] rounded-[var(--r-ctl)] border border-[var(--border)] bg-transparent px-3 text-sm" value={project || apps[0]?.name} onChange={(e) => setProject(e.target.value)}>
             {apps.map((a) => <option key={a.name} value={a.name}>{a.display_name || a.name}</option>)}
           </select>
           <Button onClick={() => connect.mutate()} loading={connect.isPending}>Connect</Button>
@@ -112,7 +112,7 @@ function NewDatabase({ onCreated }: { onCreated: () => void }) {
       <CardTitle icon={<Plus className="size-4" />}>New database</CardTitle>
       <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); create.mutate(); }}>
         <Field label="Type" htmlFor="sa-engine">
-          <select id="sa-engine" className="min-h-11 rounded-xl border border-[var(--border)] bg-transparent px-3 text-sm" value={engine} onChange={(e) => setEngine(e.target.value as "mysql" | "postgres")}>
+          <select id="sa-engine" className="min-h-[var(--ctl-h)] rounded-[var(--r-ctl)] border border-[var(--border)] bg-transparent px-3 text-sm" value={engine} onChange={(e) => setEngine(e.target.value as "mysql" | "postgres")}>
             <option value="mysql" disabled={!mysqlOn}>MySQL / MariaDB{mysqlOn ? "" : why(mysql.data)}</option>
             <option value="postgres" disabled={!pgOn}>PostgreSQL{pgOn ? "" : why(pg.data)}</option>
           </select>
@@ -127,7 +127,7 @@ function NewDatabase({ onCreated }: { onCreated: () => void }) {
         <Button type="submit" loading={create.isPending} disabled={!name || (engine === "postgres" ? !pgOn : !mysqlOn)}>Create database</Button>
       </form>
       {created && (
-        <div className="mt-4 space-y-1 rounded-xl border border-[var(--border)] p-3 text-sm" data-testid="db-created">
+        <div className="mt-4 space-y-1 rounded-[var(--r-ctl)] border border-[var(--border)] p-3 text-sm" data-testid="db-created">
           <p className="font-medium">Save these details. The password can be shown again later.</p>
           <p>Database and user: <code className="font-mono">{created.name}</code></p>
           <p>Password: <code className="font-mono">{created.password}</code></p>
@@ -266,14 +266,14 @@ function DbRow({ site, d, onChanged }: { site: string; d: DbView; onChanged: () 
       {progress !== null && <Meter value={progress * 100} label="Upload" />}
       <div className="flex flex-wrap gap-2">
         <Button variant="ghost" onClick={() => setShowTables((v) => !v)}><Table2 className="size-4" /> {showTables ? "Hide tables" : "Tables"}</Button>
-        <a href={`/api${base}/export`} download className="inline-flex min-h-11 items-center gap-2 rounded-xl px-3 text-sm font-medium hover:bg-black/5 dark:hover:bg-white/10">
+        <a href={`/api${base}/export`} download className="inline-flex min-h-[var(--ctl-h)] items-center gap-2 rounded-[var(--r-ctl)] px-3 text-sm font-medium hover:bg-[var(--hover)]">
           <Download className="size-4" /> Export
         </a>
         <Button variant="ghost" onClick={() => fileRef.current?.click()} loading={imp.isPending}><Upload className="size-4" /> Import</Button>
         <input ref={fileRef} type="file" accept=".sql,.gz" className="hidden" data-testid={`import-${d.name}`}
           onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) imp.mutate(f); }} />
         <Button variant="ghost" onClick={() => reset.mutate()} loading={reset.isPending}><KeyRound className="size-4" /> New password</Button>
-        <Button variant="ghost" className="text-red-600" onClick={() => setDel(true)}><Trash2 className="size-4" /> Delete</Button>
+        <Button variant="ghost" className="text-danger" onClick={() => setDel(true)}><Trash2 className="size-4" /> Delete</Button>
       </div>
       {showTables && <Tables site={site} db={d.name} />}
       <ConfirmDialog open={del} onClose={() => setDel(false)} title="Delete database" word={d.name} action="Delete database"
@@ -319,7 +319,7 @@ export function DatabaseTab({ site }: { site: Site }) {
           <Button type="submit" loading={create.isPending} disabled={!suffix}>Create database</Button>
         </form>
         {created && (
-          <div className="mt-4 space-y-1 rounded-xl border border-[var(--border)] p-3 text-sm" data-testid="db-created">
+          <div className="mt-4 space-y-1 rounded-[var(--r-ctl)] border border-[var(--border)] p-3 text-sm" data-testid="db-created">
             <p className="font-medium">Save these details. The password can be shown again later.</p>
             <p>Database and user: <code className="font-mono">{created.name}</code></p>
             <p>Password: <code className="font-mono">{created.password}</code></p>
@@ -400,7 +400,7 @@ function WpTools({ site, st }: { site: Site; st: WpStatus }) {
           <div className="flex flex-wrap items-center gap-2">
             <Button onClick={() => login.open(loginAs)} loading={login.busy} disabled={!loginAs} data-testid="wp-login"><LogIn className="size-4" /> Log in to WP Admin</Button>
             {list.length > 1 && (
-              <select aria-label="Sign in as" className="min-h-11 rounded-xl border border-[var(--border)] bg-transparent px-3 text-sm" value={loginAs} onChange={(e) => setAs(e.target.value)}>
+              <select aria-label="Sign in as" className="min-h-[var(--ctl-h)] rounded-[var(--r-ctl)] border border-[var(--border)] bg-transparent px-3 text-sm" value={loginAs} onChange={(e) => setAs(e.target.value)}>
                 {list.map((u) => <option key={u} value={u}>{u}</option>)}
               </select>
             )}
@@ -446,7 +446,7 @@ function WpTools({ site, st }: { site: Site; st: WpStatus }) {
       {out !== null && (
         <Card>
           <CardTitle>Output</CardTitle>
-          <pre className="max-h-80 overflow-auto whitespace-pre-wrap rounded-xl bg-black/5 p-3 font-mono text-xs dark:bg-white/5" data-testid="wp-output">{out}</pre>
+          <pre className="max-h-80 overflow-auto whitespace-pre-wrap rounded-[var(--r-ctl)] bg-[var(--hover)] p-3 font-mono text-xs" data-testid="wp-output">{out}</pre>
         </Card>
       )}
     </div>

@@ -18,9 +18,9 @@ export function DnsRecordsButton({ hosts, serverIps }: { hosts: string[]; server
           Add these records at your domain provider (for example Cloudflare). Changes can take a few minutes. With Cloudflare,
           use "DNS only" (grey cloud) until SSL is issued.
         </p>
-        <div className="overflow-hidden rounded-xl border border-[var(--border)]">
+        <div className="overflow-hidden rounded-[var(--r-ctl)] border border-[var(--border)]">
           <table className="w-full text-sm">
-            <thead className="bg-black/5 text-left dark:bg-white/5">
+            <thead className="bg-[var(--hover)] text-left">
               <tr><th className="p-2">Type</th><th className="p-2">Name</th><th className="p-2">Value</th><th /></tr>
             </thead>
             <tbody>
@@ -30,7 +30,7 @@ export function DnsRecordsButton({ hosts, serverIps }: { hosts: string[]; server
                   <td className="p-2 font-mono break-all">{r.name}</td>
                   <td className="p-2 font-mono break-all">{r.value}</td>
                   <td className="p-1">
-                    <button aria-label={`Copy ${r.value}`} className="flex size-9 items-center justify-center rounded-lg hover:bg-black/5"
+                    <button aria-label={`Copy ${r.value}`} className="flex size-9 items-center justify-center rounded-[var(--r-ctl)] hover:bg-[var(--hover)]"
                       onClick={() => navigator.clipboard?.writeText(r.value)}>
                       <Copy className="size-4" />
                     </button>
@@ -40,7 +40,7 @@ export function DnsRecordsButton({ hosts, serverIps }: { hosts: string[]; server
             </tbody>
           </table>
         </div>
-        {!serverIps.length && <p className="mt-3 text-xs text-amber-600">Could not detect a public IP. Set public_ips in /etc/nanopanel/config.toml.</p>}
+        {!serverIps.length && <p className="mt-3 text-xs text-warn">Could not detect a public IP. Set public_ips in /etc/nanopanel/config.toml.</p>}
       </Dialog>
     </>
   );

@@ -131,7 +131,7 @@ export function LoginPage({ product }: { product: string }) {
         {login.error && <ErrorBox error={login.error} />}
         <Button type="submit" className="w-full" loading={login.isPending}>Sign in</Button>
         <p className="text-center text-xs text-[var(--muted)]">
-          Locked out? Run <code className="rounded bg-black/5 px-1 dark:bg-white/10">sudo -u nanopanel nanopanel reset-admin</code> over SSH.
+          Locked out? Run <code className="rounded bg-[var(--hover)] px-1">sudo -u nanopanel nanopanel reset-admin</code> over SSH.
         </p>
       </form>
     </Shell>

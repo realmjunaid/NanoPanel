@@ -84,7 +84,7 @@ export function ScheduleForm({ value, onSave, saving, remoteReady, idPrefix }: {
         </div>
       </div>
       {s.remote && !remoteReady && (
-        <p className="text-xs text-amber-600">No off-server storage is set up yet, so backups stay on this server only. <Link to="/backups" className="underline">Set it up</Link>.</p>
+        <p className="text-xs text-warn">No off-server storage is set up yet, so backups stay on this server only. <Link to="/backups" className="underline">Set it up</Link>.</p>
       )}
       <Button type="submit" disabled={!dirty} loading={saving}>Save schedule</Button>
     </form>
@@ -122,9 +122,9 @@ function RecoveryKeyDialog({ value, onClose }: { value: string | null; onClose: 
     <Dialog open={!!value} onClose={() => saved && onClose()} title="Save your recovery key">
       <div className="space-y-4">
         <p className="text-sm text-[var(--muted)]">Off-server backups are encrypted with this key. If this server is lost, you need it to read them. Keep it in your password manager, not on this server.</p>
-        <pre className="overflow-x-auto rounded-xl bg-black/5 p-3 text-xs dark:bg-white/10" data-testid="recovery-key">{value}</pre>
+        <pre className="overflow-x-auto rounded-[var(--r-ctl)] bg-[var(--hover)] p-3 text-xs" data-testid="recovery-key">{value}</pre>
         <div className="flex flex-wrap gap-2">
-          <a href={href} download="nanopanel-recovery-key.txt" className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-[var(--border)] px-4 text-sm font-medium hover:bg-black/5 dark:hover:bg-white/5"><Download className="size-4" />Download</a>
+          <a href={href} download="nanopanel-recovery-key.txt" className="inline-flex min-h-[var(--ctl-h)] items-center gap-2 rounded-[var(--r-ctl)] border border-[var(--border)] px-4 text-sm font-medium hover:bg-[var(--hover)]"><Download className="size-4" />Download</a>
           <Button type="button" variant="secondary" onClick={() => value && navigator.clipboard?.writeText(value)}>Copy</Button>
         </div>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={saved} onChange={(e) => setSaved(e.target.checked)} className="size-4" />I saved the key somewhere safe</label>
@@ -199,10 +199,10 @@ function StorageCard({ v }: { v: StorageView }) {
         </div>
       ) : (
         <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
-          <div role="tablist" aria-label="Storage type" className="inline-flex rounded-xl border border-[var(--border)] p-1">
+          <div role="tablist" aria-label="Storage type" className="inline-flex gap-0.5 rounded-[var(--r-ctl)] bg-[var(--hover)] p-0.5">
             {([["s3", "S3-compatible"], ["drive", "Google Drive"], ["folder", "Mounted disk"]] as const).map(([id, label]) => (
               <button key={id} type="button" role="tab" aria-selected={d.type === id} onClick={() => set("type", id)}
-                className={d.type === id ? "min-h-9 rounded-lg bg-neutral-900 px-3 text-sm text-white dark:bg-white dark:text-neutral-900" : "min-h-9 rounded-lg px-3 text-sm text-[var(--muted)]"}>{label}</button>
+                className={d.type === id ? "min-h-8 rounded-[5px] px-3 text-[13px] font-medium transition-[background-color,color,box-shadow] bg-[var(--card)] text-[var(--fg)] shadow-[0_1px_2px_rgb(0_0_0/0.08)]" : "min-h-8 rounded-[5px] px-3 text-[13px] font-medium transition-[background-color,color,box-shadow] text-[var(--muted)] hover:text-[var(--fg)]"}>{label}</button>
             ))}
           </div>
           {d.type === "s3" && (
@@ -225,11 +225,11 @@ function StorageCard({ v }: { v: StorageView }) {
             <div className="space-y-3">
               <ol className="list-decimal space-y-1 pl-5 text-sm text-[var(--muted)]">
                 <li>Install rclone on your own computer (rclone.org/downloads).</li>
-                <li>Run <code className="rounded bg-black/5 px-1 dark:bg-white/10">rclone authorize "drive" "eyJzY29wZSI6ImRyaXZlLmZpbGUifQ"</code> and sign in with Google.</li>
+                <li>Run <code className="rounded bg-[var(--hover)] px-1">rclone authorize "drive" "eyJzY29wZSI6ImRyaXZlLmZpbGUifQ"</code> and sign in with Google.</li>
                 <li>Paste the token it prints (the part in braces) below. NanoPanel only sees files it made.</li>
               </ol>
               <Field label="Token" htmlFor="drive-token" help={keep}>
-                <textarea id="drive-token" value={d.token} onChange={(e) => set("token", e.target.value)} rows={3} className="w-full rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 font-mono text-xs outline-none focus:border-accent" placeholder='{"access_token":"...","refresh_token":"..."}' />
+                <textarea id="drive-token" value={d.token} onChange={(e) => set("token", e.target.value)} rows={3} className="w-full rounded-[var(--r-ctl)] border border-[var(--border)] bg-[var(--card)] p-3 font-mono text-xs outline-none focus:border-accent" placeholder='{"access_token":"...","refresh_token":"..."}' />
               </Field>
               <Field label="Folder id (optional)" htmlFor="drive-folder" help="From the folder's link in Drive. Empty = My Drive."><Input id="drive-folder" value={d.folder_id} onChange={(e) => set("folder_id", e.target.value)} /></Field>
             </div>
@@ -262,7 +262,7 @@ function FileRow({ name, size, at, href, badge }: { name: string; size: number; 
     <li className="flex items-center gap-2 py-2 text-sm">
       <div className="min-w-0 flex-1"><p className="font-medium">{formatTime(at)}</p><p className="truncate text-xs text-[var(--muted)]">{name} · {formatBytes(size)}</p></div>
       {badge}
-      {href && <a href={href} download aria-label={`Download ${name}`} className="inline-flex size-9 items-center justify-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10"><Download className="size-4" /></a>}
+      {href && <a href={href} download aria-label={`Download ${name}`} className="inline-flex size-9 items-center justify-center rounded-[var(--r-ctl)] hover:bg-[var(--hover)]"><Download className="size-4" /></a>}
     </li>
   );
 }
@@ -283,7 +283,7 @@ function PanelCard({ o, remoteReady }: { o: BackupOwner; remoteReady: boolean })
       </div>}>Panel backup</CardTitle>
       <p className="mb-3 text-sm text-[var(--muted)]">The panel's database (projects, settings, users), its master key and config. With the recovery key this is enough to rebuild the panel on a new server.</p>
       <div className="mb-4" data-testid="panel-status"><StatusBadges s={o.status} /></div>
-      {o.status.last_ok === false && o.status.last_error && <p className="mb-3 text-xs text-red-600">{o.status.last_error}</p>}
+      {o.status.last_ok === false && o.status.last_error && <p className="mb-3 text-xs text-danger">{o.status.last_error}</p>}
       <ScheduleForm idPrefix="panel" value={o.schedule} onSave={(s) => save.mutate(s)} saving={save.isPending} remoteReady={remoteReady} />
       <div className="mt-4 grid gap-4 sm:grid-cols-2">
         <div>
@@ -321,11 +321,11 @@ function ProjectsTable({ sites, everyDays }: { sites: BackupOwner[]; everyDays: 
                   <td className="px-5 py-2.5"><Link to="/projects/$name" params={{ name: o.name }} className="font-medium hover:underline">{o.name}</Link></td>
                   <td className="px-2 py-2.5">{describeSchedule(o.schedule)}</td>
                   <td className="px-2 py-2.5">{o.status.last_run_at ? (
-                    <span className="inline-flex items-center gap-1.5">{o.status.last_ok ? <CheckCircle2 className="size-4 text-green-600" aria-label="OK" /> : <XCircle className="size-4 text-red-600" aria-label="Failed" />}{timeAgo(o.status.last_run_at)}</span>
+                    <span className="inline-flex items-center gap-1.5">{o.status.last_ok ? <CheckCircle2 className="size-4 text-ok" aria-label="OK" /> : <XCircle className="size-4 text-danger" aria-label="Failed" />}{timeAgo(o.status.last_run_at)}</span>
                   ) : "–"}</td>
                   <td className="px-2 py-2.5">{o.status.last_remote_at ? timeAgo(o.status.last_remote_at) : "–"}</td>
                   <td className="px-5 py-2.5">{o.status.verified_at ? (
-                    <span className="inline-flex items-center gap-1.5">{o.status.verify_ok ? <CheckCircle2 className="size-4 text-green-600" aria-label="Passed" /> : <XCircle className="size-4 text-red-600" aria-label="Failed" />}{timeAgo(o.status.verified_at)}</span>
+                    <span className="inline-flex items-center gap-1.5">{o.status.verify_ok ? <CheckCircle2 className="size-4 text-ok" aria-label="Passed" /> : <XCircle className="size-4 text-danger" aria-label="Failed" />}{timeAgo(o.status.verified_at)}</span>
                   ) : "–"}</td>
                 </tr>
               ))}
@@ -346,7 +346,7 @@ export function BackupsPage() {
       {q.error ? <ErrorBox error={q.error} onRetry={() => q.refetch()} /> : !q.data ? <Skeleton className="h-64" /> : (
         <div className="space-y-6">
           {!q.data.storage.configured && (
-            <Card className="border-amber-500/40 bg-amber-500/5 text-sm">A backup kept only on the same server is lost with the server. Set up off-server storage below.</Card>
+            <Card className="border-warn/30 bg-amber-500/5 text-sm">A backup kept only on the same server is lost with the server. Set up off-server storage below.</Card>
           )}
           <StorageCard v={q.data.storage} />
           <PanelCard o={q.data.panel} remoteReady={q.data.storage.configured} />
@@ -378,7 +378,7 @@ export function SiteBackupSchedule({ site }: { site: Site }) {
       {q.error ? <ErrorBox error={q.error} /> : !q.data ? <Skeleton className="h-32" /> : (
         <div className="space-y-4">
           <div data-testid="site-backup-status"><StatusBadges s={q.data.status} /></div>
-          {q.data.status.last_ok === false && q.data.status.last_error && <p className="text-xs text-red-600">{q.data.status.last_error}</p>}
+          {q.data.status.last_ok === false && q.data.status.last_error && <p className="text-xs text-danger">{q.data.status.last_error}</p>}
           {q.data.status.verify_message && <p className="text-xs text-[var(--muted)]">{q.data.status.verify_message}</p>}
           <ScheduleForm idPrefix="site" value={q.data.schedule} onSave={(s) => save.mutate(s)} saving={save.isPending} remoteReady={ready} />
         </div>

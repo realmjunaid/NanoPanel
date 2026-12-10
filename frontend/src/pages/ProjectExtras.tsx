@@ -33,7 +33,7 @@ export function RedisCard({ site }: { site: Site }) {
             {v.wordpress ? "Speeds up WordPress with a persistent object cache (Redis Object Cache plugin). " : "A private Redis login for this project. "}
             It can only use keys starting with <code>{v.prefix}</code>.
           </p>
-          {!ready && !v.enabled && <p className="text-amber-600">Set up Redis on the <Link to="/server" className="underline">Server page</Link> first.</p>}
+          {!ready && !v.enabled && <p className="text-warn">Set up Redis on the <Link to="/server" className="underline">Server page</Link> first.</p>}
           {v.enabled && (
             <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
               <dt className="text-[var(--muted)]">Host</dt><dd><code>{v.host}:{v.port}</code></dd>
@@ -107,7 +107,7 @@ export function StagingBanner({ site }: { site: Site }) {
   });
   if (!live) return null;
   return (
-    <div className="mb-6 flex flex-wrap items-center gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm" data-testid="staging-banner">
+    <div className="mb-6 flex flex-wrap items-center gap-3 rounded-[var(--r-ctl)] border border-warn/30 bg-warn/[0.08] px-4 py-3 text-sm" data-testid="staging-banner">
       <span className="flex-1">Staging copy of <Link to="/projects/$name" params={{ name: live }} className="font-medium underline">{live}</Link>. Changes here do not affect the live site until you push.</span>
       <Button variant="secondary" onClick={() => setOpen(true)}><Upload className="size-4" />Push to live</Button>
       <ConfirmDialog open={open} onClose={() => { setOpen(false); push.reset(); }} title={`Push ${site.name} to ${live}?`}

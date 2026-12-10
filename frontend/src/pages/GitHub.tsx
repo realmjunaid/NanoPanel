@@ -210,7 +210,7 @@ export function GithubDeploy({ site, running, onStarted }: { site: Site; running
                 <a href={`https://github.com/${s.source.repo}`} target="_blank" rel="noreferrer noopener" className="text-accent">View repository ↗</a>
                 <Button variant="ghost" onClick={() => unlink.mutate()} loading={unlink.isPending}>Unlink</Button>
               </p>
-              {s.error && <p className="text-sm text-amber-600">{s.error}</p>}
+              {s.error && <p className="text-sm text-warn">{s.error}</p>}
               {s.commits.length > 0 && (
                 <Field label="Commit" htmlFor="gh-commit">
                   <Select id="gh-commit" value={sha} onChange={(e) => setSha(e.target.value)}>

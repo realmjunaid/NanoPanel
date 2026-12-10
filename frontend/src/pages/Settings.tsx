@@ -49,7 +49,7 @@ function TwoFactor({ me }: { me: Me }) {
           <img
             src={`data:image/svg+xml;base64,${btoa(setup.qr_svg)}`}
             alt="2FA QR code"
-            className="size-48 rounded-xl border border-[var(--border)] bg-white p-2"
+            className="size-48 rounded-[var(--r-ctl)] border border-[var(--border)] bg-white p-2"
           />
           <p className="text-xs text-[var(--muted)]">Can't scan? Enter this key: <code className="break-all font-mono" data-testid="totp-secret">{setup.secret}</code></p>
           <Field label="2. Enter the 6-digit code" htmlFor="en-code">
@@ -183,7 +183,7 @@ function PanelDomain() {
           </form>
           {q.data.domain && q.data.dns && (
             <div className="flex items-start gap-2 text-sm" data-testid="panel-dns">
-              {q.data.dns.points_here ? <CheckCircle2 className="mt-0.5 size-4 text-emerald-600" /> : <XCircle className="mt-0.5 size-4 text-amber-600" />}
+              {q.data.dns.points_here ? <CheckCircle2 className="mt-0.5 size-4 text-ok" /> : <XCircle className="mt-0.5 size-4 text-warn" />}
               <div>
                 <p className="font-medium">{q.data.domain}</p>
                 <p className="text-[var(--muted)]">

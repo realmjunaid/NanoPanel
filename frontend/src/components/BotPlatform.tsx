@@ -17,7 +17,7 @@ export function BotPlatformPicker({ value, onChange }: { value: BotPlatform | nu
     <div className="grid grid-cols-2 gap-3" role="radiogroup" aria-label="Bot platform">
       {BOT_PLATFORMS.map((p) => (
         <button key={p.id} type="button" role="radio" aria-checked={value === p.id} onClick={() => onChange(p.id)} data-testid={`bot-${p.id}`}
-          className={cn("flex min-h-11 items-center gap-2 rounded-xl border px-3 py-2.5 text-left text-sm font-medium transition",
+          className={cn("flex min-h-[var(--ctl-h)] items-center gap-2 rounded-[var(--r-ctl)] border px-3 py-2.5 text-left text-sm font-medium transition",
             value === p.id ? "border-accent ring-2 ring-accent/20" : "border-[var(--border)] hover:border-accent/40")}>
           <Logo name={p.id} className="size-5" />
           <span className="flex-1">{p.label}</span>

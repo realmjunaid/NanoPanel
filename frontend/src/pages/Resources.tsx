@@ -96,12 +96,12 @@ export function Resources({ site }: { site: Site }) {
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3" role="radiogroup" aria-label="Preset">
               {q.data.presets.map((p) => (
                 <button key={p.preset} type="button" role="radio" aria-checked={cur.preset === p.preset} onClick={() => setDraft({ ...p, build_memory_mb: cur.build_memory_mb, build_cpu_percent: cur.build_cpu_percent, build_timeout_secs: cur.build_timeout_secs })}
-                  className={cn("rounded-xl border p-3 text-left text-sm transition", cur.preset === p.preset ? "border-accent ring-2 ring-accent/20" : "border-[var(--border)] hover:border-accent/40")}>
+                  className={cn("rounded-[var(--r-ctl)] border p-3 text-left text-sm transition", cur.preset === p.preset ? "border-accent ring-2 ring-accent/20" : "border-[var(--border)] hover:border-accent/40")}>
                   <p className="font-medium">{PRESET_LABEL[p.preset]}{p.preset === q.data!.defaults.preset ? " (default)" : ""}</p>
                   <p className="text-xs text-[var(--muted)]">{describe(p)}</p>
                 </button>
               ))}
-              <div className={cn("rounded-xl border p-3 text-sm", cur.preset === "custom" ? "border-accent ring-2 ring-accent/20" : "border-dashed border-[var(--border)]")}>
+              <div className={cn("rounded-[var(--r-ctl)] border p-3 text-sm", cur.preset === "custom" ? "border-accent ring-2 ring-accent/20" : "border-dashed border-[var(--border)]")}>
                 <p className="font-medium">Custom</p><p className="text-xs text-[var(--muted)]">Edit any value below</p>
               </div>
             </div>
@@ -130,7 +130,7 @@ export function Resources({ site }: { site: Site }) {
               )}
             </div>
             {app && (
-              <fieldset className="space-y-3 rounded-xl border border-[var(--border)] p-3">
+              <fieldset className="space-y-3 rounded-[var(--r-ctl)] border border-[var(--border)] p-3">
                 <legend className="px-1 text-sm font-medium">Build steps (install, build)</legend>
                 <div className="grid gap-3 sm:grid-cols-3">
                   <Field label="Build RAM (MB)" htmlFor="l-bmem"><Input id="l-bmem" type="number" value={cur.build_memory_mb} onChange={(e) => set("build_memory_mb", e.target.value)} /></Field>
@@ -145,7 +145,7 @@ export function Resources({ site }: { site: Site }) {
                 up to {q.data.capacity.available_mb} MB for this one. CPU: {q.data.capacity.cpu_cores} cores.
               </p>
             ) : (
-              <div className="flex gap-2 rounded-xl bg-black/5 p-3 text-xs dark:bg-white/10">
+              <div className="flex gap-2 rounded-[var(--r-ctl)] bg-[var(--hover)] p-3 text-xs">
                 <Info className="size-4 shrink-0" />
                 <span>{site.php
                   ? "PHP sites share one OpenLiteSpeed server, so limits apply per PHP process (RAM) and to the number of PHP processes, not as one total. CPU is shown but not capped."
@@ -153,7 +153,7 @@ export function Resources({ site }: { site: Site }) {
               </div>
             )}
             {app && cur.cpu_percent + q.data.capacity.other_apps_cpu_percent > q.data.capacity.cpu_cores * 100 && (
-              <p className="text-xs text-amber-600">CPU limits of all apps add up to more than the server has. That is allowed, but they will share.</p>
+              <p className="text-xs text-warn">CPU limits of all apps add up to more than the server has. That is allowed, but they will share.</p>
             )}
             {save.error && <ErrorBox error={save.error} />}
             <div className="flex gap-2">

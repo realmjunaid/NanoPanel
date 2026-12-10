@@ -70,7 +70,7 @@ function PathName({ ident, edit, setEdit, setIdent, problem }: { ident: string; 
         <p className="text-[var(--muted)]">
           Path name: <span className="font-mono text-[var(--fg)]" data-testid="path-name">{ident || "-"}</span>
           <button type="button" onClick={() => setEdit(true)} className="ml-2 text-accent">edit</button>
-          {problem && <span className="block text-red-600">{problem}</span>}
+          {problem && <span className="block text-danger">{problem}</span>}
         </p>
       )}
     </div>
@@ -324,7 +324,7 @@ export function NewProjectPage() {
               <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Served by</dt><dd>{isPhp ? "Nginx → OpenLiteSpeed" : isBot ? "systemd service" : isApp(apiKind) ? "Nginx → app port" : "Nginx"}</dd></div>
             </dl>
             {create.error && <div className="mb-3"><ErrorBox error={create.error} /></div>}
-            {wpProblem && domain && <p className="mb-3 text-sm text-amber-600">{wpProblem}</p>}
+            {wpProblem && domain && <p className="mb-3 text-sm text-warn">{wpProblem}</p>}
             {step && <p className="mb-3 text-sm text-[var(--muted)]" role="status" data-testid="create-step">{step}...</p>}
             <Button type="submit" className="w-full" loading={create.isPending} disabled={phpBlocked || (isBot ? !name.trim() : !domain) || !!wpProblem || !!nameProblem}>
               <Rocket className="size-4" /> {oneClick ? "Create and install WordPress" : "Create project"}
@@ -343,7 +343,7 @@ function WpDone({ site, url, user, password }: { site: Site; url: string; user: 
     <>
       <PageHeader title="WordPress is ready" subtitle={url} />
       <Card className="max-w-xl">
-        <div className="mb-4 flex items-center gap-2 font-medium text-emerald-600"><CheckCircle2 className="size-5" /> Installed on {site.primary_domain}</div>
+        <div className="mb-4 flex items-center gap-2 font-medium text-ok"><CheckCircle2 className="size-5" /> Installed on {site.primary_domain}</div>
         <dl className="mb-5 space-y-2 text-sm">
           <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Admin user</dt><dd className="font-mono">{user}</dd></div>
           <div className="flex items-center justify-between gap-2">

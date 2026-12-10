@@ -45,8 +45,8 @@ export function UpdateCard() {
       {q.error ? <ErrorBox error={q.error} onRetry={() => q.refetch()} /> : !v ? <Skeleton className="h-24" /> : (
         <div className="space-y-4 text-sm" data-testid="update">
           <p className="text-[var(--muted)]">You run NanoPanel {v.current}. Updates are checked against their SHA-256, the panel is backed up first, and if the new version does not start, the old one comes back by itself.</p>
-          {v.agent?.pending && <p className="text-amber-600">Updating to {v.agent.pending.to}: waiting for the new panel to start.</p>}
-          {last && <p className={last.ok ? "text-green-700 dark:text-green-400" : "text-red-600"}>{last.message} <span className="text-[var(--muted)]">({timeAgo(last.at)})</span></p>}
+          {v.agent?.pending && <p className="text-warn">Updating to {v.agent.pending.to}: waiting for the new panel to start.</p>}
+          {last && <p className={last.ok ? "text-green-700" : "text-danger"}>{last.message} <span className="text-[var(--muted)]">({timeAgo(last.at)})</span></p>}
           <form className="flex flex-wrap items-end gap-2" onSubmit={(e) => { e.preventDefault(); saveSource.mutate(); }}>
             <div className="min-w-60 flex-1">
               <Field label="Release address (latest.json)" htmlFor="upd-url" help="Official releases from GitHub by default. Change it only if you publish your own builds (scripts/package.sh).">
@@ -56,9 +56,9 @@ export function UpdateCard() {
             <Button type="submit" variant="secondary" loading={saveSource.isPending} disabled={url === (v.source ?? "")}>Save</Button>
           </form>
           {saveSource.error && <ErrorBox error={saveSource.error} />}
-          {v.check?.error && <p className="text-red-600">Last check failed: {v.check.error}</p>}
+          {v.check?.error && <p className="text-danger">Last check failed: {v.check.error}</p>}
           {v.available ? (
-            <div className="space-y-2 rounded-xl border border-[var(--border)] p-3">
+            <div className="space-y-2 rounded-[var(--r-ctl)] border border-[var(--border)] p-3">
               <p className="font-medium">NanoPanel {v.available.version}</p>
               {v.available.notes && <p className="whitespace-pre-wrap text-[var(--muted)]">{v.available.notes}</p>}
               <Button onClick={() => setDlg("apply")}>Update to {v.available.version}</Button>
