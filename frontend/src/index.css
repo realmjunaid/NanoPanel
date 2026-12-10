@@ -4,36 +4,111 @@
 
 @theme {
   --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
-  --color-accent: #4f46e5;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  --color-accent: var(--accent);
   --color-accent-fg: #ffffff;
+  --color-ok: var(--ok);
+  --color-warn: var(--warn);
+  --color-danger: var(--danger);
+  --color-info: var(--info);
 }
 
+/* Design tokens (docs/superpowers/specs/2026-12-10-ui-redesign-design.md) */
 :root {
-  --bg: #f7f7f8;
+  --bg: #ffffff;
+  --side: #fafafa;
   --card: #ffffff;
-  --border: #e6e6ea;
-  --muted: #6b6b76;
-  --fg: #111114;
-  /* chart series, validated categorical slots 1 and 2 */
-  --series-1: #257de0;
-  --series-2: #f47230;
+  --border: #e8e8ec;
+  --fg: #18181b;
+  --muted: #71717a;
+  --hover: #f4f4f5;
+  --active: #ececef;
+  --accent: #2563eb;
+  --ok: #16a34a;
+  --warn: #d97706;
+  --danger: #dc2626;
+  --info: #2563eb;
+  --tint: 11%;
+  --r-ctl: 6px;
+  --r-card: 8px;
+  --r-dlg: 12px;
+  --ctl-h: 36px;
+  --shadow-pop: 0 16px 40px -12px rgb(0 0 0 / 0.18), 0 2px 6px rgb(0 0 0 / 0.05);
+  /* chart series: cpu, memory */
+  --series-1: #3b82f6;
+  --series-2: #8b5cf6;
+  color-scheme: light;
 }
 .dark {
-  --bg: #0b0b0d;
-  --card: #141417;
-  --border: #26262c;
-  --muted: #9a9aa5;
-  --fg: #f2f2f4;
-  --series-1: #338ced;
-  --series-2: #e76624;
+  --bg: #0a0a0b;
+  --side: #0d0d0f;
+  --card: #111113;
+  --border: #232327;
+  --fg: #ededef;
+  --muted: #8b8b94;
+  --hover: #18181b;
+  --active: #1f1f23;
+  --accent: #3b82f6;
+  --ok: #22c55e;
+  --warn: #f59e0b;
+  --danger: #ef4444;
+  --info: #60a5fa;
+  --tint: 18%;
+  --shadow-pop: 0 16px 40px -12px rgb(0 0 0 / 0.6), 0 0 0 1px rgb(255 255 255 / 0.04);
+  --series-1: #60a5fa;
+  --series-2: #a78bfa;
+  color-scheme: dark;
+}
+@media (pointer: coarse) {
+  :root { --ctl-h: 44px; }
 }
 
 html, body, #root { height: 100%; }
 body {
   background: var(--bg);
   color: var(--fg);
+  font-feature-settings: "cv11", "ss01";
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;
+  transition: background-color 0.2s, color 0.2s;
+}
+::selection { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+
+/* ---- motion: short, quiet, off under reduced motion ---- */
+@keyframes np-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@keyframes np-grow { from { width: 0; } }
+@keyframes np-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+@keyframes np-pulse { 0% { transform: scale(1); opacity: 0.55; } 100% { transform: scale(2.6); opacity: 0; } }
+@keyframes np-dialog { from { opacity: 0; transform: scale(0.98) translateY(4px); } to { opacity: 1; transform: none; } }
+@keyframes np-backdrop { from { opacity: 0; } to { opacity: 1; } }
+@keyframes np-toast-in { from { opacity: 0; transform: translateY(8px) scale(0.98); } to { opacity: 1; transform: none; } }
+@keyframes np-progress { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+
+@layer utilities {
+  .np-enter { animation: np-in 0.18s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+  .np-stagger > * { animation: np-in 0.3s cubic-bezier(0.2, 0.8, 0.2, 1) both; animation-delay: calc(min(var(--i, 0), 10) * 30ms); }
+  .np-meter-fill { animation: np-grow 0.7s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+  .np-shimmer {
+    background: linear-gradient(90deg, var(--hover) 25%, var(--active) 50%, var(--hover) 75%);
+    background-size: 200% 100%;
+    animation: np-shimmer 1.4s linear infinite;
+  }
+  .np-pulse { position: relative; }
+  .np-pulse::after { content: ""; position: absolute; inset: 0; border-radius: inherit; background: inherit; animation: np-pulse 2s ease-out infinite; }
+  /* soft brand tint: set --c to the brand colour */
+  .np-tint { color: var(--c); background-color: color-mix(in srgb, var(--c) var(--tint), transparent); }
+  .np-num { font-variant-numeric: tabular-nums; }
+  .np-dialog { animation: np-dialog 0.16s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+  .np-backdrop { animation: np-backdrop 0.16s ease-out both; }
+  .np-toast { animation: np-toast-in 0.2s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+  .np-toast-bar { transform-origin: left; animation: np-progress 4s linear both; }
+}
+
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: 0.15s; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+  ::view-transition-old(root), ::view-transition-new(root) { animation: none !important; }
 }
 
 /* Dropdowns: one look everywhere. Chrome/Edge 135+ also draw the open list
@@ -54,6 +129,8 @@ body {
   select:hover:not(:disabled) { border-color: color-mix(in srgb, var(--color-accent) 35%, var(--border)); }
   select:focus-visible { outline: none; border-color: var(--color-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 18%, transparent); }
   select:disabled { cursor: not-allowed; opacity: 0.6; }
+
+  select { min-height: var(--ctl-h); border-radius: var(--r-ctl); }
 
   @supports (appearance: base-select) {
     select, ::picker(select) { appearance: base-select; }
@@ -78,14 +155,14 @@ body {
 
     ::picker(select) {
       border: 1px solid var(--border);
-      border-radius: 0.875rem;
+      border-radius: var(--r-card);
       background: var(--card);
       color: var(--fg);
       padding: 0.3rem;
       margin-block: 0.375rem;
       max-height: 18rem;
       overflow-y: auto;
-      box-shadow: 0 16px 40px -12px rgb(0 0 0 / 0.22), 0 2px 6px rgb(0 0 0 / 0.06);
+      box-shadow: var(--shadow-pop);
       opacity: 0;
       translate: 0 -4px;
       transition: opacity 0.15s, translate 0.15s, overlay 0.15s allow-discrete, display 0.15s allow-discrete;
@@ -99,9 +176,9 @@ body {
       display: flex;
       align-items: center;
       gap: 0.5rem;
-      min-height: 2.25rem;
+      min-height: 2rem;
       padding: 0.45rem 0.7rem;
-      border-radius: 0.55rem;
+      border-radius: 4px;
       font-size: 0.875rem;
       cursor: pointer;
       transition: background-color 0.1s;
@@ -115,6 +192,5 @@ body {
     option:hover:not(:disabled), option:focus-visible { outline: none; background: color-mix(in srgb, var(--fg) 6%, transparent); }
     option:checked { background: color-mix(in srgb, var(--color-accent) 10%, transparent); color: var(--color-accent); font-weight: 500; }
     option:disabled { color: var(--muted); opacity: 0.55; cursor: not-allowed; }
-    .dark option:checked, .dark option::checkmark { color: #a5b4fc; }
   }
 }
