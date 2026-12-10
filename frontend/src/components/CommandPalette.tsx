@@ -86,14 +86,3 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     </div>
   );
 }
-
-/** Ctrl K / ⌘K anywhere opens the palette. */
-export function useCommandShortcut(open: () => void) {
-  useEffect(() => {
-    const h = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); open(); }
-    };
-    window.addEventListener("keydown", h);
-    return () => window.removeEventListener("keydown", h);
-  }, [open]);
-}

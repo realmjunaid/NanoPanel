@@ -2,12 +2,23 @@ import { Link, Outlet, useRouterState } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Activity, Archive, Boxes, ChevronRight, Search, Database, FolderGit2, Home, LogOut, Moon, ServerCog, Settings, Shield, Sun, Monitor } from "lucide-react";
 import { NewProjectLink } from "../pages/Projects";
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { api, type Me, type ServicesResp, type Site } from "../lib/api";
 import { getTheme, setTheme, type Theme } from "../lib/theme";
 import { cn } from "../lib/utils";
 import { Logo } from "./Logo";
-import { CommandPalette, useCommandShortcut } from "./CommandPalette";
+const CommandPalette = lazy(() => import("./CommandPalette").then((m) => ({ default: m.CommandPalette })));
+
+/** Ctrl K / ⌘K anywhere opens the palette. */
+function useCommandShortcut(open: () => void) {
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); open(); }
+    };
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
+  }, [open]);
+}
 
 // Only pages that exist are listed (no dead links). New sections are added as each phase ships.
 export const NAV = [
@@ -34,14 +45,22 @@ export function useSystemHealth(): "ok" | "attention" | null {
   return bad ? "attention" : "ok";
 }
 
-function HealthPill() {
+function HealthPill({ compact }: { compact?: boolean }) {
   const h = useSystemHealth();
   if (!h) return null;
   const ok = h === "ok";
+  const text = ok ? "All systems normal" : "Attention needed";
+  if (compact) {
+    return (
+      <Link to="/services" aria-label={text} title={text} className="flex size-[var(--ctl-h)] items-center justify-center rounded-[var(--r-ctl)]">
+        <span aria-hidden className={cn("size-2 rounded-full", ok ? "np-pulse bg-ok" : "bg-warn")} />
+      </Link>
+    );
+  }
   return (
     <Link to="/services" className="inline-flex min-h-8 items-center gap-2 rounded-full px-2.5 text-xs text-[var(--muted)] transition-colors hover:bg-[var(--hover)] hover:text-[var(--fg)]">
       <span aria-hidden className={cn("size-1.5 rounded-full", ok ? "np-pulse bg-ok" : "bg-warn")} />
-      <span className={cn(!ok && "font-medium text-[color-mix(in_srgb,var(--warn)_80%,var(--fg))]")}>{ok ? "All systems normal" : "Attention needed"}</span>
+      <span className={cn(!ok && "font-medium text-[color-mix(in_srgb,var(--warn)_80%,var(--fg))]")}>{text}</span>
     </Link>
   );
 }
@@ -168,7 +187,7 @@ export function Layout({ me }: { me: Me }) {
             <span className="truncate font-semibold tracking-[-0.01em]">{me.product}</span>
           </div>
           <div className="flex items-center">
-            <HealthPill />
+            <HealthPill compact />
             <button type="button" aria-label="Search" onClick={openPalette} className="flex size-[var(--ctl-h)] items-center justify-center rounded-[var(--r-ctl)] text-[var(--muted)]">
               <Search className="size-4" />
             </button>
@@ -185,7 +204,7 @@ export function Layout({ me }: { me: Me }) {
           </div>
         </main>
 
-        <CommandPalette open={palette} onClose={closePalette} />
+        {palette && <Suspense fallback={null}><CommandPalette open onClose={closePalette} /></Suspense>}
 
         {/* mobile bottom bar */}
         <nav

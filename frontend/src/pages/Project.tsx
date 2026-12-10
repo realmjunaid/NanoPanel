@@ -1,20 +1,22 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { ArrowLeft, Archive, CheckCircle2, Download, Globe, Lock, LockOpen, RefreshCw, Star, Trash2, XCircle } from "lucide-react";
 import { api, isApp, type Backup, type BotPlatform, type DnsResp, type Folder, type PhpVersion, type Site, type SslView, type WebStackResp } from "../lib/api";
-import { Badge, Button, Card, CardTitle, ConfirmDialog, EmptyState, ErrorBox, Field, Input, Select, Skeleton, Toggle, useToast } from "../components/ui";
+import { Badge, Button, Card, CardTitle, ConfirmDialog, EmptyState, ErrorBox, Field, Input, Select, Skeleton, Tabs, Toggle, useToast } from "../components/ui";
+import { kindColor } from "../lib/brand";
 import { KindIcon } from "../components/KindIcon";
 import { BotPlatformPicker, botLabel } from "../components/BotPlatform";
 import { DnsRecordsButton } from "../components/DnsRecords";
 import { cn, formatBytes, formatTime, timeAgo } from "../lib/utils";
 import { AppOverview, AppSettings, Deploy, Environment } from "./AppTabs";
 import { CronTab, EnvFileTab, FilesTab, LogsTab, type LogSel } from "./Files";
-import { Resources } from "./Resources";
 import { SiteBackupSchedule, SiteRemoteBackups, UploadBackupButton } from "./Backups";
 import { DatabaseTab, WordPressTab } from "./Databases";
 import { AppAdminTab } from "./AppAdmin";
 import { CopyCard, RedisCard, StagingBanner } from "./ProjectExtras";
+
+const Resources = lazy(() => import("./Resources").then((m) => ({ default: m.Resources })));
 
 type Tab = "Overview" | "WordPress" | "Admin" | "Deploy" | "Environment" | "Files" | "Cron" | "Logs" | "Domains" | "Database" | "Resources" | "Backups" | "Settings";
 function tabsFor(site: Site): Tab[] {
@@ -210,7 +212,7 @@ function Backups({ site }: { site: Site }) {
               </div>
               <Badge tone={b.reason === "manual" || b.reason === "scheduled" ? "neutral" : "amber"}>{REASON[b.reason]}</Badge>
               <Button variant="secondary" onClick={() => setRestoring(b)}>Restore</Button>
-              <a href={`/api/sites/${site.name}/backups/${b.file}/download`} download aria-label="Download backup" className="inline-flex size-11 items-center justify-center rounded-xl hover:bg-black/5 dark:hover:bg-white/10"><Download className="size-4" /></a>
+              <a href={`/api/sites/${site.name}/backups/${b.file}/download`} download aria-label="Download backup" className="inline-flex size-[var(--ctl-h)] items-center justify-center rounded-[var(--r-ctl)] text-[var(--muted)] transition-colors hover:bg-[var(--hover)] hover:text-[var(--fg)]"><Download className="size-4" /></a>
               <UploadBackupButton site={site} file={b.file} />
               <Button variant="ghost" aria-label="Delete backup" onClick={() => del.mutate(b)} loading={del.isPending && del.variables?.file === b.file}><Trash2 className="size-4" /></Button>
             </li>
@@ -326,7 +328,7 @@ function Settings({ site }: { site: Site }) {
       <FolderCard site={site} />
       {site.kind !== "bot" && <RedisCard site={site} />}
       <CopyCard site={site} />
-      <Card className="border-red-500/30">
+      <Card className="border-danger/25">
         <CardTitle>Delete project</CardTitle>
         <p className="mb-4 text-sm text-[var(--muted)]">Removes the site config, its Linux user and all files. A backup is taken first and kept.</p>
         <Button variant="danger" onClick={() => setDel(true)}><Trash2 className="size-4" /> Delete {site.name}</Button>
@@ -347,23 +349,21 @@ export function ProjectPage({ name }: { name: string }) {
   const site = q.data;
   return (
     <>
-      <Link to="/projects" className="mb-4 inline-flex min-h-11 items-center gap-1 text-sm text-[var(--muted)]"><ArrowLeft className="size-4" /> Projects</Link>
-      <div className="mb-6 flex items-center gap-3">
-        <KindIcon kind={site.kind} platform={site.bot_platform} node={!!site.app?.node} />
+      <Link to="/projects" className="mb-3 inline-flex min-h-8 items-center gap-1 text-[13px] text-[var(--muted)] transition-colors hover:text-[var(--fg)] md:hidden"><ArrowLeft className="size-4" /> Projects</Link>
+      <div className="mb-5 flex items-center gap-3.5">
+        <KindIcon kind={site.kind} platform={site.bot_platform} node={!!site.app?.node} className="size-11" />
         <div className="min-w-0">
-          <h1 className="truncate text-2xl font-semibold tracking-tight">{site.display_name}</h1>
-          <p className="truncate text-sm text-[var(--muted)]">{site.display_name !== site.name ? `${site.name} · ` : ""}{site.primary_domain ? `${site.primary_domain} · ` : ""}{site.kind === "bot" ? botLabel(site.bot_platform, site.kind_label) : site.kind_label}</p>
+          <h1 className="truncate text-[22px] font-semibold leading-tight tracking-[-0.02em]">{site.display_name}</h1>
+          <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-[var(--muted)]">
+            <Badge color={kindColor(site.kind, !!site.app?.node, site.bot_platform)}>{site.kind === "bot" ? botLabel(site.bot_platform, site.kind_label) : site.kind_label}</Badge>
+            {(site.primary_domain || site.display_name !== site.name) && (
+              <span className="flex min-w-0 items-center gap-1 truncate font-mono text-xs"><Globe className="size-3.5 shrink-0" />{[site.display_name !== site.name ? site.name : "", site.primary_domain].filter(Boolean).join(" · ")}</span>
+            )}
+          </div>
         </div>
       </div>
       <StagingBanner site={site} />
-      <div className="mb-6 flex gap-1 overflow-x-auto border-b border-[var(--border)]" role="tablist">
-        {tabsFor(site).map((t) => (
-          <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)}
-            className={cn("min-h-11 shrink-0 border-b-2 px-4 text-sm font-medium", tab === t ? "border-accent text-[var(--fg)]" : "border-transparent text-[var(--muted)]")}>
-            {t}
-          </button>
-        ))}
-      </div>
+      <Tabs className="mb-6" items={tabsFor(site)} value={tab} onChange={setTab} />
       {tab === "Overview" && (site.app ? <AppOverview site={site} onDeploy={goDeploy} /> : <Overview site={site} />)}
       {tab === "Deploy" && site.app && <Deploy site={site} />}
       {tab === "Environment" && (site.app ? <Environment site={site} /> : <EnvFileTab site={site} />)}
@@ -374,7 +374,7 @@ export function ProjectPage({ name }: { name: string }) {
       {tab === "Admin" && <AppAdminTab site={site} />}
       {tab === "Domains" && <Domains site={site} />}
       {tab === "Database" && <DatabaseTab site={site} />}
-      {tab === "Resources" && <Resources site={site} />}
+      {tab === "Resources" && <Suspense fallback={<Skeleton className="h-64" />}><Resources site={site} /></Suspense>}
       {tab === "Backups" && (
         <div className="grid gap-6 lg:grid-cols-2">
           <div className="lg:col-span-2"><SiteBackupSchedule site={site} /></div>

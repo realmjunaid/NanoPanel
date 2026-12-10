@@ -7,12 +7,12 @@ import { Logo } from "../components/Logo";
 
 function Shell({ title, subtitle, children }: { title: string; subtitle: string; children: React.ReactNode }) {
   return (
-    <div className="flex min-h-full items-center justify-center p-4">
-      <Card className="w-full max-w-sm p-6 sm:p-8">
+    <div className="flex min-h-full items-center justify-center bg-[var(--side)] p-4 [background-image:radial-gradient(var(--border)_1px,transparent_1px)] [background-size:20px_20px]">
+      <Card className="np-dialog w-full max-w-sm p-6 shadow-[0_8px_30px_-12px_rgb(0_0_0/0.15)] sm:p-8">
         <div className="mb-6 flex flex-col items-center gap-3 text-center">
-          <Logo className="size-11" />
+          <Logo className="size-10" />
           <div>
-            <h1 className="text-xl font-semibold">{title}</h1>
+            <h1 className="text-xl font-semibold tracking-[-0.02em]">{title}</h1>
             <p className="mt-1 text-sm text-[var(--muted)]">{subtitle}</p>
           </div>
         </div>
@@ -54,7 +54,7 @@ export function SetupPage({ product }: { product: string }) {
         <Field label="Repeat password" htmlFor="pw2">
           <Input id="pw2" type="password" value={pw2} onChange={(e) => setPw2(e.target.value)} autoComplete="new-password" required />
         </Field>
-        {mismatch && <p className="text-sm text-red-600">Passwords do not match.</p>}
+        {mismatch && <p className="text-sm text-danger">Passwords do not match.</p>}
         {m.error && <ErrorBox error={m.error} />}
         <Button type="submit" className="w-full" loading={m.isPending} disabled={mismatch}>
           Create admin account

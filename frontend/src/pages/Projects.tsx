@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { Folder as FolderIcon, FolderGit2, FolderPlus, Globe, Pencil, Plus, Trash2 } from "lucide-react";
 import { api, type Folder, type Site } from "../lib/api";
-import { Badge, Button, Card, Dialog, EmptyState, ErrorBox, Field, Input, Skeleton, useToast } from "../components/ui";
+import { Badge, Button, Card, Dialog, EmptyState, ErrorBox, Field, Input, Skeleton, Table, TBody, TCell, THead, TRow, useToast } from "../components/ui";
+import { kindColor } from "../lib/brand";
 import { PageHeader } from "../components/Layout";
 import { KindIcon } from "../components/KindIcon";
 import { botLabel } from "../components/BotPlatform";
@@ -17,21 +18,32 @@ export function NewProjectLink({ className = "", folder }: { className?: string;
   );
 }
 
+function typeLabel(s: Site) {
+  return s.kind === "bot" ? botLabel(s.bot_platform, s.kind_label) : s.kind_label;
+}
+function SiteColor(s: Site) {
+  return kindColor(s.kind, !!s.app?.node, s.bot_platform);
+}
+function Access({ s }: { s: Site }) {
+  if (s.kind === "bot") return <Badge>Service</Badge>;
+  return s.ssl ? <Badge tone="green">HTTPS</Badge> : <Badge tone="amber">HTTP</Badge>;
+}
+
 function SiteCard({ s }: { s: Site }) {
   return (
     <Link to="/projects/$name" params={{ name: s.name }} className="block">
-      <Card className="transition hover:border-accent/50 hover:shadow-md">
+      <Card className="transition-[border-color,transform,box-shadow] duration-200 hover:-translate-y-0.5 hover:border-[color-mix(in_srgb,var(--fg)_18%,var(--border))] hover:shadow-[0_6px_20px_-8px_rgb(0_0_0/0.12)]">
         <div className="flex items-start gap-3">
           <KindIcon kind={s.kind} platform={s.bot_platform} node={!!s.app?.node} />
           <div className="min-w-0 flex-1">
-            <p className="truncate font-semibold">{s.display_name}{s.display_name !== s.name && <span className="ml-2 font-mono text-xs font-normal text-[var(--muted)]">{s.name}</span>}</p>
-            <p className="flex items-center gap-1 truncate text-sm text-[var(--muted)]"><Globe className="size-3.5" />{s.primary_domain || "no domain (background service)"}</p>
+            <p className="truncate font-semibold tracking-[-0.01em]">{s.display_name}{s.display_name !== s.name && <span className="ml-2 font-mono text-xs font-normal text-[var(--muted)]">{s.name}</span>}</p>
+            <p className="flex items-center gap-1 truncate font-mono text-xs text-[var(--muted)]"><Globe className="size-3.5 shrink-0" />{s.primary_domain || "no domain (background service)"}</p>
           </div>
         </div>
         <div className="mt-4 flex flex-wrap items-center gap-2">
-          <Badge>{s.kind === "bot" ? botLabel(s.bot_platform, s.kind_label) : s.kind_label}</Badge>
+          <Badge color={SiteColor(s)}>{typeLabel(s)}</Badge>
           {s.php && <Badge>PHP {s.php}</Badge>}
-          {s.kind === "bot" ? null : s.ssl ? <Badge tone="green">HTTPS</Badge> : <Badge tone="amber">HTTP</Badge>}
+          <Access s={s} />
           <span className="ml-auto text-xs text-[var(--muted)]">created {timeAgo(s.created_at)}</span>
         </div>
       </Card>
@@ -39,11 +51,54 @@ function SiteCard({ s }: { s: Site }) {
   );
 }
 
+/** True on screens at least `px` wide (follows resizes). */
+function useWide(px = 768) {
+  const q = `(min-width: ${px}px)`;
+  const [wide, setWide] = useState(() => typeof window !== "undefined" && window.matchMedia(q).matches);
+  useEffect(() => {
+    const m = window.matchMedia(q);
+    const h = () => setWide(m.matches);
+    m.addEventListener("change", h);
+    return () => m.removeEventListener("change", h);
+  }, [q]);
+  return wide;
+}
+
+/** Projects as a table on wide screens, as cards on phones. */
 function Grid({ sites, testId }: { sites: Site[]; testId?: string }) {
+  const wide = useWide();
+  const nav = useNavigate();
+  if (!wide) {
+    return (
+      <ul className="np-stagger grid gap-3" data-testid={testId}>
+        {sites.map((s, i) => <li key={s.name} style={{ "--i": i } as React.CSSProperties}><SiteCard s={s} /></li>)}
+      </ul>
+    );
+  }
   return (
-    <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3" data-testid={testId}>
-      {sites.map((s) => <li key={s.name}><SiteCard s={s} /></li>)}
-    </ul>
+    <div data-testid={testId}>
+      <Table>
+        <THead><tr><th>Name</th><th>Type</th><th>Access</th><th className="text-right">Created</th></tr></THead>
+        <TBody stagger>
+          {sites.map((s, i) => (
+            <TRow key={s.name} i={i} className="cursor-pointer" onClick={(e) => { if (!(e.target as HTMLElement).closest("a")) nav({ to: "/projects/$name", params: { name: s.name } }); }}>
+              <TCell>
+                <div className="flex min-w-0 items-center gap-3">
+                  <KindIcon kind={s.kind} platform={s.bot_platform} node={!!s.app?.node} className="size-8 [&>svg]:size-4" />
+                  <div className="min-w-0">
+                    <Link to="/projects/$name" params={{ name: s.name }} className="block truncate font-medium hover:underline">{s.display_name}</Link>
+                    <p className="truncate font-mono text-xs text-[var(--muted)]">{[s.display_name !== s.name ? s.name : "", s.primary_domain].filter(Boolean).join(" · ") || "background service"}</p>
+                  </div>
+                </div>
+              </TCell>
+              <TCell><div className="flex flex-wrap gap-1.5"><Badge color={SiteColor(s)}>{typeLabel(s)}</Badge>{s.php && <Badge>PHP {s.php}</Badge>}</div></TCell>
+              <TCell><Access s={s} /></TCell>
+              <TCell className="np-num text-right text-xs whitespace-nowrap text-[var(--muted)]">{timeAgo(s.created_at)}</TCell>
+            </TRow>
+          ))}
+        </TBody>
+      </Table>
+    </div>
   );
 }
 
@@ -94,12 +149,12 @@ function FolderSection({ f, sites }: { f: Folder; sites: Site[] }) {
   return (
     <section className="space-y-3" data-testid={`folder-${f.name}`}>
       <div className="flex flex-wrap items-center gap-2">
-        <FolderIcon className="size-5 text-accent" />
-        <h2 className="text-lg font-semibold">{f.name}</h2>
+        <FolderIcon className="size-4 text-[var(--muted)]" />
+        <h2 className="text-[15px] font-semibold tracking-[-0.01em]">{f.name}</h2>
         <span className="text-sm text-[var(--muted)]">{sites.length} {sites.length === 1 ? "project" : "projects"}</span>
         {f.description && <span className="w-full text-sm text-[var(--muted)] sm:w-auto">· {f.description}</span>}
         <div className="ml-auto flex gap-1">
-          <NewProjectLink folder={f.name} className="!min-h-9 !px-3 !text-xs" />
+          <NewProjectLink folder={f.name} className="!min-h-8 !px-2.5 !text-xs" />
           <Button variant="ghost" aria-label={`Edit folder ${f.name}`} onClick={() => setEdit(true)}><Pencil className="size-4" /></Button>
           <Button variant="ghost" aria-label={`Delete folder ${f.name}`} onClick={() => setDel(true)}><Trash2 className="size-4" /></Button>
         </div>
@@ -136,15 +191,15 @@ export function ProjectsPage() {
       } />
       <FolderDialog open={newFolder} onClose={() => setNewFolder(false)} />
       {q.error ? <ErrorBox error={q.error} onRetry={() => q.refetch()} /> : !q.data || folders.isPending ? (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-32" />)}</div>
+        <Skeleton className="h-48" />
       ) : q.data.length === 0 && fl.length === 0 ? (
-        <Card><EmptyState icon={<FolderGit2 className="size-10" />} title="No projects yet" text="Create your first project: WordPress, Laravel, Node.js, Python, a bot or a static site. Folders keep them grouped, for example one per client." /></Card>
+        <Card><EmptyState icon={<FolderGit2 />} title="No projects yet" text="Create your first project: WordPress, Laravel, Node.js, Python, a bot or a static site. Folders keep them grouped, for example one per client." /></Card>
       ) : (
         <div className="space-y-8">
           {fl.map((f) => <FolderSection key={f.name} f={f} sites={q.data!.filter((s) => s.folder === f.name)} />)}
           {loose.length > 0 && (
             <section className="space-y-3">
-              {fl.length > 0 && <h2 className="text-lg font-semibold text-[var(--muted)]">No folder</h2>}
+              {fl.length > 0 && <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-[var(--muted)]">No folder</h2>}
               <Grid sites={loose} testId="projects" />
             </section>
           )}

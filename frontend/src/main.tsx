@@ -1,7 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from "@tanstack/react-router";
+import { createRootRoute, createRoute, createRouter, lazyRouteComponent, Outlet, RouterProvider } from "@tanstack/react-router";
 import "@fontsource-variable/inter";
 import "./index.css";
 import { api, ApiError, type Me, type SetupStatus } from "./lib/api";
@@ -16,7 +16,6 @@ import { ProjectsPage } from "./pages/Projects";
 import { NewProjectPage } from "./pages/NewProject";
 import { ProjectPage } from "./pages/Project";
 import { DatabasesPage } from "./pages/Databases";
-import { MonitoringPage } from "./pages/Monitoring";
 import { BackupsPage } from "./pages/Backups";
 import { ServerPage } from "./pages/Server";
 import { ServicesPage } from "./pages/Services";
@@ -83,7 +82,7 @@ const routes = [
   createRoute({ getParentRoute: () => appRoute, path: "/projects/new", component: NewProjectPage, validateSearch: (s: Record<string, unknown>): { folder?: string } => (typeof s.folder === "string" ? { folder: s.folder } : {}) }),
   projectRoute,
   createRoute({ getParentRoute: () => appRoute, path: "/databases", component: DatabasesPage }),
-  createRoute({ getParentRoute: () => appRoute, path: "/monitoring", component: MonitoringPage }),
+  createRoute({ getParentRoute: () => appRoute, path: "/monitoring", component: lazyRouteComponent(() => import("./pages/Monitoring"), "MonitoringPage") }),
   createRoute({ getParentRoute: () => appRoute, path: "/backups", component: BackupsPage }),
   createRoute({ getParentRoute: () => appRoute, path: "/server", component: ServerPage }),
   createRoute({ getParentRoute: () => appRoute, path: "/services", component: ServicesPage }),

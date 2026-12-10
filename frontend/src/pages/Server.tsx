@@ -44,7 +44,7 @@ function FirewallCard() {
           <p className="text-sm text-[var(--muted)]">Web (80, 443) is always open. SSH (port {v.status.ssh_port}) is always open and rate limited, so you cannot lock yourself out of SSH.</p>
           <Field label={`Who can open the panel (port ${v.panel_port})`} htmlFor="fw-from" help={`One IP or range per line. Empty means anyone. You are on ${v.your_ip}.`}>
             <textarea id="fw-from" rows={3} value={from} onChange={(e) => setFrom(e.target.value)} placeholder={v.your_ip}
-              className="w-full rounded-xl border border-[var(--border)] bg-transparent px-3 py-2 text-sm" />
+              className="w-full rounded-[var(--r-ctl)] border border-[var(--border)] bg-transparent px-3 py-2 text-sm outline-none transition-shadow focus:border-accent focus:ring-[3px] focus:ring-accent/20" />
           </Field>
           {!from.includes(v.your_ip) && (
             <Button type="button" variant="secondary" onClick={() => setFrom((from.trim() ? from.trim() + "\n" : "") + v.your_ip)}>Add my IP</Button>
@@ -68,7 +68,7 @@ function FirewallCard() {
           <Button type="submit" loading={save.isPending}>Apply firewall</Button>
           {v.status.rules.length > 0 && (
             <details className="text-sm"><summary className="cursor-pointer text-[var(--muted)]">Current rules ({v.status.rules.length})</summary>
-              <pre className="mt-2 overflow-x-auto rounded-xl bg-black/5 p-3 text-xs dark:bg-white/10">{v.status.rules.join("\n")}</pre>
+              <pre className="mt-2 overflow-x-auto rounded-[var(--r-ctl)] bg-[var(--hover)] p-3 font-mono text-xs">{v.status.rules.join("\n")}</pre>
             </details>
           )}
         </form>

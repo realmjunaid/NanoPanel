@@ -6,6 +6,7 @@ import { api, type DbServer, type Fail2banStatus, type NodeVersion, type PhpVers
 import { Badge, Button, Card, ConfirmDialog, Dialog, ErrorBox, Skeleton, Toggle, useToast } from "../components/ui";
 import { PageHeader } from "../components/Layout";
 import { Logo } from "../components/KindIcon";
+import { serviceColor } from "../lib/brand";
 import type { LogoName } from "../components/logos";
 
 const PHP: PhpVersion[] = ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4"];
@@ -31,10 +32,10 @@ function Row({ logo, icon, name, text, status, children }: { logo?: LogoName; ic
   return (
     <Card className="flex flex-col">
       <div className="flex items-start gap-3">
-        <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-black/5 dark:bg-white/10">{logo ? <Logo name={logo} className="size-6" /> : icon}</span>
+        <span className="np-tint flex size-10 shrink-0 items-center justify-center rounded-[var(--r-card)] [&>svg]:size-5" style={{ "--c": serviceColor(name) } as React.CSSProperties}>{logo ? <Logo name={logo} className="size-5" /> : icon}</span>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <p className="font-semibold">{name}</p>
+            <p className="font-semibold tracking-[-0.01em]">{name}</p>
             {status && <Badge tone={TONE[status]}>{LABEL[status]}</Badge>}
           </div>
           <p className="mt-1 text-sm text-[var(--muted)]">{text}</p>
@@ -176,7 +177,7 @@ export function ServicesPage() {
                 {f2b.data?.installed && power("f2b", "fail2ban", "Fail2ban", !!f2b.data.running, "IPs that keep failing sign-ins are no longer blocked while it is stopped.")}
                 {f2b.data?.installed && uninstallBtn("Fail2ban", "fail2ban", "Removes fail2ban and the panel's jails. Failed sign-ins are no longer blocked.", { component: "fail2ban" })}
               </Row>
-              <Row icon={<Bot className="size-6 text-violet-500" />} name="NanoPanel" text="This panel and its root agent." status={fromState(state("nano_panel")) === "unknown" ? "running" : fromState(state("nano_panel"))}>
+              <Row icon={<Bot />} name="NanoPanel" text="This panel and its root agent." status={fromState(state("nano_panel")) === "unknown" ? "running" : fromState(state("nano_panel"))}>
                 <Link to="/settings" className="text-sm font-medium text-accent">Updates in Settings</Link>
               </Row>
             </div>

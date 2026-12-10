@@ -170,32 +170,32 @@ export function NewProjectPage() {
         <div className="space-y-6 lg:col-span-2">
           <Card>
             <CardTitle>Type</CardTitle>
-            <div className="mb-4 flex gap-2" role="tablist">
+            <div className="mb-4 inline-flex gap-0.5 rounded-[var(--r-ctl)] bg-[var(--hover)] p-0.5" role="tablist">
               {TABS.map((t) => (
                 <button key={t.id} type="button" role="tab" aria-selected={tab === t.id}
                   onClick={() => { setTab(t.id); setKind(t.kinds[0]); }}
-                  className={cn("min-h-11 rounded-full px-4 text-sm font-medium", tab === t.id ? "bg-neutral-900 text-white dark:bg-white dark:text-neutral-900" : "bg-black/5 dark:bg-white/10")}>
+                  className={cn("min-h-8 rounded-[5px] px-3.5 text-[13px] font-medium transition-[background-color,color,box-shadow]", tab === t.id ? "bg-[var(--card)] text-[var(--fg)] shadow-[0_1px_2px_rgb(0_0_0/0.08)]" : "text-[var(--muted)] hover:text-[var(--fg)]")}>
                   {t.label}
                 </button>
               ))}
             </div>
-            <div className="grid gap-3 sm:grid-cols-2" role="radiogroup" aria-label="Project type">
-              {TABS.find((t) => t.id === tab)!.kinds.map((k) => (
-                <button key={k} type="button" role="radio" aria-checked={kind === k} onClick={() => setKind(k)}
-                  className={cn("flex items-start gap-3 rounded-2xl border p-4 text-left transition",
-                    kind === k ? "border-accent ring-2 ring-accent/20" : "border-[var(--border)] hover:border-accent/40")}>
+            <div key={tab} className="np-stagger grid gap-3 sm:grid-cols-2" role="radiogroup" aria-label="Project type">
+              {TABS.find((t) => t.id === tab)!.kinds.map((k, i) => (
+                <button key={k} type="button" role="radio" aria-checked={kind === k} onClick={() => setKind(k)} style={{ "--i": i } as React.CSSProperties}
+                  className={cn("flex items-start gap-3 rounded-[var(--r-card)] border p-3.5 text-left transition-[border-color,box-shadow,background-color] duration-150",
+                    kind === k ? "border-accent bg-accent/[0.04] ring-[3px] ring-accent/15" : "border-[var(--border)] hover:border-[color-mix(in_srgb,var(--fg)_20%,var(--border))]")}>
                   <KindIcon kind={k === "nodebot" ? "bot" : k} node={k === "nodebot"} platform={k === "bot" || k === "nodebot" ? platform : null} />
                   <div className="flex-1">
                     <p className="font-medium">{INFO[k].title}</p>
                     <p className="text-sm text-[var(--muted)]">{INFO[k].text}</p>
                   </div>
-                  {kind === k && <Check className="size-5 text-accent" />}
+                  {kind === k && <Check className="np-enter size-4.5 text-accent" />}
                 </button>
               ))}
             </div>
             {phpBlocked && (
-              <div className="mt-4 flex gap-2 rounded-xl bg-amber-500/10 p-3 text-sm" role="alert">
-                <Info className="size-4 shrink-0 text-amber-600" />
+              <div className="mt-4 flex gap-2 rounded-[var(--r-ctl)] border border-warn/30 bg-warn/[0.07] p-3 text-sm" role="alert">
+                <Info className="mt-0.5 size-4 shrink-0 text-warn" />
                 <span>OpenLiteSpeed and PHP are not installed. On the server run <code className="font-mono">sudo ./scripts/install.sh --with-ols</code>, then reload this page.</span>
               </div>
             )}
@@ -349,15 +349,15 @@ function WpDone({ site, url, user, password }: { site: Site; url: string; user: 
           <div className="flex items-center justify-between gap-2">
             <dt className="text-[var(--muted)]">Password</dt>
             <dd className="flex items-center gap-2 font-mono" data-testid="wp-done-password">{password}
-              <button type="button" aria-label="Copy password" className="rounded p-1 hover:bg-black/5 dark:hover:bg-white/10" onClick={() => { void navigator.clipboard?.writeText(password); toast("ok", "Copied."); }}><Copy className="size-4" /></button>
+              <button type="button" aria-label="Copy password" className="rounded-[5px] p-1 transition-colors hover:bg-[var(--hover)]" onClick={() => { void navigator.clipboard?.writeText(password); toast("ok", "Copied."); }}><Copy className="size-4" /></button>
             </dd>
           </div>
         </dl>
         <p className="mb-4 text-xs text-[var(--muted)]">Save the password now; it is not shown again. You can always reset it from the project's WordPress tab.</p>
         <div className="flex flex-wrap gap-2">
           <Button onClick={() => login.open(user)} loading={login.busy}><LogIn className="size-4" /> Log in to WP Admin</Button>
-          <a href={url} target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center gap-1 rounded-xl px-3 text-sm font-medium text-accent"><ExternalLink className="size-4" /> Open site</a>
-          <Link to="/projects/$name" params={{ name: site.name }} className="inline-flex min-h-11 items-center rounded-xl px-3 text-sm font-medium">Go to project</Link>
+          <a href={url} target="_blank" rel="noreferrer" className="inline-flex min-h-[var(--ctl-h)] items-center gap-1 rounded-[var(--r-ctl)] px-3 text-sm font-medium text-accent transition-colors hover:bg-accent/10"><ExternalLink className="size-4" /> Open site</a>
+          <Link to="/projects/$name" params={{ name: site.name }} className="inline-flex min-h-[var(--ctl-h)] items-center rounded-[var(--r-ctl)] px-3 text-sm font-medium transition-colors hover:bg-[var(--hover)]">Go to project</Link>
         </div>
       </Card>
     </>
