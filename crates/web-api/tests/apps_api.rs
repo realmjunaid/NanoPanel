@@ -212,6 +212,22 @@ async fn bots_have_no_domains() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn node_bot_through_the_api() {
+    let t = T::new().await;
+    let (s, v) = t.call("POST", "/api/sites", Some(json!({"name": "nbot", "kind": "bot", "bot_platform": "discord", "app": {"node": "22", "install_cmd": "npm ci", "start_cmd": "node bot.js"}}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["kind"], "bot");
+    assert_eq!(v["kind_label"], "Node.js bot");
+    assert_eq!(v["app"]["node"], "22");
+    assert_eq!(v["domains"].as_array().unwrap().len(), 0);
+    let (_, v) = t.call("POST", "/api/sites", Some(json!({"name": "pbot", "kind": "bot", "app": {"start_cmd": "python bot.py"}}))).await;
+    assert_eq!(v["kind_label"], "Python bot");
+    // a Python web app still may not carry a Node version
+    let (s, _) = t.call("POST", "/api/sites", Some(json!({"name": "pyweb", "kind": "python", "domain": "py.example.com", "app": {"node": "22", "start_cmd": "gunicorn app:app"}}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn bot_platform_is_set_at_create_and_changeable() {
     let t = T::new().await;
     let (s, v) = t.call("POST", "/api/sites", Some(json!({"name": "dcbot", "kind": "bot", "bot_platform": "discord", "app": {"start_cmd": "python bot.py"}}))).await;

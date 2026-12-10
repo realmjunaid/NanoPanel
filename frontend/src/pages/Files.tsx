@@ -274,7 +274,7 @@ const PRESETS = [
 function exampleCommand(site: Site) {
   if (site.kind === "laravel") return "php artisan schedule:run";
   if (site.kind === "wordpress") return "wp cron event run --due-now";
-  if (site.kind === "node") return "node scripts/cleanup.js";
+  if (site.kind === "node" || site.app?.node) return "node scripts/cleanup.js";
   if (site.kind === "python" || site.kind === "bot") return "python manage.py clearsessions";
   return "";
 }

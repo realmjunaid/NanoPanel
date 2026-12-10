@@ -79,7 +79,7 @@ export function AppOverview({ site, onDeploy }: { site: Site; onDeploy: () => vo
         <CardTitle>Details</CardTitle>
         <dl className="space-y-2 text-sm">
           {[
-            ["Type", site.kind === "bot" ? botLabel(site.bot_platform) : site.kind_label],
+            ["Type", site.kind === "bot" ? botLabel(site.bot_platform, site.kind_label) : site.kind_label],
             ...(site.primary_domain ? [["Primary domain", site.primary_domain]] : []),
             ["Runtime", app.node ? `Node.js ${app.node}` : "Python 3 (venv)"],
             ["Start", app.start_cmd],

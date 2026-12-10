@@ -11,24 +11,28 @@ import { DnsRecordsButton } from "../components/DnsRecords";
 import { cn, genPassword } from "../lib/utils";
 import { useWpLogin } from "../lib/wpLogin";
 
+/** What the form offers. "nodebot" is a bot (kind "bot") that runs on Node.js. */
+type Choice = SiteKind | "nodebot";
 const TABS = [
-  { id: "php", label: "PHP", kinds: ["wordpress", "laravel"] as SiteKind[] },
-  { id: "node", label: "Node.js", kinds: ["node"] as SiteKind[] },
-  { id: "python", label: "Python", kinds: ["python", "bot"] as SiteKind[] },
-  { id: "static", label: "Static", kinds: ["static"] as SiteKind[] },
+  { id: "php", label: "PHP", kinds: ["wordpress", "laravel"] as Choice[] },
+  { id: "node", label: "Node.js", kinds: ["node", "nodebot"] as Choice[] },
+  { id: "python", label: "Python", kinds: ["python", "bot"] as Choice[] },
+  { id: "static", label: "Static", kinds: ["static"] as Choice[] },
 ];
-const INFO: Record<SiteKind, { title: string; text: string }> = {
+const INFO: Record<Choice, { title: string; text: string }> = {
   wordpress: { title: "WordPress", text: "PHP on OpenLiteSpeed with LSCache support." },
   laravel: { title: "Laravel", text: "PHP on OpenLiteSpeed, document root app/public." },
   static: { title: "Static", text: "HTML, CSS and JS served directly by Nginx." },
   node: { title: "Node.js app", text: "Express, Next.js, Nest, Fastify... behind Nginx, zero-downtime deploys." },
   python: { title: "Python web app", text: "Flask, Django, FastAPI with gunicorn or uvicorn, behind Nginx." },
   bot: { title: "Python bot", text: "Telegram or Discord bot. Runs as a service, no domain needed." },
+  nodebot: { title: "Node.js bot", text: "Telegram or Discord bot (discord.js, Telegraf, grammY). Runs as a service, no domain needed." },
 };
-const PRESET: Partial<Record<SiteKind, { install: string; build: string; start: string; health: string }>> = {
+const PRESET: Partial<Record<Choice, { install: string; build: string; start: string; health: string }>> = {
   node: { install: "npm ci", build: "", start: "npm start", health: "/" },
   python: { install: "pip install -r requirements.txt", build: "", start: "gunicorn -b 127.0.0.1:{port} app:app", health: "/" },
   bot: { install: "pip install -r requirements.txt", build: "", start: "python bot.py", health: "/" },
+  nodebot: { install: "npm ci", build: "", start: "node index.js", health: "/" },
 };
 const NODE_VERSIONS: NodeVersion[] = ["24", "22", "20", "18"];
 
@@ -81,7 +85,7 @@ export function NewProjectPage() {
   const folders = useQuery({ queryKey: ["folders"], queryFn: () => api.get<Folder[]>("/folders") });
   const [folder, setFolder] = useState(search.folder ?? "");
   const [tab, setTab] = useState("php");
-  const [kind, setKind] = useState<SiteKind>("wordpress");
+  const [kind, setKind] = useState<Choice>("wordpress");
   const [domain, setDomain] = useState("");
   const [name, setName] = useState("");
   const [nameTouched, setNameTouched] = useState(false);
@@ -92,7 +96,7 @@ export function NewProjectPage() {
   const [www, setWww] = useState(true);
   const [php, setPhp] = useState<PhpVersion | "">("");
   const [node, setNode] = useState<NodeVersion>("22");
-  const [cmds, setCmds] = useState<Partial<Record<SiteKind, { install: string; build: string; start: string; health: string }>>>(PRESET);
+  const [cmds, setCmds] = useState<Partial<Record<Choice, { install: string; build: string; start: string; health: string }>>>(PRESET);
   const app = cmds[kind];
   // one-click WordPress (Softaculous style): create the project, then install
   const [wp, setWp] = useState({ on: true, title: "", user: "", password: genPassword(), email: "" });
@@ -105,7 +109,9 @@ export function NewProjectPage() {
   const phpVersions = stack?.php ?? [];
   const chosenPhp = (php || phpVersions[phpVersions.length - 1] || "") as PhpVersion | "";
   const isPhp = kind === "wordpress" || kind === "laravel";
-  const isBot = kind === "bot";
+  const apiKind: SiteKind = kind === "nodebot" ? "bot" : kind;
+  const usesNode = kind === "node" || kind === "nodebot";
+  const isBot = apiKind === "bot";
   const [platform, setPlatform] = useState<BotPlatform>("telegram");
   const phpBlocked = isPhp && !!stack && (!stack.openlitespeed || phpVersions.length === 0);
   // what the owner types ("My Telegram Bot"), and the short path name made from it
@@ -123,8 +129,8 @@ export function NewProjectPage() {
     mutationFn: async () => {
       setStep("Creating the project");
       const site = await api.post<Site>("/sites", {
-        name: effName, display_name: effTitle.trim() || effName, kind, bot_platform: isBot ? platform : null, domain: isBot ? "" : domain.trim(), www_redirect: www && !isBot, php: isPhp ? chosenPhp : null,
-        app: isApp(kind) && app ? { node: kind === "node" ? node : null, install_cmd: app.install, build_cmd: app.build, start_cmd: app.start, health_path: app.health || "/" } : null,
+        name: effName, display_name: effTitle.trim() || effName, kind: apiKind, bot_platform: isBot ? platform : null, domain: isBot ? "" : domain.trim(), www_redirect: www && !isBot, php: isPhp ? chosenPhp : null,
+        app: isApp(apiKind) && app ? { node: usesNode ? node : null, install_cmd: app.install, build_cmd: app.build, start_cmd: app.start, health_path: app.health || "/" } : null,
         folder: folder || null,
       });
       if (!oneClick) return { site, wp: null };
@@ -178,7 +184,7 @@ export function NewProjectPage() {
                 <button key={k} type="button" role="radio" aria-checked={kind === k} onClick={() => setKind(k)}
                   className={cn("flex items-start gap-3 rounded-2xl border p-4 text-left transition",
                     kind === k ? "border-accent ring-2 ring-accent/20" : "border-[var(--border)] hover:border-accent/40")}>
-                  <KindIcon kind={k} platform={k === "bot" ? platform : null} />
+                  <KindIcon kind={k === "nodebot" ? "bot" : k} node={k === "nodebot"} platform={k === "bot" || k === "nodebot" ? platform : null} />
                   <div className="flex-1">
                     <p className="font-medium">{INFO[k].title}</p>
                     <p className="text-sm text-[var(--muted)]">{INFO[k].text}</p>
@@ -219,11 +225,11 @@ export function NewProjectPage() {
             </Card>
           )}
 
-          {isApp(kind) && app && (
+          {isApp(apiKind) && app && (
             <Card>
               <CardTitle>Deploy configuration</CardTitle>
               <div className="grid gap-4 sm:grid-cols-2">
-                {kind === "node" ? (
+                {usesNode ? (
                   <Field label="Node.js version" htmlFor="nodev" help={stack && !stack.node.includes(node) ? "Downloaded from nodejs.org on the first deploy." : "Installed."}>
                     <Select id="nodev" value={node} onChange={(e) => setNode(e.target.value as NodeVersion)}>
                       {NODE_VERSIONS.map((v) => <option key={v} value={v}>Node.js {v}{v === "22" ? " (LTS)" : ""}</option>)}
@@ -308,14 +314,14 @@ export function NewProjectPage() {
           <Card>
             <CardTitle>Summary</CardTitle>
             <dl className="mb-4 space-y-2 text-sm" data-testid="summary">
-              <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Type</dt><dd>{isBot ? botLabel(platform) : INFO[kind].title}</dd></div>
+              <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Type</dt><dd>{isBot ? `${botLabel(platform)} (${usesNode ? "Node.js" : "Python"})` : INFO[kind].title}</dd></div>
               {!isBot && <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Domain</dt><dd className="truncate">{domain || "-"}</dd></div>}
-              {kind === "node" && <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Node.js</dt><dd>{node}</dd></div>}
+              {usesNode && <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Node.js</dt><dd>{node}</dd></div>}
               <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Name</dt><dd className="truncate">{effTitle || "-"}</dd></div>
               <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Path name</dt><dd className="font-mono">{effName || "-"}</dd></div>
               {folder && <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Folder</dt><dd>{folder}</dd></div>}
               {isPhp && <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">PHP</dt><dd>{chosenPhp || "-"}</dd></div>}
-              <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Served by</dt><dd>{isPhp ? "Nginx → OpenLiteSpeed" : isBot ? "systemd service" : isApp(kind) ? "Nginx → app port" : "Nginx"}</dd></div>
+              <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Served by</dt><dd>{isPhp ? "Nginx → OpenLiteSpeed" : isBot ? "systemd service" : isApp(apiKind) ? "Nginx → app port" : "Nginx"}</dd></div>
             </dl>
             {create.error && <div className="mb-3"><ErrorBox error={create.error} /></div>}
             {wpProblem && domain && <p className="mb-3 text-sm text-amber-600">{wpProblem}</p>}

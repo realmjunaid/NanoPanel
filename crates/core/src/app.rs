@@ -99,7 +99,9 @@ impl AppSpec {
         let bad = |m: &str| Err(ValidationError::Other(m.into()));
         match (kind, self.node) {
             (SiteKind::Node, None) => return bad("choose a Node.js version"),
-            (SiteKind::Python | SiteKind::Bot, Some(_)) => return bad("Python apps do not use Node.js"),
+            (SiteKind::Python, Some(_)) => return bad("Python apps do not use Node.js"),
+            // a bot runs on Node.js when a version is set, otherwise Python
+            (SiteKind::Bot, _) => {}
             _ => {}
         }
         for (field, cmd, required) in [
@@ -391,6 +393,11 @@ mod tests {
         assert!(u.contains("WorkingDirectory=/home/np_shop/current"));
         assert!(u.contains("Environment=PORT=20002"));
         assert!(u.contains("NoNewPrivileges=yes"));
+        let mut nb = app();
+        nb.health_path = "/".into();
+        assert!(nb.validate(SiteKind::Bot).is_ok(), "Node.js bot");
+        assert!(AppSpec { node: None, ..app() }.validate(SiteKind::Bot).is_ok(), "Python bot");
+        assert!(app().validate(SiteKind::Python).is_err());
         let bot = render_unit("bot1", SiteKind::Bot, &AppSpec { node: None, ..app() }, Slot::A, &exec, &UnitCtx::default());
         assert!(!bot.contains("PORT="));
         assert!(bot.contains("/home/np_bot1/current/.venv/bin"));

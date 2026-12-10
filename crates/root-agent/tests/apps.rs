@@ -213,6 +213,28 @@ async fn node_deploy_switch_rollback_env_remove() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn node_bot_runs_without_a_port() {
+    let (_d, agent, _host) = setup();
+    let mut spec = node_spec("nbot", 29980, "node bot.js");
+    spec.kind = SiteKind::Bot;
+    spec.domains = vec![];
+    spec.app.as_mut().unwrap().install_cmd = String::new();
+    spec.app.as_mut().unwrap().health_path = "/".into();
+    sites::apply_site(agent.host.as_ref(), &agent.paths, &spec).unwrap();
+    assert!(!agent.paths.nginx_conf_dir.join("np-nbot.conf").exists(), "bots have no web config");
+    let bot = "console.log('node bot online', process.version);\nsetInterval(() => {}, 1000);\n";
+    let up = make_zip(&agent.paths, &[("bot.js", bot)], None);
+    let (r, log) = deploy(&agent, "nbot", up).await;
+    assert_eq!(r.state, ReleaseState::Ok, "{log}");
+    assert!(log.contains("Running after 5 seconds"), "{log}");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let AgentResponse::Logs { text } = handle(AgentCommand::AppLogs { name: "nbot".into(), lines: 50 }, &agent).await else { panic!() };
+    assert!(text.contains("node bot online"), "{text}");
+    let unit = std::fs::read_to_string(agent.paths.systemd_dir.join("np-nbot-a.service")).unwrap();
+    assert!(!unit.contains("PORT=") && unit.contains("NODE_ENV=production"), "{unit}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn python_bot_runs_in_venv() {
     if !std::path::Path::new("/usr/bin/python3").exists() {
         return;

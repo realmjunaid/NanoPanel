@@ -437,6 +437,11 @@ still to do.
 - Security fix found while testing: a MariaDB import ran the dump through `mariadb` as root, so a dump line like `\! command` ran as root. Imports and restores now use `--sandbox`. PostgreSQL imports run as the unprivileged `nobody` user over 127.0.0.1 with the role's own login (password in a file only `nobody` can read) and in one transaction, so a failed import changes nothing. psql has no sandbox switch: only import dumps you trust.
 - Tests: db_api `postgres_databases_connect_to_projects` (real PostgreSQL), MariaDB shell-escape test, e2e phase19.
 
+## v0.2.5 (2026-12-10): Node.js bots
+- New Project > Node.js > "Node.js bot" (discord.js, Telegraf, grammY...): runs as a service like the Python bot, no domain, no port, Node.js version picked like a Node app (downloaded on first deploy if missing). Telegram/Discord label as for Python bots.
+- Still kind `bot`: a bot whose app has a Node version runs on Node.js, otherwise Python (the agent already chose the runtime from `app.node`). Only the validation changed (Python web apps still may not set a Node version). Labels: "Node.js bot" / "Python bot"; icon shows the Node or Python logo.
+- Tests: `node_bot_runs_without_a_port` (real deploy, logs), `node_bot_through_the_api`, validation unit test.
+
 ## v0.2.4 (2026-12-10): bots are labelled Telegram or Discord
 - New Python bot: pick "Bot for" Telegram or Discord. The project icon carries that platform's logo, and lists and headers say "Telegram bot" / "Discord bot". Existing bots can be changed under Settings > Bot platform (bots made before this show plain "Python bot" until chosen).
 - A label only (`sites.bot_platform`, migration 0017; `PUT /api/sites/{name}/bot-platform`); nothing on the server changes.

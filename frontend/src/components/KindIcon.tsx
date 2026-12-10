@@ -25,8 +25,9 @@ const KIND_LOGO: Record<SiteKind, { logo: LogoName; badge?: LogoName }> = {
 };
 
 /** A project's icon. A bot shows its platform (Telegram / Discord) as a badge. */
-export function KindIcon({ kind, platform, className }: { kind: SiteKind; platform?: BotPlatform | null; className?: string }) {
-  const k = kind === "bot" && platform ? { ...KIND_LOGO.bot, badge: platform as LogoName } : KIND_LOGO[kind];
+export function KindIcon({ kind, platform, node, className }: { kind: SiteKind; platform?: BotPlatform | null; node?: boolean; className?: string }) {
+  let k = KIND_LOGO[kind];
+  if (kind === "bot") k = { logo: node ? "nodedotjs" : "python", badge: platform ?? undefined };
   const hex = LOGOS[k.logo].hex;
   return (
     <span className={cn("relative flex size-11 shrink-0 items-center justify-center rounded-xl", className)} style={{ backgroundColor: `${hex}1a` }} data-kind={kind} data-platform={k.badge}>

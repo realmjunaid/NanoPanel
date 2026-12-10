@@ -147,13 +147,18 @@ async fn load(st: &AppState, name: &str) -> ApiResult<(i64, SiteView)> {
         Some(fid) => sqlx::query_as("SELECT name FROM folders WHERE id = ?").bind(fid).fetch_optional(&st.db).await?,
         None => None,
     };
+    let app: Option<AppSpec> = row.app_json.as_deref().map(serde_json::from_str).transpose().map_err(|_| ApiError::internal("bad app in db"))?;
     let view = SiteView {
         linux_user: site::linux_user_for(&row.name),
         home: format!("{}/{}", site::HOME_ROOT, site::linux_user_for(&row.name)),
         display_name: if row.display_name.is_empty() { row.name.clone() } else { row.display_name },
         name: row.name,
         kind,
-        kind_label: kind.label(),
+        kind_label: match (kind, &app) {
+            (SiteKind::Bot, Some(a)) if a.node.is_some() => "Node.js bot",
+            (SiteKind::Bot, _) => "Python bot",
+            _ => kind.label(),
+        },
         bot_platform: if kind == SiteKind::Bot { BotPlatform::parse(&row.bot_platform) } else { None },
         php: parse_php(&row.php_version)?,
         www_redirect: row.www_redirect,
@@ -169,7 +174,7 @@ async fn load(st: &AppState, name: &str) -> ApiResult<(i64, SiteView)> {
         created_at: row.created_at,
         ssl: row.ssl,
         cert_expires_at: row.cert_expires_at,
-        app: row.app_json.as_deref().map(serde_json::from_str).transpose().map_err(|_| ApiError::internal("bad app in db"))?,
+        app,
         limits: match row.limits_json.as_deref() {
             Some(j) => serde_json::from_str(j).map_err(|_| ApiError::internal("bad limits in db"))?,
             None => ResourceLimits::default_for(kind),

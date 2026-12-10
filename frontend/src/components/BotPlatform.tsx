@@ -8,7 +8,8 @@ export const BOT_PLATFORMS: { id: BotPlatform; label: string }[] = [
   { id: "discord", label: "Discord" },
 ];
 
-export const botLabel = (p: BotPlatform | null) => (p === "telegram" ? "Telegram bot" : p === "discord" ? "Discord bot" : "Python bot");
+/** "Telegram bot" / "Discord bot", or `fallback` (the panel's "Node.js bot" / "Python bot") when not chosen. */
+export const botLabel = (p: BotPlatform | null, fallback = "Bot") => (p === "telegram" ? "Telegram bot" : p === "discord" ? "Discord bot" : fallback);
 
 /** Telegram / Discord choice. A label only: the bot runs the same either way. */
 export function BotPlatformPicker({ value, onChange }: { value: BotPlatform | null; onChange: (p: BotPlatform) => void }) {

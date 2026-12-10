@@ -62,7 +62,7 @@ function Overview({ site }: { site: Site }) {
         <CardTitle>Details</CardTitle>
         <dl className="space-y-2 text-sm">
           {[
-            ["Type", site.kind === "bot" ? botLabel(site.bot_platform) : site.kind_label],
+            ["Type", site.kind === "bot" ? botLabel(site.bot_platform, site.kind_label) : site.kind_label],
             ["Primary domain", site.primary_domain],
             ...(site.php ? [["PHP", site.php]] : []),
             ["Served by", site.kind === "static" ? "Nginx" : "Nginx → OpenLiteSpeed"],
@@ -259,7 +259,7 @@ function BotPlatformCard({ site }: { site: Site }) {
   const toast = useToast();
   const save = useMutation({
     mutationFn: (p: BotPlatform) => api.put<Site>(`/sites/${site.name}/bot-platform`, { bot_platform: p }),
-    onSuccess: (s) => { qc.setQueryData(["site", site.name], s); qc.invalidateQueries({ queryKey: ["sites"] }); toast("ok", `Marked as a ${botLabel(s.bot_platform)}.`); },
+    onSuccess: (s) => { qc.setQueryData(["site", site.name], s); qc.invalidateQueries({ queryKey: ["sites"] }); toast("ok", `Marked as a ${botLabel(s.bot_platform, s.kind_label)}.`); },
   });
   return (
     <Card>
@@ -349,10 +349,10 @@ export function ProjectPage({ name }: { name: string }) {
     <>
       <Link to="/projects" className="mb-4 inline-flex min-h-11 items-center gap-1 text-sm text-[var(--muted)]"><ArrowLeft className="size-4" /> Projects</Link>
       <div className="mb-6 flex items-center gap-3">
-        <KindIcon kind={site.kind} platform={site.bot_platform} />
+        <KindIcon kind={site.kind} platform={site.bot_platform} node={!!site.app?.node} />
         <div className="min-w-0">
           <h1 className="truncate text-2xl font-semibold tracking-tight">{site.display_name}</h1>
-          <p className="truncate text-sm text-[var(--muted)]">{site.display_name !== site.name ? `${site.name} · ` : ""}{site.primary_domain ? `${site.primary_domain} · ` : ""}{site.kind === "bot" ? botLabel(site.bot_platform) : site.kind_label}</p>
+          <p className="truncate text-sm text-[var(--muted)]">{site.display_name !== site.name ? `${site.name} · ` : ""}{site.primary_domain ? `${site.primary_domain} · ` : ""}{site.kind === "bot" ? botLabel(site.bot_platform, site.kind_label) : site.kind_label}</p>
         </div>
       </div>
       <StagingBanner site={site} />

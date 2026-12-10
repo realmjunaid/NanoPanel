@@ -19,7 +19,8 @@ pub enum SiteKind {
     Laravel,
     Node,
     Python,
-    /// A Python bot (Discord/Telegram, polling): a service, no web server.
+    /// A bot (Discord/Telegram, polling): a service, no web server. Runs on
+    /// Node.js when its app has a Node version, otherwise Python.
     Bot,
 }
 
@@ -42,7 +43,7 @@ impl SiteKind {
             SiteKind::Laravel => "Laravel",
             SiteKind::Node => "Node.js app",
             SiteKind::Python => "Python web app",
-            SiteKind::Bot => "Python bot",
+            SiteKind::Bot => "Bot",
         }
     }
     /// Document root relative to the site home.
