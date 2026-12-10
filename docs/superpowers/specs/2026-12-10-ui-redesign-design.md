@@ -1,6 +1,6 @@
 # NanoPanel UI redesign — design
 
-Date: 2026-12-10. Status: draft, waiting for the owner's approval.
+Date: 2026-12-10. Status: draft v2 (soft service colours added), waiting for the owner's approval.
 
 ## Intent
 
@@ -54,7 +54,18 @@ Everything in the panel works; it looks basic. The owner wants it to look premiu
 - **Light:** bg `#ffffff`, sidebar `#fafafa`, card `#ffffff`, border `#e8e8ec`, text `#18181b`, muted `#71717a`, hover `#f4f4f5`, active `#ececef`.
 - **Dark:** bg `#0a0a0b`, sidebar `#0d0d0f`, card `#111113`, border `#232327`, text `#ededef`, muted `#8b8b94`, hover `#18181b`, active `#1f1f23`.
 - **Status colours:** ok green, warn amber, danger red, info blue, as muted tones with soft tinted backgrounds.
-- **Accent:** the primary button is foreground-on-background (black in light, white in dark). The single brand accent (focus ring, links, selection) is a calm blue, replacing indigo.
+- **Accent:** a calm blue (light `#2563eb`, dark `#3b82f6`), replacing indigo. It is used for the primary button, active nav item, focus ring, links and selection.
+- **Soft brand tints (owner's request, sample `refined-color.html`):** not only black and white. Each project type and service carries its own colour as a light tint (about 11–18% background, full-colour text or icon) on:
+  - logo tiles;
+  - type tags;
+  - service tiles;
+  - hover borders.
+- **Brand colours:** WordPress `#21759B`, Laravel `#FF2D20`, Node.js `#5FA04E`, Python `#3776AB`, Telegram `#26A5E4`, Discord `#5865F2`, Nginx `#009639`, MariaDB teal `#0f766e`, PostgreSQL `#4169E1`, Redis `#FF4438`, PHP `#777BB4`, OpenLiteSpeed and fail2ban from their logos.
+- **Metrics have their own colours:** CPU blue, memory violet, disk teal, network orange. The colours are reused in charts.
+- **Tints stay soft:**
+  - no full-strength fills behind text;
+  - no gradients;
+  - tints are a bit stronger in dark mode so they remain visible.
 
 ### Shape and type
 
