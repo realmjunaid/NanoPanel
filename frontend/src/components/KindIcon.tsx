@@ -1,6 +1,7 @@
 import type { BotPlatform, SiteKind } from "../lib/api";
 import { cn } from "../lib/utils";
 import { LOGOS, type LogoName } from "./logos";
+import { kindColor } from "../lib/brand";
 
 /** A brand logo as an inline SVG (no network request, CSP-safe). */
 export function Logo({ name, className, title }: { name: LogoName; className?: string; title?: string }) {
@@ -24,17 +25,17 @@ const KIND_LOGO: Record<SiteKind, { logo: LogoName; badge?: LogoName }> = {
   bot: { logo: "python" },
 };
 
-/** A project's icon. A bot shows its platform (Telegram / Discord) as a badge. */
+/** A project's icon: its logo on a soft tile of its brand colour. A bot shows its platform (Telegram / Discord) as a badge. */
 export function KindIcon({ kind, platform, node, className }: { kind: SiteKind; platform?: BotPlatform | null; node?: boolean; className?: string }) {
   let k = KIND_LOGO[kind];
   if (kind === "bot") k = { logo: node ? "nodedotjs" : "python", badge: platform ?? undefined };
-  const hex = LOGOS[k.logo].hex;
+  const color = kindColor(kind, node, platform);
   return (
-    <span className={cn("relative flex size-11 shrink-0 items-center justify-center rounded-xl", className)} style={{ backgroundColor: `${hex}1a` }} data-kind={kind} data-platform={k.badge}>
-      <Logo name={k.logo} className="size-6" />
+    <span className={cn("np-tint relative flex size-10 shrink-0 items-center justify-center rounded-[var(--r-card)]", className)} style={{ "--c": color } as React.CSSProperties} data-kind={kind} data-platform={k.badge}>
+      <Logo name={k.logo} className="size-5" />
       {k.badge && (
-        <span className="absolute -bottom-1 -right-1 flex size-5 items-center justify-center rounded-full bg-[var(--card,white)] ring-2 ring-[var(--card,white)]">
-          <Logo name={k.badge} className="size-4" />
+        <span className="absolute -bottom-1 -right-1 flex size-[18px] items-center justify-center rounded-full bg-[var(--card)] ring-2 ring-[var(--card)]">
+          <Logo name={k.badge} className="size-3.5" />
         </span>
       )}
     </span>
