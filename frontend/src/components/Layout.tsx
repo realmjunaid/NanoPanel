@@ -1,12 +1,13 @@
 import { Link, Outlet, useRouterState } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Activity, Archive, Boxes, ChevronRight, Database, FolderGit2, Home, LogOut, Moon, ServerCog, Settings, Shield, Sun, Monitor } from "lucide-react";
+import { Activity, Archive, Boxes, ChevronRight, Search, Database, FolderGit2, Home, LogOut, Moon, ServerCog, Settings, Shield, Sun, Monitor } from "lucide-react";
 import { NewProjectLink } from "../pages/Projects";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api, type Me, type ServicesResp, type Site } from "../lib/api";
 import { getTheme, setTheme, type Theme } from "../lib/theme";
 import { cn } from "../lib/utils";
 import { Logo } from "./Logo";
+import { CommandPalette, useCommandShortcut } from "./CommandPalette";
 
 // Only pages that exist are listed (no dead links). New sections are added as each phase ships.
 export const NAV = [
@@ -96,6 +97,12 @@ export function Layout({ me }: { me: Me }) {
   });
   const active = (to: string) => (to === "/" ? path === "/" : path.startsWith(to));
 
+  const [palette, setPalette] = useState(false);
+  const openPalette = useCallback(() => setPalette(true), []);
+  const closePalette = useCallback(() => setPalette(false), []);
+  useCommandShortcut(openPalette);
+  const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
+
   const navLink = (to: string, label: string, Icon: typeof Home) => (
     <Link
       key={to}
@@ -118,6 +125,12 @@ export function Layout({ me }: { me: Me }) {
           <Logo className="size-6" />
           <span className="text-[15px] font-semibold tracking-[-0.01em]">{me.product}</span>
         </div>
+        <button type="button" onClick={openPalette} aria-label="Search"
+          className="mb-4 flex min-h-8 items-center gap-2 rounded-[var(--r-ctl)] border border-[var(--border)] bg-[var(--card)] px-2.5 text-[13px] text-[var(--muted)] shadow-[0_1px_2px_rgb(0_0_0/0.03)] transition-colors hover:text-[var(--fg)]">
+          <Search className="size-3.5" aria-hidden />
+          <span className="flex-1 text-left">Search</span>
+          <kbd className="rounded-[4px] border border-[var(--border)] px-1 text-[10px]">{mac ? "⌘K" : "Ctrl K"}</kbd>
+        </button>
         <nav className="flex flex-1 flex-col gap-0.5 overflow-y-auto" aria-label="Main">
           {NAV.filter((n) => n.group === "main").map(({ to, label, icon }) => navLink(to, label, icon))}
           <p className="px-2.5 pt-5 pb-1.5 text-[11px] font-medium text-[var(--muted)]">Server</p>
@@ -156,6 +169,9 @@ export function Layout({ me }: { me: Me }) {
           </div>
           <div className="flex items-center">
             <HealthPill />
+            <button type="button" aria-label="Search" onClick={openPalette} className="flex size-[var(--ctl-h)] items-center justify-center rounded-[var(--r-ctl)] text-[var(--muted)]">
+              <Search className="size-4" />
+            </button>
             <ThemeToggle />
             <button aria-label="Sign out" onClick={() => logout.mutate()} className="flex size-[var(--ctl-h)] items-center justify-center rounded-[var(--r-ctl)] text-[var(--muted)]">
               <LogOut className="size-4" />
@@ -168,6 +184,8 @@ export function Layout({ me }: { me: Me }) {
             <Outlet />
           </div>
         </main>
+
+        <CommandPalette open={palette} onClose={closePalette} />
 
         {/* mobile bottom bar */}
         <nav
