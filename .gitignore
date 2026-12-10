@@ -11,3 +11,4 @@
 *.db-*
 /dev-data
 /dist
+.superpowers/
