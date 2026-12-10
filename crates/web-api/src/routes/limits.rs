@@ -196,6 +196,7 @@ mod tests {
             name: "shop".into(),
             kind: nanopanel_core::site::SiteKind::Node,
             kind_label: "Node.js app",
+            bot_platform: None,
             php: None,
             www_redirect: false,
             upload_mb: 64,

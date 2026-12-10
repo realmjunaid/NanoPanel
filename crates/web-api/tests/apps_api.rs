@@ -212,6 +212,29 @@ async fn bots_have_no_domains() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn bot_platform_is_set_at_create_and_changeable() {
+    let t = T::new().await;
+    let (s, v) = t.call("POST", "/api/sites", Some(json!({"name": "dcbot", "kind": "bot", "bot_platform": "discord", "app": {"start_cmd": "python bot.py"}}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["bot_platform"], "discord");
+    let (s, v) = t.call("PUT", "/api/sites/dcbot/bot-platform", Some(json!({"bot_platform": "telegram"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["bot_platform"], "telegram");
+    let (_, v) = t.call("GET", "/api/sites/dcbot", None).await;
+    assert_eq!(v["bot_platform"], "telegram");
+    // not chosen (older bots) shows as null
+    let (s, v) = t.call("PUT", "/api/sites/dcbot/bot-platform", Some(json!({"bot_platform": null}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(v["bot_platform"].is_null());
+    let (s, _) = t.call("PUT", "/api/sites/dcbot/bot-platform", Some(json!({"bot_platform": "slack"}))).await;
+    assert!(s.is_client_error());
+    // only bots have one
+    t.call("POST", "/api/sites", Some(json!({"name": "blog", "kind": "static", "domain": "blog.example.com"}))).await;
+    let (s, _) = t.call("PUT", "/api/sites/blog/bot-platform", Some(json!({"bot_platform": "discord"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn ram_guard_and_limits() {
     // pretend a 1 GB server: 256 MB reserve, 768 MB for apps
     let t = T::new_with(|c| c.ram_mb_override = Some(1024)).await;

@@ -2,9 +2,10 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { ArrowLeft, Archive, CheckCircle2, Download, Globe, Lock, LockOpen, RefreshCw, Star, Trash2, XCircle } from "lucide-react";
-import { api, isApp, type Backup, type DnsResp, type Folder, type PhpVersion, type Site, type SslView, type WebStackResp } from "../lib/api";
+import { api, isApp, type Backup, type BotPlatform, type DnsResp, type Folder, type PhpVersion, type Site, type SslView, type WebStackResp } from "../lib/api";
 import { Badge, Button, Card, CardTitle, ConfirmDialog, EmptyState, ErrorBox, Field, Input, Select, Skeleton, Toggle, useToast } from "../components/ui";
 import { KindIcon } from "../components/KindIcon";
+import { BotPlatformPicker, botLabel } from "../components/BotPlatform";
 import { DnsRecordsButton } from "../components/DnsRecords";
 import { cn, formatBytes, formatTime, timeAgo } from "../lib/utils";
 import { AppOverview, AppSettings, Deploy, Environment } from "./AppTabs";
@@ -61,7 +62,7 @@ function Overview({ site }: { site: Site }) {
         <CardTitle>Details</CardTitle>
         <dl className="space-y-2 text-sm">
           {[
-            ["Type", site.kind_label],
+            ["Type", site.kind === "bot" ? botLabel(site.bot_platform) : site.kind_label],
             ["Primary domain", site.primary_domain],
             ...(site.php ? [["PHP", site.php]] : []),
             ["Served by", site.kind === "static" ? "Nginx" : "Nginx → OpenLiteSpeed"],
@@ -253,6 +254,23 @@ function TitleCard({ site }: { site: Site }) {
   );
 }
 
+function BotPlatformCard({ site }: { site: Site }) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  const save = useMutation({
+    mutationFn: (p: BotPlatform) => api.put<Site>(`/sites/${site.name}/bot-platform`, { bot_platform: p }),
+    onSuccess: (s) => { qc.setQueryData(["site", site.name], s); qc.invalidateQueries({ queryKey: ["sites"] }); toast("ok", `Marked as a ${botLabel(s.bot_platform)}.`); },
+  });
+  return (
+    <Card>
+      <CardTitle>Bot platform</CardTitle>
+      <p className="mb-3 text-sm text-[var(--muted)]">Which app this bot is for. It only sets the icon and label; the bot keeps running the same way.</p>
+      <BotPlatformPicker value={site.bot_platform} onChange={(p) => p !== site.bot_platform && save.mutate(p)} />
+      {save.error && <div className="mt-3"><ErrorBox error={save.error} /></div>}
+    </Card>
+  );
+}
+
 function Settings({ site }: { site: Site }) {
   const qc = useQueryClient();
   const toast = useToast();
@@ -275,6 +293,7 @@ function Settings({ site }: { site: Site }) {
   return (
     <div className="grid gap-6 lg:grid-cols-2">
       <TitleCard site={site} />
+      {site.kind === "bot" && <BotPlatformCard site={site} />}
       {site.app && <AppSettings site={site} />}
       {site.kind !== "bot" && <Card>
         <CardTitle>Settings</CardTitle>
@@ -330,10 +349,10 @@ export function ProjectPage({ name }: { name: string }) {
     <>
       <Link to="/projects" className="mb-4 inline-flex min-h-11 items-center gap-1 text-sm text-[var(--muted)]"><ArrowLeft className="size-4" /> Projects</Link>
       <div className="mb-6 flex items-center gap-3">
-        <KindIcon kind={site.kind} />
+        <KindIcon kind={site.kind} platform={site.bot_platform} />
         <div className="min-w-0">
           <h1 className="truncate text-2xl font-semibold tracking-tight">{site.display_name}</h1>
-          <p className="truncate text-sm text-[var(--muted)]">{site.display_name !== site.name ? `${site.name} · ` : ""}{site.primary_domain ? `${site.primary_domain} · ` : ""}{site.kind_label}</p>
+          <p className="truncate text-sm text-[var(--muted)]">{site.display_name !== site.name ? `${site.name} · ` : ""}{site.primary_domain ? `${site.primary_domain} · ` : ""}{site.kind === "bot" ? botLabel(site.bot_platform) : site.kind_label}</p>
         </div>
       </div>
       <StagingBanner site={site} />

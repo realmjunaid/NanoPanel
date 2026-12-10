@@ -24,6 +24,8 @@ pub struct SiteView {
     pub display_name: String,
     pub kind: SiteKind,
     pub kind_label: &'static str,
+    /// For a bot: the chat platform it is for (a label only).
+    pub bot_platform: Option<BotPlatform>,
     pub php: Option<PhpVersion>,
     pub www_redirect: bool,
     pub upload_mb: u32,
@@ -48,6 +50,31 @@ pub struct SiteView {
     pub limits: ResourceLimits,
 }
 
+/// The chat platform a bot is for. Only shown in the panel (an icon); the
+/// server runs every bot the same way.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum BotPlatform {
+    Telegram,
+    Discord,
+}
+
+impl BotPlatform {
+    fn as_str(self) -> &'static str {
+        match self {
+            BotPlatform::Telegram => "telegram",
+            BotPlatform::Discord => "discord",
+        }
+    }
+    fn parse(s: &str) -> Option<Self> {
+        match s {
+            "telegram" => Some(BotPlatform::Telegram),
+            "discord" => Some(BotPlatform::Discord),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Serialize, Clone)]
 pub struct DomainView {
     pub domain: String,
@@ -60,6 +87,7 @@ struct SiteRow {
     name: String,
     display_name: String,
     kind: String,
+    bot_platform: String,
     php_version: Option<String>,
     www_redirect: bool,
     upload_mb: i64,
@@ -100,7 +128,7 @@ pub(crate) fn spec_pub(v: &SiteView) -> SiteSpec {
 
 async fn load(st: &AppState, name: &str) -> ApiResult<(i64, SiteView)> {
     site::site_name(name).map_err(|_| ApiError::not_found())?;
-    let row: SiteRow = sqlx::query_as("SELECT id, name, display_name, kind, php_version, www_redirect, upload_mb, max_exec_secs, php_memory_mb, redis_enc, staging_of, folder_id, created_at, ssl, cert_expires_at, app_json, limits_json FROM sites WHERE name = ?")
+    let row: SiteRow = sqlx::query_as("SELECT id, name, display_name, kind, bot_platform, php_version, www_redirect, upload_mb, max_exec_secs, php_memory_mb, redis_enc, staging_of, folder_id, created_at, ssl, cert_expires_at, app_json, limits_json FROM sites WHERE name = ?")
         .bind(name)
         .fetch_optional(&st.db)
         .await?
@@ -126,6 +154,7 @@ async fn load(st: &AppState, name: &str) -> ApiResult<(i64, SiteView)> {
         name: row.name,
         kind,
         kind_label: kind.label(),
+        bot_platform: if kind == SiteKind::Bot { BotPlatform::parse(&row.bot_platform) } else { None },
         php: parse_php(&row.php_version)?,
         www_redirect: row.www_redirect,
         upload_mb: row.upload_mb as u32,
@@ -211,6 +240,9 @@ pub struct CreateReq {
     #[serde(default)]
     pub display_name: Option<String>,
     pub kind: SiteKind,
+    /// For a bot: Telegram or Discord (a label only).
+    #[serde(default)]
+    pub bot_platform: Option<BotPlatform>,
     #[serde(default)]
     pub domain: String,
     #[serde(default = "yes")]
@@ -330,10 +362,11 @@ pub async fn create(State(st): State<AppState>, user: AuthUser, Json(req): Json<
 
     let t = now();
     let mut tx = st.db.begin().await?;
-    let id = sqlx::query("INSERT INTO sites (name, display_name, kind, php_version, www_redirect, upload_mb, max_exec_secs, created_at, updated_at, app_json, limits_json, folder_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+    let id = sqlx::query("INSERT INTO sites (name, display_name, kind, bot_platform, php_version, www_redirect, upload_mb, max_exec_secs, created_at, updated_at, app_json, limits_json, folder_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)")
         .bind(&spec.name)
         .bind(&display_name)
         .bind(kind_str(spec.kind))
+        .bind(if spec.kind == SiteKind::Bot { req.bot_platform.map(BotPlatform::as_str).unwrap_or("") } else { "" })
         .bind(php_str(spec.php))
         .bind(spec.www_redirect)
         .bind(spec.upload_mb as i64)
@@ -387,6 +420,24 @@ pub async fn set_title(State(st): State<AppState>, user: AuthUser, Path(name): P
     site::display_name(&title)?;
     sqlx::query("UPDATE sites SET display_name = ?, updated_at = ? WHERE id = ?").bind(&title).bind(now()).bind(id).execute(&st.db).await?;
     audit::record(&st.db, Entry { actor: &user.username, action: "site.rename", target: &name, ip: &user.ip, ok: true, detail: &title }).await;
+    Ok(Json(load(&st, &name).await?.1))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BotPlatformReq {
+    pub bot_platform: Option<BotPlatform>,
+}
+
+/// Change which platform a bot is labelled as. Nothing on the server changes.
+pub async fn set_bot_platform(State(st): State<AppState>, user: AuthUser, Path(name): Path<String>, Json(req): Json<BotPlatformReq>) -> ApiResult<Json<SiteView>> {
+    let (id, v) = load(&st, &name).await?;
+    if v.kind != SiteKind::Bot {
+        return Err(ApiError::bad_request("only a bot has a platform"));
+    }
+    let p = req.bot_platform.map(BotPlatform::as_str).unwrap_or("");
+    sqlx::query("UPDATE sites SET bot_platform = ?, updated_at = ? WHERE id = ?").bind(p).bind(now()).bind(id).execute(&st.db).await?;
+    audit::record(&st.db, Entry { actor: &user.username, action: "site.bot_platform", target: &name, ip: &user.ip, ok: true, detail: p }).await;
     Ok(Json(load(&st, &name).await?.1))
 }
 

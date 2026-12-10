@@ -437,6 +437,11 @@ still to do.
 - Security fix found while testing: a MariaDB import ran the dump through `mariadb` as root, so a dump line like `\! command` ran as root. Imports and restores now use `--sandbox`. PostgreSQL imports run as the unprivileged `nobody` user over 127.0.0.1 with the role's own login (password in a file only `nobody` can read) and in one transaction, so a failed import changes nothing. psql has no sandbox switch: only import dumps you trust.
 - Tests: db_api `postgres_databases_connect_to_projects` (real PostgreSQL), MariaDB shell-escape test, e2e phase19.
 
+## v0.2.4 (2026-12-10): bots are labelled Telegram or Discord
+- New Python bot: pick "Bot for" Telegram or Discord. The project icon carries that platform's logo, and lists and headers say "Telegram bot" / "Discord bot". Existing bots can be changed under Settings > Bot platform (bots made before this show plain "Python bot" until chosen).
+- A label only (`sites.bot_platform`, migration 0017; `PUT /api/sites/{name}/bot-platform`); nothing on the server changes.
+- Test: `bot_platform_is_set_at_create_and_changeable`; e2e phase4 picks Discord.
+
 ## v0.2.3 (2026-12-10): config files other services read were root-only
 - Found on the real VPS: PostgreSQL would not start ("could not open configuration file .../conf.d/90-nanopanel.conf: Permission denied") and Redis failed after Set up. The agent runs with UMask=0077, and both of its file writers asked for the mode only when creating the file, so 0644/0640 became 0600 root. Files read by postgres, redis, mysql or PHP as the site user (Laravel helper) could not be read.
 - Both writers now set the exact mode with fchmod after creating the file. On agent start, managed config files (PostgreSQL, MariaDB, Redis, Laravel helper, fail2ban, sysctl, journald, apt, logrotate) get back the read bits they were meant to have, and PostgreSQL, Redis and MariaDB are (re)started when one of theirs was repaired.

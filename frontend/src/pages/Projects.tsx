@@ -6,6 +6,7 @@ import { api, type Folder, type Site } from "../lib/api";
 import { Badge, Button, Card, Dialog, EmptyState, ErrorBox, Field, Input, Skeleton, useToast } from "../components/ui";
 import { PageHeader } from "../components/Layout";
 import { KindIcon } from "../components/KindIcon";
+import { botLabel } from "../components/BotPlatform";
 import { timeAgo } from "../lib/utils";
 
 export function NewProjectLink({ className = "", folder }: { className?: string; folder?: string }) {
@@ -21,14 +22,14 @@ function SiteCard({ s }: { s: Site }) {
     <Link to="/projects/$name" params={{ name: s.name }} className="block">
       <Card className="transition hover:border-accent/50 hover:shadow-md">
         <div className="flex items-start gap-3">
-          <KindIcon kind={s.kind} />
+          <KindIcon kind={s.kind} platform={s.bot_platform} />
           <div className="min-w-0 flex-1">
             <p className="truncate font-semibold">{s.display_name}{s.display_name !== s.name && <span className="ml-2 font-mono text-xs font-normal text-[var(--muted)]">{s.name}</span>}</p>
             <p className="flex items-center gap-1 truncate text-sm text-[var(--muted)]"><Globe className="size-3.5" />{s.primary_domain || "no domain (background service)"}</p>
           </div>
         </div>
         <div className="mt-4 flex flex-wrap items-center gap-2">
-          <Badge>{s.kind_label}</Badge>
+          <Badge>{s.kind === "bot" ? botLabel(s.bot_platform) : s.kind_label}</Badge>
           {s.php && <Badge>PHP {s.php}</Badge>}
           {s.kind === "bot" ? null : s.ssl ? <Badge tone="green">HTTPS</Badge> : <Badge tone="amber">HTTP</Badge>}
           <span className="ml-auto text-xs text-[var(--muted)]">created {timeAgo(s.created_at)}</span>

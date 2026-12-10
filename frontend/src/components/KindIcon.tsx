@@ -1,4 +1,4 @@
-import type { SiteKind } from "../lib/api";
+import type { BotPlatform, SiteKind } from "../lib/api";
 import { cn } from "../lib/utils";
 import { LOGOS, type LogoName } from "./logos";
 
@@ -21,14 +21,15 @@ const KIND_LOGO: Record<SiteKind, { logo: LogoName; badge?: LogoName }> = {
   static: { logo: "html5" },
   node: { logo: "nodedotjs" },
   python: { logo: "python" },
-  bot: { logo: "python", badge: "telegram" },
+  bot: { logo: "python" },
 };
 
-export function KindIcon({ kind, className }: { kind: SiteKind; className?: string }) {
-  const k = KIND_LOGO[kind];
+/** A project's icon. A bot shows its platform (Telegram / Discord) as a badge. */
+export function KindIcon({ kind, platform, className }: { kind: SiteKind; platform?: BotPlatform | null; className?: string }) {
+  const k = kind === "bot" && platform ? { ...KIND_LOGO.bot, badge: platform as LogoName } : KIND_LOGO[kind];
   const hex = LOGOS[k.logo].hex;
   return (
-    <span className={cn("relative flex size-11 shrink-0 items-center justify-center rounded-xl", className)} style={{ backgroundColor: `${hex}1a` }} data-kind={kind}>
+    <span className={cn("relative flex size-11 shrink-0 items-center justify-center rounded-xl", className)} style={{ backgroundColor: `${hex}1a` }} data-kind={kind} data-platform={k.badge}>
       <Logo name={k.logo} className="size-6" />
       {k.badge && (
         <span className="absolute -bottom-1 -right-1 flex size-5 items-center justify-center rounded-full bg-[var(--card,white)] ring-2 ring-[var(--card,white)]">

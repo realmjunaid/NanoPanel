@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Circle, Eye, EyeOff, Loader2, Play, RefreshCw, Rocket, RotateCcw, Square, Upload, XCircle } from "lucide-react";
 import { api, upload, type AppRunState, type DeployProgress, type EnvVar, type NodeVersion, type ReleaseInfo, type Site } from "../lib/api";
 import { Badge, Button, Card, CardTitle, ConfirmDialog, EmptyState, ErrorBox, Field, Input, Select, Skeleton, useToast } from "../components/ui";
+import { botLabel } from "../components/BotPlatform";
 import { cn, formatBytes, formatTime, timeAgo } from "../lib/utils";
 import { GithubDeploy } from "./GitHub";
 
@@ -78,7 +79,7 @@ export function AppOverview({ site, onDeploy }: { site: Site; onDeploy: () => vo
         <CardTitle>Details</CardTitle>
         <dl className="space-y-2 text-sm">
           {[
-            ["Type", site.kind_label],
+            ["Type", site.kind === "bot" ? botLabel(site.bot_platform) : site.kind_label],
             ...(site.primary_domain ? [["Primary domain", site.primary_domain]] : []),
             ["Runtime", app.node ? `Node.js ${app.node}` : "Python 3 (venv)"],
             ["Start", app.start_cmd],

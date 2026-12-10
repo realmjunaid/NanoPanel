@@ -2,10 +2,11 @@ import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { Check, CheckCircle2, Copy, ExternalLink, Info, LogIn, Rocket } from "lucide-react";
-import { api, isApp, type DbServer, type Folder, type NodeVersion, type PhpVersion, type Site, type SiteKind, type WebStackResp } from "../lib/api";
+import { api, isApp, type BotPlatform, type DbServer, type Folder, type NodeVersion, type PhpVersion, type Site, type SiteKind, type WebStackResp } from "../lib/api";
 import { Button, Card, CardTitle, ErrorBox, Field, Input, Select, Skeleton, Toggle, useToast } from "../components/ui";
 import { PageHeader } from "../components/Layout";
 import { KindIcon } from "../components/KindIcon";
+import { BotPlatformPicker, botLabel } from "../components/BotPlatform";
 import { DnsRecordsButton } from "../components/DnsRecords";
 import { cn, genPassword } from "../lib/utils";
 import { useWpLogin } from "../lib/wpLogin";
@@ -105,6 +106,7 @@ export function NewProjectPage() {
   const chosenPhp = (php || phpVersions[phpVersions.length - 1] || "") as PhpVersion | "";
   const isPhp = kind === "wordpress" || kind === "laravel";
   const isBot = kind === "bot";
+  const [platform, setPlatform] = useState<BotPlatform>("telegram");
   const phpBlocked = isPhp && !!stack && (!stack.openlitespeed || phpVersions.length === 0);
   // what the owner types ("My Telegram Bot"), and the short path name made from it
   const effTitle = nameTouched || isBot ? name : titleFromDomain(domain);
@@ -121,7 +123,7 @@ export function NewProjectPage() {
     mutationFn: async () => {
       setStep("Creating the project");
       const site = await api.post<Site>("/sites", {
-        name: effName, display_name: effTitle.trim() || effName, kind, domain: isBot ? "" : domain.trim(), www_redirect: www && !isBot, php: isPhp ? chosenPhp : null,
+        name: effName, display_name: effTitle.trim() || effName, kind, bot_platform: isBot ? platform : null, domain: isBot ? "" : domain.trim(), www_redirect: www && !isBot, php: isPhp ? chosenPhp : null,
         app: isApp(kind) && app ? { node: kind === "node" ? node : null, install_cmd: app.install, build_cmd: app.build, start_cmd: app.start, health_path: app.health || "/" } : null,
         folder: folder || null,
       });
@@ -176,7 +178,7 @@ export function NewProjectPage() {
                 <button key={k} type="button" role="radio" aria-checked={kind === k} onClick={() => setKind(k)}
                   className={cn("flex items-start gap-3 rounded-2xl border p-4 text-left transition",
                     kind === k ? "border-accent ring-2 ring-accent/20" : "border-[var(--border)] hover:border-accent/40")}>
-                  <KindIcon kind={k} />
+                  <KindIcon kind={k} platform={k === "bot" ? platform : null} />
                   <div className="flex-1">
                     <p className="font-medium">{INFO[k].title}</p>
                     <p className="text-sm text-[var(--muted)]">{INFO[k].text}</p>
@@ -271,8 +273,12 @@ export function NewProjectPage() {
             <CardTitle>{isBot ? "Name" : "Domain"}</CardTitle>
             {isBot ? (
               <>
+                <div className="mb-4 space-y-2">
+                  <p className="text-sm font-medium">Bot for</p>
+                  <BotPlatformPicker value={platform} onChange={setPlatform} />
+                </div>
                 <Field label="Project name" htmlFor="pname" help="Type it any way you like, with spaces.">
-                  <Input id="pname" value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" required placeholder="My Telegram Bot" maxLength={60} />
+                  <Input id="pname" value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" required placeholder={platform === "discord" ? "My Discord Bot" : "My Telegram Bot"} maxLength={60} />
                 </Field>
                 <PathName ident={effName} edit={identEdit} setEdit={(v) => { setIdentEdit(v); if (v) setIdent(effName); }} setIdent={setIdent} problem={nameProblem} />
               </>
@@ -302,7 +308,7 @@ export function NewProjectPage() {
           <Card>
             <CardTitle>Summary</CardTitle>
             <dl className="mb-4 space-y-2 text-sm" data-testid="summary">
-              <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Type</dt><dd>{INFO[kind].title}</dd></div>
+              <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Type</dt><dd>{isBot ? botLabel(platform) : INFO[kind].title}</dd></div>
               {!isBot && <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Domain</dt><dd className="truncate">{domain || "-"}</dd></div>}
               {kind === "node" && <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Node.js</dt><dd>{node}</dd></div>}
               <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Name</dt><dd className="truncate">{effTitle || "-"}</dd></div>

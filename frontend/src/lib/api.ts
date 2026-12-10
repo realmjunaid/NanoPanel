@@ -102,8 +102,9 @@ export interface AppRunState { state: ServiceState; release: string | null; port
 export interface EnvVar { key: string; value: string }
 export type PhpVersion = "7.4" | "8.0" | "8.1" | "8.2" | "8.3" | "8.4";
 export interface DomainView { domain: string; primary: boolean }
+export type BotPlatform = "telegram" | "discord";
 export interface Site {
-  name: string; display_name: string; kind: SiteKind; kind_label: string; php: PhpVersion | null; www_redirect: boolean;
+  name: string; display_name: string; kind: SiteKind; kind_label: string; bot_platform: BotPlatform | null; php: PhpVersion | null; www_redirect: boolean;
   upload_mb: number; max_exec_secs: number; php_memory_mb: number; redis: boolean; staging_of: string | null; stagings: string[]; folder: string | null;
   primary_domain: string; domains: DomainView[];
   linux_user: string; home: string; created_at: number; ssl: boolean; cert_expires_at: number | null;

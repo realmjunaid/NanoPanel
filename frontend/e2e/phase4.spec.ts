@@ -111,11 +111,13 @@ test("apps: node deploy, env, redeploy, rollback, logs, bot", async ({ page }, i
   await page.getByRole("tab", { name: "Python" }).click();
   await page.getByRole("radio", { name: /Python bot/ }).click();
   await expect(page.getByLabel("Domain", { exact: true })).toHaveCount(0);
+  await page.getByTestId("bot-discord").click();
   await page.getByLabel("Project name").fill("tgbot");
   await page.getByLabel("Install command").fill("");
   await page.getByRole("button", { name: "Create project" }).click();
   await expect(page.getByRole("heading", { name: "tgbot" })).toBeVisible();
   await expect(page.getByRole("tab", { name: "Domains" })).toHaveCount(0);
+  await expect(page.getByText("Discord bot").first()).toBeVisible();
   await page.getByRole("tab", { name: "Deploy" }).click();
   await page.getByTestId("zip-input").setInputFiles(makeZip("bot.zip", { "bot.py": "import time\nprint('bot online', flush=True)\nwhile True:\n    time.sleep(1)\n" }));
   await page.getByRole("button", { name: "Deploy", exact: true }).click();
