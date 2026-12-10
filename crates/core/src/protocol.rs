@@ -175,6 +175,8 @@ pub enum AgentCommand {
     ListReleases { name: String },
     /// Switch back to an earlier good release.
     Rollback { name: String, release: String },
+    /// Delete a kept release that is not live (its files and log, for good).
+    DeleteRelease { name: String, release: String },
     AppControl { name: String, action: AppAction },
     AppStatus { name: String },
     AppLogs { name: String, lines: u32 },
@@ -422,7 +424,7 @@ impl AgentCommand {
             | AgentCommand::PanelCertStatus => 15,
             AgentCommand::DeployStatus { .. } | AgentCommand::ListReleases { .. } | AgentCommand::AppStatus { .. }
             | AgentCommand::AppLogs { .. } | AgentCommand::GetEnv { .. } | AgentCommand::Deploy { .. } => 30,
-            AgentCommand::AppControl { .. } | AgentCommand::SetEnv { .. } | AgentCommand::Rollback { .. } => 180,
+            AgentCommand::AppControl { .. } | AgentCommand::SetEnv { .. } | AgentCommand::Rollback { .. } | AgentCommand::DeleteRelease { .. } => 180,
             AgentCommand::ResourceUsage { .. } | AgentCommand::MetricsSample => 120,
             AgentCommand::DbServerStatus | AgentCommand::ListDatabases { .. } | AgentCommand::DbTables { .. } | AgentCommand::PgServerStatus | AgentCommand::PgList | AgentCommand::PgTables { .. } => 30,
             AgentCommand::CreateDatabase { .. } | AgentCommand::SetDbPassword { .. } | AgentCommand::PgCreate { .. } | AgentCommand::PgSetPassword { .. } => 60,

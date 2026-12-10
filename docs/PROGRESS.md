@@ -437,6 +437,11 @@ still to do.
 - Security fix found while testing: a MariaDB import ran the dump through `mariadb` as root, so a dump line like `\! command` ran as root. Imports and restores now use `--sandbox`. PostgreSQL imports run as the unprivileged `nobody` user over 127.0.0.1 with the role's own login (password in a file only `nobody` can read) and in one transaction, so a failed import changes nothing. psql has no sandbox switch: only import dumps you trust.
 - Tests: db_api `postgres_databases_connect_to_projects` (real PostgreSQL), MariaDB shell-escape test, e2e phase19.
 
+## v0.2.6 (2026-12-10): delete old deploys by hand
+- Deploy tab > Releases: a delete button next to every release that is not live or deploying (asks to type the project name). Removes that release folder and its deploy log from the server for good; data/, .env and the database are not touched. The live release is refused, and so is a delete while a deploy runs (it holds the per-app deploy lock).
+- "Roll back" is now called "Restore" (same action).
+- Agent `DeleteRelease`, `DELETE /api/sites/{name}/releases/{release}`, audit `app.release.delete`. Tests in `node_deploy_switch_rollback_env_remove` (live refused, old good and failed deleted, deleted cannot be restored, bad id refused, live app keeps answering).
+
 ## v0.2.5 (2026-12-10): Node.js bots
 - New Project > Node.js > "Node.js bot" (discord.js, Telegraf, grammY...): runs as a service like the Python bot, no domain, no port, Node.js version picked like a Node app (downloaded on first deploy if missing). Telegram/Discord label as for Python bots.
 - Still kind `bot`: a bot whose app has a Node version runs on Node.js, otherwise Python (the agent already chose the runtime from `app.node`). Only the validation changed (Python web apps still may not set a Node version). Labels: "Node.js bot" / "Python bot"; icon shows the Node or Python logo.

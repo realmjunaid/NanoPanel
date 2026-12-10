@@ -2,7 +2,7 @@
 // deploy (zip upload, live steps, releases, rollback), env vars, logs, settings.
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, Circle, Eye, EyeOff, Loader2, Play, RefreshCw, Rocket, RotateCcw, Square, Upload, XCircle } from "lucide-react";
+import { CheckCircle2, Circle, Eye, EyeOff, Loader2, Play, RefreshCw, Rocket, RotateCcw, Square, Trash2, Upload, XCircle } from "lucide-react";
 import { api, upload, type AppRunState, type DeployProgress, type EnvVar, type NodeVersion, type ReleaseInfo, type Site } from "../lib/api";
 import { Badge, Button, Card, CardTitle, ConfirmDialog, EmptyState, ErrorBox, Field, Input, Select, Skeleton, useToast } from "../components/ui";
 import { botLabel } from "../components/BotPlatform";
@@ -163,6 +163,7 @@ export function Deploy({ site }: { site: Site }) {
   const [progress, setProgress] = useState(0);
   const [current, setCurrent] = useState<string | null>(() => qc.getQueryData<string>(deployStartKey(site.name)) ?? null);
   const [rollingTo, setRollingTo] = useState<ReleaseInfo | null>(null);
+  const [deleting, setDeleting] = useState<ReleaseInfo | null>(null);
   const releases = useQuery({ queryKey: ["releases", site.name], queryFn: () => api.get<ReleaseInfo[]>(`/sites/${site.name}/releases`) });
   const refresh = () => { qc.invalidateQueries({ queryKey: ["releases", site.name] }); qc.invalidateQueries({ queryKey: ["app", site.name] }); };
   const running = releases.data?.find((r) => r.state === "running");
@@ -174,6 +175,10 @@ export function Deploy({ site }: { site: Site }) {
   const rollback = useMutation({
     mutationFn: (r: ReleaseInfo) => api.post<{ message: string }>(`/sites/${site.name}/releases/${r.id}/rollback`),
     onSuccess: (r) => { toast("ok", r.message); setRollingTo(null); refresh(); },
+  });
+  const remove = useMutation({
+    mutationFn: (r: ReleaseInfo) => api.del<{ message: string }>(`/sites/${site.name}/releases/${r.id}`),
+    onSuccess: (r, rel) => { toast("ok", r.message); setDeleting(null); if (current === rel.id) setCurrent(null); refresh(); },
   });
   return (
     <div className="space-y-6">
@@ -213,17 +218,25 @@ export function Deploy({ site }: { site: Site }) {
                   <p className="truncate text-xs text-[var(--muted)]">{timeAgo(r.created_at)} · {r.commit ? `${r.commit.sha.slice(0, 7)} ${r.commit.message} · ` : ""}{r.message}</p>
                 </button>
                 {r.live ? <Badge tone="green">Live</Badge> : r.state === "failed" ? <Badge tone="red">Failed</Badge> : r.state === "running" ? <Badge tone="amber">Deploying</Badge> : (
-                  <Button variant="secondary" onClick={() => setRollingTo(r)}><RotateCcw className="size-4" /> Roll back</Button>
+                  <Button variant="secondary" onClick={() => setRollingTo(r)}><RotateCcw className="size-4" /> Restore</Button>
+                )}
+                {!r.live && r.state !== "running" && (
+                  <Button variant="ghost" aria-label={`Delete release ${r.id}`} title="Delete this release" onClick={() => setDeleting(r)} disabled={!!running}>
+                    <Trash2 className="size-4 text-red-600 dark:text-red-400" />
+                  </Button>
                 )}
               </li>
             ))}
           </ul>
         )}
-        <p className="mt-3 text-xs text-[var(--muted)]">The last 5 good releases are kept for rollback.</p>
+        <p className="mt-3 text-xs text-[var(--muted)]">The last 5 good releases are kept so you can restore one; older ones are deleted automatically. Deleting a release removes only its code, never data/, .env or the database.</p>
       </Card>
-      <ConfirmDialog open={!!rollingTo} onClose={() => setRollingTo(null)} title="Roll back"
-        text={`Start release ${rollingTo?.id ?? ""} and switch traffic to it. Environment variables stay as they are now.`}
-        word={site.name} action="Roll back" onConfirm={() => rollingTo && rollback.mutate(rollingTo)} loading={rollback.isPending} error={rollback.error} />
+      <ConfirmDialog open={!!rollingTo} onClose={() => setRollingTo(null)} title="Restore release"
+        text={`Start release ${rollingTo?.id ?? ""} and switch ${site.kind === "bot" ? "the bot" : "traffic"} to it. Environment variables stay as they are now.`}
+        word={site.name} action="Restore" onConfirm={() => rollingTo && rollback.mutate(rollingTo)} loading={rollback.isPending} error={rollback.error} />
+      <ConfirmDialog open={!!deleting} onClose={() => setDeleting(null)} title="Delete release"
+        text={`Release ${deleting?.id ?? ""} and its deploy log are removed from the server for good; it can no longer be restored. Your data/ folder, .env and database are not touched.`}
+        word={site.name} action="Delete" onConfirm={() => deleting && remove.mutate(deleting)} loading={remove.isPending} error={remove.error} />
     </div>
   );
 }

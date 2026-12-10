@@ -88,10 +88,10 @@ test("apps: node deploy, env, redeploy, rollback, logs, bot", async ({ page }, i
   expect(await (await fetch(`http://127.0.0.1:${port + 1}/`)).text()).toContain("v2");
 
   // roll back to v1
-  await page.getByTestId("releases").getByRole("button", { name: "Roll back" }).click();
+  await page.getByTestId("releases").getByRole("button", { name: "Restore" }).click();
   const dlg = page.getByRole("dialog");
   await dlg.getByLabel("Type api to confirm").fill("api");
-  await dlg.getByRole("button", { name: "Roll back" }).click();
+  await dlg.getByRole("button", { name: "Restore" }).click();
   await expect(page.getByText("is live again")).toBeVisible({ timeout: 90_000 });
   expect(await (await fetch(`http://127.0.0.1:${port}/`)).text()).toContain("v1");
 

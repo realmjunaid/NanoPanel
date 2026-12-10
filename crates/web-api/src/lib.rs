@@ -108,6 +108,7 @@ pub fn router(st: AppState) -> Router {
         .route("/sites/{name}/deploys/{release}", get(apps::deploy_status))
         .route("/sites/{name}/releases", get(apps::releases))
         .route("/sites/{name}/releases/{release}/rollback", post(apps::rollback))
+        .route("/sites/{name}/releases/{release}", axum::routing::delete(apps::delete_release))
         .route("/sites/{name}/logs", get(apps::logs))
         .route("/sites/{name}/env", get(apps::get_env).put(apps::put_env))
         .route("/runtimes/node", post(apps::install_node))

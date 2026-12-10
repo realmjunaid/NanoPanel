@@ -149,6 +149,17 @@ pub async fn rollback(State(st): State<AppState>, user: AuthUser, Path((name, re
     Ok(Json(serde_json::json!({ "ok": true, "message": message })))
 }
 
+pub async fn delete_release(State(st): State<AppState>, user: AuthUser, Path((name, release)): Path<(String, String)>) -> ApiResult<Json<serde_json::Value>> {
+    app_site(&st, &name).await?;
+    let r = call_api(&st.cfg.agent_socket, &AgentCommand::DeleteRelease { name: name.clone(), release: release.clone() }).await;
+    audit::record(&st.db, Entry { actor: &user.username, action: "app.release.delete", target: &name, ip: &user.ip, ok: r.is_ok(), detail: &release }).await;
+    let message = match r? {
+        AgentResponse::Done { message } => message,
+        _ => String::new(),
+    };
+    Ok(Json(serde_json::json!({ "ok": true, "message": message })))
+}
+
 pub async fn status(State(st): State<AppState>, _u: AuthUser, Path(name): Path<String>) -> ApiResult<Json<AppRunState>> {
     app_site(&st, &name).await?;
     match call_api(&st.cfg.agent_socket, &AgentCommand::AppStatus { name }).await? {

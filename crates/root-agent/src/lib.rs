@@ -380,6 +380,7 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
                         Err(message) => AgentResponse::Error { message },
                     },
                     AgentCommand::Rollback { name, release } => done(apps::rollback(&a, &name, &release)),
+                    AgentCommand::DeleteRelease { name, release } => done(apps::delete_release(&a, &name, &release)),
                     AgentCommand::AppControl { name, action } => done(apps::control(h, p, &name, action)),
                     AgentCommand::SetEnv { name, vars } => done(apps::set_env(h, p, &name, &vars)),
                     AgentCommand::InstallNode { version } => done(apps::install_node(h, p, version, None)),

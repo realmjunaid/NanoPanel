@@ -158,6 +158,25 @@ async fn node_deploy_switch_rollback_env_remove() {
     let r = handle(AgentCommand::Rollback { name: "shop".into(), release: r3.id.clone() }, &agent).await;
     assert!(matches!(r, AgentResponse::Error { .. }), "failed release must not be restorable");
 
+    // delete: never the live one; an old good one and a failed one go for good
+    let del = |id: &str| AgentCommand::DeleteRelease { name: "shop".into(), release: id.into() };
+    let r = handle(del(&r1.id), &agent).await;
+    assert!(matches!(&r, AgentResponse::Error { message } if message.contains("live")), "{r:?}");
+    assert!(home.join("releases").join(&r1.id).exists());
+    assert!(home.join("releases").join(&r2.id).exists());
+    let r = handle(del(&r2.id), &agent).await;
+    assert!(matches!(r, AgentResponse::Done { .. }), "{r:?}");
+    assert!(!home.join("releases").join(&r2.id).exists());
+    let r = handle(del(&r3.id), &agent).await;
+    assert!(matches!(r, AgentResponse::Done { .. }), "{r:?}");
+    let AgentResponse::Releases { releases } = handle(AgentCommand::ListReleases { name: "shop".into() }, &agent).await else { panic!() };
+    assert!(releases.iter().all(|x| x.id != r2.id && x.id != r3.id), "{releases:?}");
+    let r = handle(AgentCommand::Rollback { name: "shop".into(), release: r2.id.clone() }, &agent).await;
+    assert!(matches!(r, AgentResponse::Error { .. }), "a deleted release cannot be restored");
+    let r = handle(del("../x"), &agent).await;
+    assert!(matches!(r, AgentResponse::Error { .. }), "{r:?}");
+    assert!(get(p).contains("\"v\":\"v1\""), "the live app keeps running");
+
     // status, stop, start, logs
     let AgentResponse::App { app } = handle(AgentCommand::AppStatus { name: "shop".into() }, &agent).await else { panic!() };
     assert_eq!(app.state, ServiceState::Active);

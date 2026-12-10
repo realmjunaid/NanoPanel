@@ -1082,6 +1082,44 @@ pub fn rollback(agent: &Arc<Agent>, name: &str, id: &str) -> R<String> {
     Ok(format!("Release {id} is live again."))
 }
 
+/// Delete one kept release for good: its folder and its deploy log. The live
+/// release, a deploy in progress and the release `current` points to are refused.
+pub fn delete_release(agent: &Arc<Agent>, name: &str, id: &str) -> R<String> {
+    let paths = &agent.paths;
+    release_id(id)?;
+    app_spec(paths, name)?;
+    // hold the deploy lock so no deploy or prune runs at the same time
+    {
+        let mut d = agent.deploys.lock().unwrap();
+        if d.contains(name) {
+            return Err("a deploy is running; wait for it to finish".into());
+        }
+        d.insert(name.to_string());
+    }
+    let r = (|| -> R<String> {
+        let mut list = load_releases(paths, name);
+        let r = list.iter().find(|r| r.id == id).ok_or("release not found")?;
+        if r.live || release_is_serving(paths, name, id) {
+            return Err("this release is live; restore another release first".into());
+        }
+        if r.state == ReleaseState::Running {
+            return Err("this release is still deploying".into());
+        }
+        let dir = releases_dir(paths, name).join(id);
+        match fs::symlink_metadata(&dir) {
+            Ok(m) if m.is_dir() => fs::remove_dir_all(&dir).map_err(|e| format!("delete release: {e}"))?,
+            Ok(_) => fs::remove_file(&dir).map_err(|e| format!("delete release: {e}"))?,
+            Err(_) => {}
+        }
+        let _ = fs::remove_file(log_file(paths, name, id));
+        list.retain(|r| r.id != id);
+        save_releases(paths, name, &list)?;
+        Ok(format!("Release {id} deleted."))
+    })();
+    agent.deploys.lock().unwrap().remove(name);
+    r
+}
+
 pub fn control(host: &dyn Host, paths: &Paths, name: &str, action: AppAction) -> R<String> {
     let spec = app_spec(paths, name)?;
     if live_release(paths, name).is_none() {
