@@ -1,6 +1,6 @@
 # Personal Hosting Panel: Full Plan
 
-A lightweight, fast, secure cPanel-style panel for one admin on a single VPS, built entirely with Claude Code. This file is the source of truth: copy the rules into `CLAUDE.md` and build phase by phase.
+A lightweight, fast, secure cPanel-style panel for one admin on a single VPS, built entirely with Claude Code. This file is the source of truth: copy the rules into `AGENTS.md` and build phase by phase.
 
 ## 1. Goals and scope
 
@@ -211,7 +211,7 @@ No phpMyAdmin or Adminer.
 
 **Later (nice to have):** maintenance mode page, Podman image cleanup, site suspend/resume, basic rate limiting. Web terminal is deliberately skipped (use SSH).
 
-## 13. Security rules for `CLAUDE.md`
+## 13. Security rules for `AGENTS.md`
 
 1. Never build shell strings. Always `Command::new("x").arg(...)` with separate arguments.
 2. Validate every domain, username, path, database name and port with strict whitelists and length limits.
@@ -316,7 +316,7 @@ The owner cannot read code, so working behavior must be proven by tests, not by 
 
 ```
 panel/
-  CLAUDE.md
+  AGENTS.md
   Cargo.toml                (workspace)
   crates/
     web-api/                Axum server, auth, REST + SSE, embeds frontend
@@ -332,9 +332,9 @@ panel/
   docs/                     PLAN.md (this document), SECURITY.md
 ```
 
-## 19. CLAUDE.md (paste-ready)
+## 19. AGENTS.md (paste-ready)
 
-Copy the block below into `CLAUDE.md` at the repository root.
+Copy the block below into `AGENTS.md` at the repository root.
 
 ```
 # Project: Personal Hosting Panel
@@ -381,7 +381,7 @@ Source of truth: docs/PLAN.md. If a request conflicts with it, ask first.
 ## 20. First prompt for Claude Code (Phase 1)
 
 ```
-Read CLAUDE.md and docs/PLAN.md fully. Start Phase 1 only:
+Read AGENTS.md and docs/PLAN.md fully. Start Phase 1 only:
 1. Create the Cargo workspace and the frontend project as in Section 18.
 2. Build web-api with SQLite, first-run admin setup, Argon2 login, TOTP 2FA, session list, rate limiting, audit log.
 3. Build root-agent with a Unix socket and ONE example typed command (service status) to prove the privilege split, with tests.
@@ -393,7 +393,7 @@ Show me your plan before writing code. When finished, report what works, what yo
 
 ## 21. Working method
 
-1. Put this document at `docs/PLAN.md` (Docs can export it as Markdown) and the Section 19 block at `CLAUDE.md`.
+1. Put this document at `docs/PLAN.md` (Docs can export it as Markdown) and the Section 19 block at `AGENTS.md`.
 2. Create a private GitHub repo and a cheap Ubuntu 24.04 test VPS (2GB RAM or more).
 3. Run the Phase 1 prompt. Review the plan Claude Code shows, then let it build.
 4. At the end of each phase run `make smoke` on the test VPS and click through the UI yourself on your phone.
