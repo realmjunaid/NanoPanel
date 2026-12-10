@@ -437,6 +437,14 @@ still to do.
 - Security fix found while testing: a MariaDB import ran the dump through `mariadb` as root, so a dump line like `\! command` ran as root. Imports and restores now use `--sandbox`. PostgreSQL imports run as the unprivileged `nobody` user over 127.0.0.1 with the role's own login (password in a file only `nobody` can read) and in one transaction, so a failed import changes nothing. psql has no sandbox switch: only import dumps you trust.
 - Tests: db_api `postgres_databases_connect_to_projects` (real PostgreSQL), MariaDB shell-escape test, e2e phase19.
 
+## v0.2.7 (2026-12-11): new look for the whole panel
+- Restrained light and dark design with soft per-service colours: tinted logo tiles (WordPress blue, Laravel red, Node green...), coloured type tags, metric colours shared by Home and Monitoring charts (CPU blue, memory violet, disk teal, load/bandwidth orange, 5xx red), blue primary buttons. Design tokens in `index.css`, colours in `lib/brand.ts`. Spec: docs/superpowers/specs/2026-12-10-ui-redesign-design.md.
+- New: top bar with breadcrumb and a status pill ("All systems normal" / "Attention needed", links to Services; a dot on phones); Ctrl K / ⌘K search for projects, pages and actions (also a Search button in the sidebar and phone header).
+- Home: one KPI strip and service tiles. Projects: a table on wide screens, cards on phones. Project: tinted header and tabs. Segmented switches for type, storage and range pickers.
+- Small CSS-only animations (page enter, staggered lists, dialogs, toasts, meters); all off when the OS asks for reduced motion. Page changes use view transitions; a transition the browser cancels on resize is ignored instead of logged as an error.
+- Monitoring and the Resources tab load on demand: main JS 645 KB → 641 KB.
+- e2e: `ui.spec.ts` (palette by keyboard and on a phone, selection stays in view, status pill, reduced motion leaves nothing hidden). All page texts and button names stayed, so earlier specs are unchanged except phase17's header text, kept as before.
+
 ## v0.2.6 (2026-12-10): delete old deploys by hand
 - Deploy tab > Releases: a delete button next to every release that is not live or deploying (asks to type the project name). Removes that release folder and its deploy log from the server for good; data/, .env and the database are not touched. The live release is refused, and so is a delete while a deploy runs (it holds the per-app deploy lock).
 - "Roll back" is now called "Restore" (same action).
