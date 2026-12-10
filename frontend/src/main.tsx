@@ -6,6 +6,12 @@ import "@fontsource-variable/inter";
 import "./index.css";
 import { api, ApiError, type Me, type SetupStatus } from "./lib/api";
 import { applyTheme } from "./lib/theme";
+
+// A page-change animation is cancelled when the viewport changes mid-way (phone
+// keyboard, rotation). The navigation itself still happens, so this is not an error.
+window.addEventListener("unhandledrejection", (e) => {
+  if (e.reason instanceof DOMException && /transition/i.test(e.reason.message)) e.preventDefault();
+});
 import { Layout } from "./components/Layout";
 import { Skeleton, ToastProvider } from "./components/ui";
 import { LoginPage, SetupPage } from "./pages/Auth";

@@ -71,6 +71,8 @@ test("status pill and reduced motion", async ({ page }, info) => {
 test("search button opens the palette on a phone", async ({ page }, info) => {
   test.skip(info.project.name !== "phone");
   await signIn(page);
+  await createStatic(page, "palette1");
+  await page.goto("/");
   await page.getByRole("button", { name: "Search" }).first().click();
   const dlg = page.getByRole("dialog", { name: "Search" });
   await expect(dlg).toBeVisible();
