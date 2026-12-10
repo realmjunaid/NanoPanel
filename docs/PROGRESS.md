@@ -437,6 +437,12 @@ still to do.
 - Security fix found while testing: a MariaDB import ran the dump through `mariadb` as root, so a dump line like `\! command` ran as root. Imports and restores now use `--sandbox`. PostgreSQL imports run as the unprivileged `nobody` user over 127.0.0.1 with the role's own login (password in a file only `nobody` can read) and in one transaction, so a failed import changes nothing. psql has no sandbox switch: only import dumps you trust.
 - Tests: db_api `postgres_databases_connect_to_projects` (real PostgreSQL), MariaDB shell-escape test, e2e phase19.
 
+## v0.2.3 (2026-12-10): config files other services read were root-only
+- Found on the real VPS: PostgreSQL would not start ("could not open configuration file .../conf.d/90-nanopanel.conf: Permission denied") and Redis failed after Set up. The agent runs with UMask=0077, and both of its file writers asked for the mode only when creating the file, so 0644/0640 became 0600 root. Files read by postgres, redis, mysql or PHP as the site user (Laravel helper) could not be read.
+- Both writers now set the exact mode with fchmod after creating the file. On agent start, managed config files (PostgreSQL, MariaDB, Redis, Laravel helper, fail2ban, sysctl, journald, apt, logrotate) get back the read bits they were meant to have, and PostgreSQL, Redis and MariaDB are (re)started when one of theirs was repaired.
+- A failed start/restart on the Server or Services page now shows the reason from the unit's journal; PostgreSQL shows its own LOG/FATAL line from the last attempt.
+- Tests: `config_files_keep_their_mode_under_umask_0077` (own process, umask 0077), `agent_start_repairs_unreadable_configs_and_starts_postgresql`, `failure_reason_names_the_cause`, `a_failed_restart_says_why`.
+
 ## v0.2.2 (2026-12-10): PostgreSQL start/status, Node.js runtime, dropdowns
 - PostgreSQL: on Ubuntu `postgresql.service` only groups the real clusters (`postgresql@16-main.service`) and says "active" even when they are down. Found on the real VPS: the Server page showed "active", the Services page "Not running", Start did nothing and databases could not be created. Start, Stop, Restart and the install now act on the clusters and wait until PostgreSQL answers; if it does not, the error shows the last lines of its log. The Server page shows the clusters' state.
 - Node.js runtimes were unpacked into a folder the agent creates as root-only (its UMask is 0077), so app users could not run node. The folder is now 0755, and an existing one is repaired on the next deploy or install.

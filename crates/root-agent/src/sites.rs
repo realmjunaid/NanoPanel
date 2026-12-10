@@ -103,12 +103,16 @@ fn io<E: std::fmt::Display>(ctx: &str) -> impl FnOnce(E) -> String + '_ {
 }
 
 /// Write a file atomically (temp file + rename) with the given mode.
-pub(crate) fn write_atomic(path: &Path, content: &str, mode: u32) -> R<()> {
+/// Write `path` atomically with exactly `mode`. The mode is set with fchmod
+/// after creating the file: the agent runs with UMask=0077, which would
+/// otherwise turn 0644 into 0600 (PostgreSQL then could not read its config).
+pub fn write_atomic(path: &Path, content: &str, mode: u32) -> R<()> {
     let dir = path.parent().ok_or("bad path")?;
     fs::create_dir_all(dir).map_err(io("create dir"))?;
     let tmp = dir.join(format!(".{}.tmp", path.file_name().unwrap().to_string_lossy()));
     let _ = fs::remove_file(&tmp);
     let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&tmp).map_err(io("write temp file"))?;
+    f.set_permissions(fs::Permissions::from_mode(mode)).map_err(io("chmod temp file"))?;
     f.write_all(content.as_bytes()).map_err(io("write temp file"))?;
     f.sync_all().map_err(io("sync"))?;
     fs::rename(&tmp, path).map_err(io("rename"))?;

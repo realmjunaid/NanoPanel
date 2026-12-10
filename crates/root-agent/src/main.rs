@@ -79,6 +79,12 @@ async fn main() -> anyhow::Result<()> {
             Ok(false) => {}
             Err(e) => tracing::warn!("could not repair nanopanel-agent.service: {e}"),
         }
+        // config files written 0600 by agents before v0.2.3 (UMask 0077)
+        std::thread::spawn(|| {
+            for note in nanopanel_root_agent::system::repair_on_start(&RealHost, &Paths::system()) {
+                tracing::warn!("startup repair: {note}");
+            }
+        });
         // OpenLiteSpeed may hold a public 8088/7080 listener, or run an old config
         std::thread::spawn(|| match nanopanel_root_agent::sites::secure_ols_on_start(&RealHost, &Paths::system()) {
             Ok(true) => tracing::warn!("OpenLiteSpeed was public or ran an old config; rewrote it and restarted it fully"),

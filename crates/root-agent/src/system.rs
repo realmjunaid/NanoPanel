@@ -20,7 +20,9 @@ fn first_line(s: &str) -> String {
 }
 
 /// Write a root-owned config file atomically.
-pub(crate) fn write_conf(p: &Path, text: &str, mode: u32) -> R<()> {
+/// Like `sites::write_atomic`, refusing a symlink at the temp name; the mode
+/// is exact (set after creating, so the agent's UMask=0077 cannot strip it).
+pub fn write_conf(p: &Path, text: &str, mode: u32) -> R<()> {
     if let Some(d) = p.parent() {
         fs::create_dir_all(d).map_err(io("config folder"))?;
     }
@@ -32,9 +34,100 @@ pub(crate) fn write_conf(p: &Path, text: &str, mode: u32) -> R<()> {
         .mode(mode)
         .custom_flags(libc::O_NOFOLLOW)
         .open(&tmp)
-        .and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes()))
+        .and_then(|mut f| {
+            f.set_permissions(fs::Permissions::from_mode(mode))?;
+            std::io::Write::write_all(&mut f, text.as_bytes())
+        })
         .map_err(io("write config"))?;
     fs::rename(&tmp, p).map_err(io("write config"))
+}
+
+/// Config files that other programs (postgres, redis, mysql, PHP as the site
+/// user) must read, with the mode the agent meant to give them. Agents before
+/// v0.2.3 wrote them 0600 because of UMask=0077.
+fn managed_files(paths: &Paths) -> Vec<(std::path::PathBuf, u32)> {
+    let mut v = vec![
+        (paths.mariadb_conf.join("90-nanopanel.cnf"), 0o644),
+        (paths.etc.join("redis/nanopanel.conf"), 0o644),
+        (paths.etc.join("redis/nanopanel.acl"), 0o640),
+        (paths.etc.join("redis/redis.conf"), 0o640),
+        (paths.runtimes.join("nanopanel-laravel-admin.php"), 0o644),
+        (paths.etc.join("fail2ban/jail.d/nanopanel.local"), 0o644),
+        (paths.etc.join("fail2ban/filter.d/nanopanel.conf"), 0o644),
+        (paths.etc.join("fail2ban/filter.d/nanopanel-wordpress.conf"), 0o644),
+        (paths.etc.join("sysctl.d/60-nanopanel.conf"), 0o644),
+        (paths.etc.join("apt/apt.conf.d/20auto-upgrades"), 0o644),
+        (journald_dropin(paths), 0o644),
+    ];
+    if let Ok(rd) = fs::read_dir(&paths.pg_conf) {
+        for ver in rd.flatten() {
+            if let Ok(rd) = fs::read_dir(ver.path()) {
+                v.extend(rd.flatten().map(|c| (c.path().join("conf.d/90-nanopanel.conf"), 0o644)));
+            }
+        }
+    }
+    if let Ok(rd) = fs::read_dir(paths.etc.join("logrotate.d")) {
+        v.extend(rd.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("nanopanel-")).map(|e| (e.path(), 0o644)));
+    }
+    v
+}
+
+/// Give managed config files back the read bits they were meant to have.
+/// Only widens (a file the owner opened up further is left alone); never
+/// follows a symlink. Returns the files it changed.
+pub fn repair_config_modes(paths: &Paths) -> Vec<std::path::PathBuf> {
+    let mut fixed = Vec::new();
+    for (p, want) in managed_files(paths) {
+        let Ok(m) = fs::symlink_metadata(&p) else { continue };
+        if !m.is_file() || m.mode() & want == want {
+            continue;
+        }
+        if fs::set_permissions(&p, fs::Permissions::from_mode((m.mode() | want) & 0o777)).is_ok() {
+            fixed.push(p);
+        }
+    }
+    fixed
+}
+
+/// At agent start: repair config modes, then restart what could not read
+/// its config (PostgreSQL did not start at all). Returns what it did.
+pub fn repair_on_start(host: &dyn Host, paths: &Paths) -> Vec<String> {
+    let fixed = repair_config_modes(paths);
+    let mut notes: Vec<String> = fixed.iter().map(|p| format!("made {} readable again", p.display())).collect();
+    let under = |dir: &Path| fixed.iter().any(|p| p.starts_with(dir));
+    if under(&paths.pg_conf) && !crate::postgres::cluster_units(&paths.pg_conf).is_empty() {
+        notes.push(crate::postgres::control(host, paths, ServiceAction::Start).unwrap_or_else(|e| e));
+    }
+    if under(&paths.etc.join("redis")) {
+        let _ = host.run(Prog::Systemctl, &["try-restart", "redis-server.service"]);
+        notes.push("Redis restarted".into());
+    }
+    if under(&paths.mariadb_conf) {
+        let _ = host.run(Prog::Systemctl, &["try-restart", "mariadb.service"]);
+        notes.push("MariaDB restarted".into());
+    }
+    notes
+}
+
+/// `systemctl <args>` for `unit`; on failure the error carries the last lines
+/// of the unit's journal ("Job failed" alone does not say why).
+fn unit_ok(host: &dyn Host, args: &[&str], unit: &str, what: &str) -> R<()> {
+    let o = host.run(Prog::Systemctl, args).map_err(|e| format!("{what}: {e}"))?;
+    if o.ok {
+        return Ok(());
+    }
+    let log = host
+        .run(Prog::Journalctl, &["-u", unit, "-n", "8", "--no-pager", "--quiet", "-o", "cat"])
+        .map(|o| o.stdout)
+        .unwrap_or_default();
+    let why: Vec<&str> = log
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.contains("Failed with result") && !l.starts_with("Failed to start") && !l.contains("Scheduled restart job") && !l.starts_with("Stopped ") && !l.starts_with("Starting "))
+        .collect();
+    let tail = why[why.len().saturating_sub(3)..].join(" | ");
+    let base = first_line(if o.stderr.trim().is_empty() { &o.stdout } else { &o.stderr });
+    Err(if tail.is_empty() { format!("{what} failed: {base}") } else { format!("{what} failed: {tail}") })
 }
 
 pub(crate) fn run_ok(host: &dyn Host, prog: Prog, args: &[&str], what: &str) -> R<String> {
@@ -308,7 +401,7 @@ pub fn service_control(host: &dyn Host, paths: &Paths, service: ManagedService, 
     }
     if matches!(action, ServiceAction::Start | ServiceAction::Stop) {
         let (verb, done) = if action == ServiceAction::Start { ("enable", "started") } else { ("disable", "stopped") };
-        run_ok(host, Prog::Systemctl, &[verb, "--now", unit], verb)?;
+        unit_ok(host, &[verb, "--now", unit], unit, verb)?;
         return Ok(format!("{} {done}.", service.label()));
     }
     if service == ManagedService::NanoPanel {
@@ -321,7 +414,7 @@ pub fn service_control(host: &dyn Host, paths: &Paths, service: ManagedService, 
         ServiceAction::Reload => "reload",
         _ => "restart",
     };
-    run_ok(host, Prog::Systemctl, &[verb, unit], verb)?;
+    unit_ok(host, &[verb, unit], unit, verb)?;
     Ok(format!("{} {}ed.", service.label(), if verb == "restart" { "restart" } else { "reload" }))
 }
 

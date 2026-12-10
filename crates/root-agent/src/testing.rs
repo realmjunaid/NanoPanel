@@ -45,6 +45,8 @@ pub struct FakeHost {
     pub ols_started: Mutex<Option<u64>>,
     /// Fake PostgreSQL: Some(answers?) instead of a real local psql.
     pub pg_running: Mutex<Option<bool>>,
+    /// systemd units whose start/restart fails.
+    pub failing_units: Mutex<Vec<String>>,
 }
 
 impl Drop for FakeHost {
@@ -395,6 +397,9 @@ impl Host for FakeHost {
             Prog::AptGet if args.first() == Some(&"purge") => {
                 self.packages.lock().unwrap().retain(|n| !args[3..].contains(&n.as_str()));
                 ok(true)
+            }
+            Prog::Systemctl if args.last().is_some_and(|u| self.failing_units.lock().unwrap().iter().any(|f| f == u)) => {
+                Ok(CmdOut { ok: false, stdout: String::new(), stderr: "Job failed because the control process exited with error code.".into() })
             }
             Prog::Systemctl if args == ["restart", "lshttpd.service"] => {
                 // a full restart closes OpenLiteSpeed's old 8088 and 7080 sockets

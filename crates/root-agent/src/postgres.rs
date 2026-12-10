@@ -312,20 +312,42 @@ fn wait_running(host: &dyn Host) -> bool {
     false
 }
 
-/// Why the clusters did not start: the last lines of their journal.
+/// Why the clusters did not start, from their journal: PostgreSQL's own
+/// LOG/FATAL lines first (they name the setting or file), without timestamps.
 fn start_failure(host: &dyn Host, units: &[String]) -> String {
     let mut args: Vec<&str> = Vec::new();
     for u in units {
         args.extend(["-u", u.as_str()]);
     }
-    args.extend(["-n", "6", "--no-pager", "--quiet", "-o", "cat"]);
+    args.extend(["-n", "30", "--no-pager", "--quiet", "-o", "cat"]);
     let log = host.run(Prog::Journalctl, &args).map(|o| o.stdout).unwrap_or_default();
-    let log: Vec<&str> = log.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    if log.is_empty() {
-        "PostgreSQL did not start. See: sudo journalctl -u 'postgresql@*' -n 30".into()
-    } else {
-        format!("PostgreSQL did not start: {}", log.join(" | ").chars().take(600).collect::<String>())
+    match failure_reason(&log) {
+        Some(why) => format!("PostgreSQL did not start: {why}"),
+        None => "PostgreSQL did not start. See: sudo journalctl -u 'postgresql@*' -n 30".into(),
     }
+}
+
+/// The reason in a cluster's journal: the last start attempt's LOG/FATAL
+/// lines, or else its last lines.
+pub fn failure_reason(log: &str) -> Option<String> {
+    let lines: Vec<&str> = log.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    // the last attempt starts after the last "Starting ..." line
+    let from = lines.iter().rposition(|l| l.starts_with("Starting ")).map(|i| i + 1).unwrap_or(0);
+    let last = &lines[from..];
+    let strip = |l: &&str| -> String {
+        // "2026-12-10 01:15:42.841 GMT [11957] LOG:  text" -> "text"
+        let l = *l;
+        match l.find("] ") {
+            Some(i) if l.starts_with(|c: char| c.is_ascii_digit()) => l[i + 2..].trim_start_matches("LOG:").trim().to_string(),
+            _ => l.to_string(),
+        }
+    };
+    let key: Vec<String> = last.iter().filter(|l| l.contains("LOG:") || l.contains("FATAL:") || l.contains("ERROR:")).map(strip).collect();
+    let pick = if key.is_empty() { last.iter().rev().take(4).rev().map(strip).collect() } else { key };
+    if pick.is_empty() {
+        return None;
+    }
+    Some(pick.join(" | ").chars().take(500).collect())
 }
 
 /// Start, stop or restart the real database clusters (not only the
@@ -653,6 +675,17 @@ pub fn import(host: &dyn Host, paths: &Paths, name: &str, password: &str, upload
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failure_reason_names_the_cause() {
+        let log = "2026-12-10 01:15:30.831 GMT [11917] LOG:  could not open configuration file \"/x\": Permission denied\npg_ctl: could not start server\nStarting postgresql@16-main.service - PostgreSQL Cluster 16-main...\nError: /usr/lib/postgresql/16/bin/pg_ctl start exited with status 1:\n2026-12-10 01:15:42.841 GMT [11957] LOG:  could not open configuration file \"/etc/postgresql/16/main/conf.d/90-nanopanel.conf\": Permission denied\n2026-12-10 01:15:42.842 GMT [11957] FATAL:  configuration file \"/etc/postgresql/16/main/postgresql.conf\" contains errors\npg_ctl: could not start server\nFailed to start postgresql@16-main.service - PostgreSQL Cluster 16-main.\n";
+        let r = failure_reason(log).unwrap();
+        assert!(r.starts_with("could not open configuration file \"/etc/postgresql/16/main/conf.d/90-nanopanel.conf\": Permission denied"), "{r}");
+        assert!(r.contains("FATAL:  configuration file"), "{r}");
+        assert_eq!(r.matches("Permission denied").count(), 1, "only the last attempt: {r}");
+        assert_eq!(failure_reason(""), None);
+        assert_eq!(failure_reason("a\nb\n").unwrap(), "a | b");
+    }
 
     #[test]
     fn literals_and_sizes() {

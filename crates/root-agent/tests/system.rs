@@ -168,3 +168,15 @@ async fn postgresql_start_means_the_database_answers() {
     assert_eq!(nanopanel_root_agent::combine_states(&[S::Failed]), S::Failed);
     assert_eq!(nanopanel_root_agent::combine_states(&[]), S::Unknown);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_restart_says_why() {
+    // Seen on the real VPS: "Job for redis-server.service failed" and nothing else.
+    let (_d, a, h, paths) = setup();
+    h.failing_units.lock().unwrap().push("redis-server.service".into());
+    let jdir = paths.deploy_logs.parent().unwrap().join("journal");
+    std::fs::create_dir_all(&jdir).unwrap();
+    std::fs::write(jdir.join("redis-server.service.log"), "Starting redis-server.service - Advanced key-value store...\n*** FATAL CONFIG FILE ERROR (Redis 7.0.15) ***\nFatal error, can't open config file '/etc/redis/redis.conf': Permission denied\nredis-server.service: Failed with result 'exit-code'.\n").unwrap();
+    let r = handle(AgentCommand::ServiceControl { service: ManagedService::Redis, action: ServiceAction::Restart }, &a).await;
+    assert!(matches!(&r, AgentResponse::Error { message } if message.contains("Permission denied") && !message.contains("Failed with result")), "{r:?}");
+}
