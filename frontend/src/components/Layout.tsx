@@ -7,7 +7,10 @@ import { api, type Me, type ServicesResp, type Site } from "../lib/api";
 import { getTheme, setTheme, type Theme } from "../lib/theme";
 import { cn } from "../lib/utils";
 import { Logo } from "./Logo";
-const CommandPalette = lazy(() => import("./CommandPalette").then((m) => ({ default: m.CommandPalette })));
+type PaletteMod = typeof import("./CommandPalette");
+let paletteMod: PaletteMod | null = null;
+const loadPalette = () => import("./CommandPalette").then((m) => (paletteMod = m));
+const LazyPalette = lazy(() => loadPalette().then((m) => ({ default: m.CommandPalette })));
 
 /** Ctrl K / ⌘K anywhere opens the palette. */
 function useCommandShortcut(open: () => void) {
@@ -120,6 +123,8 @@ export function Layout({ me }: { me: Me }) {
   const openPalette = useCallback(() => setPalette(true), []);
   const closePalette = useCallback(() => setPalette(false), []);
   useCommandShortcut(openPalette);
+  // fetch the palette while idle so the first Ctrl K opens at once and keeps every key typed
+  useEffect(() => { const t = setTimeout(() => void loadPalette(), 1500); return () => clearTimeout(t); }, []);
   const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 
   const navLink = (to: string, label: string, Icon: typeof Home) => (
@@ -204,7 +209,7 @@ export function Layout({ me }: { me: Me }) {
           </div>
         </main>
 
-        {palette && <Suspense fallback={null}><CommandPalette open onClose={closePalette} /></Suspense>}
+        {palette && (paletteMod ? <paletteMod.CommandPalette open onClose={closePalette} /> : <Suspense fallback={null}><LazyPalette open onClose={closePalette} /></Suspense>)}
 
         {/* mobile bottom bar */}
         <nav

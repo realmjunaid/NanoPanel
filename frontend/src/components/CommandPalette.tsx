@@ -16,17 +16,11 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   const [q, setQ] = useState("");
   const [sel, setSel] = useState(0);
   const input = useRef<HTMLInputElement>(null);
-  const back = useRef<Element | null>(null);
+  // the element focused before the palette opened (read during the first render, before autoFocus)
+  const [back] = useState(() => document.activeElement as HTMLElement | null);
   const sites = useQuery({ queryKey: ["sites"], queryFn: () => api.get<Site[]>("/sites"), enabled: open });
 
-  useEffect(() => {
-    if (!open) return;
-    back.current = document.activeElement;
-    setQ("");
-    setSel(0);
-    requestAnimationFrame(() => input.current?.focus());
-    return () => { (back.current as HTMLElement | null)?.focus?.(); };
-  }, [open]);
+  useEffect(() => () => back?.focus?.(), [back]);
 
   const entries = useMemo<Entry[]>(() => {
     const go = (to: string) => () => { onClose(); nav({ to }); };
@@ -63,7 +57,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
         className="np-dialog w-full max-w-xl overflow-hidden rounded-[var(--r-dlg)] border border-[var(--border)] bg-[var(--card)] shadow-[var(--shadow-pop)]">
         <div className="flex items-center gap-2.5 border-b border-[var(--border)] px-4">
           <Search className="size-4 shrink-0 text-[var(--muted)]" aria-hidden />
-          <input ref={input} role="combobox" aria-label="Search pages and projects" aria-expanded="true" aria-controls="np-cmd-list"
+          <input ref={input} autoFocus role="combobox" aria-label="Search pages and projects" aria-expanded="true" aria-controls="np-cmd-list"
             aria-activedescendant={entries[sel] ? `np-cmd-${sel}` : undefined}
             value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={key} placeholder="Search pages and projects…"
             className="h-12 flex-1 bg-transparent text-[15px] outline-none placeholder:text-[var(--muted)]" autoComplete="off" spellCheck={false} />
