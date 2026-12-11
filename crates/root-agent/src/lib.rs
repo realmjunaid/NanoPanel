@@ -8,12 +8,14 @@ pub mod app_admin;
 pub mod apps;
 pub mod clone;
 pub mod components;
+pub mod containers;
 pub mod databases;
 pub mod postgres;
 pub mod files;
 pub mod fsops;
 pub mod host;
 pub mod metrics;
+pub mod netguard;
 pub mod pkg;
 pub mod redis;
 pub mod remote;
@@ -319,6 +321,10 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
             let a = agent.clone();
             blocking(move || AgentResponse::Redis { info: redis::status(a.host.as_ref(), &a.paths) }).await
         }
+        AgentCommand::ContainerRuntimeStatus => {
+            let a = agent.clone();
+            blocking(move || AgentResponse::ContainerRuntime { info: containers::status(a.host.as_ref(), &a.paths) }).await
+        }
         AgentCommand::Unban { jail, ip } => {
             let a = agent.clone();
             blocking(move || done(system::unban(a.host.as_ref(), &jail, &ip))).await
@@ -428,6 +434,7 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
                     AgentCommand::RollbackUpdate => done(update::rollback(h, p, None)),
                     AgentCommand::CloneSite { from, to, dbs, mode } => done(clone::clone_site(h, p, &from, &to, &dbs, mode)),
                     AgentCommand::ServiceControl { service, action } => done(system::service_control(h, p, service, action)),
+                    AgentCommand::InstallContainerRuntime => done(containers::install(h, p)),
                     _ => AgentResponse::Error { message: "unsupported".into() },
                 }
             })

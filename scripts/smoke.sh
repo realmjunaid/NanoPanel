@@ -87,6 +87,26 @@ check "no leftover cron units of deleted projects" "( for f in /etc/systemd/syst
 echo "Recovery"
 check "reset-admin command exists" "/usr/local/bin/nanopanel --help | grep -q reset-admin"
 
+if [ -x /usr/bin/podman ]; then
+  echo "Containers (rootless Podman)"
+  check "root Podman API socket is off" "! systemctl is-active --quiet podman.socket && ! systemctl is-active --quiet podman.service"
+  check "root Podman API socket is masked" "[ \"\$(systemctl is-enabled podman.socket 2>/dev/null)\" = masked ]"
+  check "limits are delegated to project users" "grep -q 'Delegate=cpu cpuset io memory pids' /etc/systemd/system/user@.service.d/50-nanopanel-delegate.conf"
+  if [ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+    check "AppArmor user namespace restriction is still ON" "[ \"\$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)\" = 1 ]"
+    check "an AppArmor profile allows userns for podman only" "grep -rlq 'userns' \$(grep -rl '/usr/bin/podman' /etc/apparmor.d/ 2>/dev/null) /dev/null"
+  fi
+  check "container firewall table is loaded" "nft list table inet nanopanel_containers >/dev/null"
+  check "container firewall loads at boot" "systemctl is-enabled --quiet nanopanel-netguard.service"
+  check "container definitions are root-owned" "[ ! -d /etc/containers/systemd/users ] || [ -z \"\$(find /etc/containers/systemd/users ! -user root)\" ]"
+  check "no project user has a login shell" "! awk -F: '\$1 ~ /^np_/ && \$7 !~ /nologin/' /etc/passwd | grep -q ."
+  check "project homes are private (700)" "for h in /home/np_*; do [ -d \"\$h\" ] || continue; [ -e /etc/containers/systemd/users/\$(stat -c %u \"\$h\") ] || continue; [ \"\$(stat -c %a \"\$h\")\" = 700 ] || exit 1; done"
+  if [ -x "$(dirname "$0")/escape-test.sh" ]; then
+    echo "Container escape suite (any failure blocks a release)"
+    if "$(dirname "$0")/escape-test.sh"; then ok "escape suite passed"; else bad "escape suite FAILED"; fi
+  fi
+fi
+
 echo "Resources"
 RSS=$(ps -o rss= -p "$(systemctl show -p MainPID --value nanopanel)" 2>/dev/null | tr -d ' ')
 if [ -n "$RSS" ] && [ "$RSS" -lt 51200 ]; then ok "idle panel RAM ${RSS} KB (< 50 MB)"; else bad "idle panel RAM ${RSS:-?} KB (target < 50 MB)"; fi

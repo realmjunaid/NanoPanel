@@ -523,6 +523,8 @@ pub fn temp_paths(root: &Path, ols: bool) -> Paths {
         update_dir: p("update"),
         proc_net: p("proc/net"),
         pg_data: p("pg_data"),
+        cgroup_fs: p("sys/fs/cgroup"),
+        proc_sys: p("proc/sys"),
     };
     std::fs::create_dir_all(&paths.uploads).unwrap();
     std::fs::create_dir_all(&paths.home_root).unwrap();

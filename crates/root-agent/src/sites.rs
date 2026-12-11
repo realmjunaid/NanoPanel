@@ -46,6 +46,10 @@ pub struct Paths {
     pub proc_net: PathBuf,
     /// PostgreSQL data (/var/lib/postgresql).
     pub pg_data: PathBuf,
+    /// cgroup v2 root (/sys/fs/cgroup): user slices of container projects.
+    pub cgroup_fs: PathBuf,
+    /// /proc/sys (AppArmor user namespace restriction).
+    pub proc_sys: PathBuf,
 }
 
 impl Paths {
@@ -74,6 +78,8 @@ impl Paths {
             update_dir: "/opt/nanopanel/update".into(),
             proc_net: "/proc/net".into(),
             pg_data: "/var/lib/postgresql".into(),
+            cgroup_fs: "/sys/fs/cgroup".into(),
+            proc_sys: "/proc/sys".into(),
         }
     }
     fn nginx_conf(&self, name: &str) -> PathBuf {

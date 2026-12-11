@@ -246,6 +246,13 @@ pub enum AgentCommand {
     ReadLog { name: String, source: LogSource, lines: u32, filter: Option<String> },
     /// Copy a whole log to the uploads folder; answers with File.
     DownloadLog { name: String, source: LogSource },
+    // Containers (rootless Podman)
+    /// Is Podman installed and ready (packages, limits delegation, AppArmor, firewall)?
+    ContainerRuntimeStatus,
+    /// Install Podman and its helpers, turn off root Podman's API socket,
+    /// delegate cgroup limits to project users, allow user namespaces for
+    /// podman through AppArmor, load the outbound firewall.
+    InstallContainerRuntime,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -444,6 +451,8 @@ impl AgentCommand {
             | AgentCommand::Unban { .. } | AgentCommand::SetAutoUpdates { .. } => 30,
             AgentCommand::SetFirewall { .. } | AgentCommand::SetJournal { .. } | AgentCommand::ServiceControl { .. } => 120,
             AgentCommand::SetSwap { .. } => 600,
+            AgentCommand::ContainerRuntimeStatus => 30,
+            AgentCommand::InstallContainerRuntime => 1800,
             AgentCommand::RedisStatus | AgentCommand::SetRedisSite { .. } => 30,
             AgentCommand::SetupRedis { .. } | AgentCommand::WpRedis { .. } => 900,
             AgentCommand::CloneSite { .. } => 6 * 3600,
@@ -532,6 +541,7 @@ pub enum AgentResponse {
     Swap { info: crate::system::SwapStatus },
     Updates { info: crate::system::UpdatesStatus },
     Journal { info: crate::system::JournalStatus },
+    ContainerRuntime { info: crate::container::RuntimeStatus },
     Redis { info: crate::redis::RedisStatus },
     Update { info: crate::update::UpdateState },
     DbServer { server: DbServer },

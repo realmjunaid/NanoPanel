@@ -1,0 +1,171 @@
+//! Live container tests with real rootless Podman, real users and real
+//! cgroups. They change the machine (users, /etc/containers, systemd
+//! drop-ins), so they only run when NANOPANEL_PODMAN_TESTS=1 and as root:
+//! on the WSL dev box or the test VPS, never on production.
+//!
+//!   NANOPANEL_PODMAN_TESTS=1 cargo test -p nanopanel-root-agent --test containers_live -- --test-threads=1
+
+use std::fs;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use nanopanel_core::container::quadlet::{self, Ctx};
+use nanopanel_core::container::{Mount, Plan, Port, Restart, Service};
+use nanopanel_core::limits::{Preset, ResourceLimits};
+use nanopanel_root_agent::containers::{self, HostExec};
+use nanopanel_root_agent::host::{Host, Prog, RealHost};
+use nanopanel_root_agent::sites::Paths;
+use nanopanel_runtime::{ContainerRuntime, ProjectUser};
+
+const IMAGE: &str = "docker.io/library/alpine:3.20";
+
+fn enabled() -> bool {
+    let on = std::env::var("NANOPANEL_PODMAN_TESTS").as_deref() == Ok("1") && unsafe { libc::geteuid() } == 0;
+    if !on {
+        eprintln!("live container tests skipped (set NANOPANEL_PODMAN_TESTS=1 and run as root)");
+    }
+    on
+}
+
+fn limits() -> ResourceLimits {
+    let mut l = ResourceLimits::preset(Preset::Tiny);
+    l.memory_mb = 64;
+    l.cpu_percent = 20;
+    l.tasks = 48;
+    l
+}
+
+/// A small HTTP server on container port 8080 serving /data.
+fn web(port: u16) -> Service {
+    Service {
+        name: "web".into(),
+        image: IMAGE.into(),
+        command: Some(vec!["/bin/sh".into(), "-c".into(), "echo ok > /data/ok; while true; do printf 'HTTP/1.0 200 OK\\r\\n\\r\\nok' | nc -l -p 8080; done".into()]),
+        ports: vec![Port { host: port, container: 8080, udp: false }],
+        mounts: vec![Mount { source: "files".into(), target: "/data".into(), read_only: false }],
+        restart: Restart::Always,
+        ..Default::default()
+    }
+}
+
+struct Project {
+    name: String,
+    user: ProjectUser,
+}
+
+fn up(host: &RealHost, paths: &Paths, name: &str, port: u16, l: &ResourceLimits) -> Project {
+    containers::install_check(host, paths);
+    let user = containers::provision(host, paths, name, l).expect("provision");
+    let home = paths.home(name).to_string_lossy().into_owned();
+    let plan = Plan { services: vec![web(port)], hardened: Some(nanopanel_core::container::Hardened { uid: 1000, gid: 1000 }) };
+    let r = quadlet::render(&plan, &Ctx { project: name, home: &home, limits: l, enabled: false });
+    containers::write_env_and_dirs(host, paths, name, &r).expect("env files");
+    let exec = HostExec { host, paths };
+    let rt = containers::runtime(&exec);
+    let units: Vec<_> = r.units.iter().map(|(n, c)| nanopanel_runtime::UnitFile { name: n.clone(), content: c.clone() }).collect();
+    rt.create(&user, &units).expect("create");
+    rt.pull(&user, IMAGE).expect("pull");
+    rt.start(&user, &["web".into()]).expect("start");
+    wait_http(port);
+    Project { name: name.into(), user }
+}
+
+fn down(host: &RealHost, paths: &Paths, p: &Project) {
+    containers::deprovision(host, paths, &p.name, &["web".into()]);
+    let _ = host.run(Prog::Pkill, &["-KILL", "-u", &p.user.name]);
+    std::thread::sleep(Duration::from_millis(500));
+    let _ = host.run(Prog::Userdel, &[&p.user.name]);
+    let _ = fs::remove_dir_all(paths.home(&p.name));
+}
+
+fn wait_http(port: u16) {
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(90) {
+        if http_ok(port) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    panic!("container on port {port} did not answer");
+}
+
+fn http_ok(port: u16) -> bool {
+    use std::io::{Read, Write};
+    let Ok(mut s) = std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_secs(2)) else { return false };
+    let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+    let _ = s.write_all(b"GET / HTTP/1.0\r\n\r\n");
+    let mut b = String::new();
+    let _ = s.read_to_string(&mut b);
+    b.contains("ok")
+}
+
+fn exec(host: &RealHost, paths: &Paths, u: &ProjectUser, script: &str, timeout: u64) -> nanopanel_runtime::Out {
+    let e = HostExec { host, paths };
+    use nanopanel_runtime::Exec;
+    e.user_run(u, &["/usr/bin/podman", "exec", "web", "/bin/sh", "-c", script], timeout).unwrap()
+}
+
+fn cg(u: &ProjectUser) -> PathBuf {
+    PathBuf::from(format!("/sys/fs/cgroup/user.slice/user-{0}.slice/user@{0}.service/app.slice/np-web.service", u.uid))
+}
+
+fn keyed(p: &PathBuf, k: &str) -> u64 {
+    fs::read_to_string(p).unwrap_or_default().lines().find_map(|l| l.strip_prefix(&format!("{k} ")).and_then(|v| v.trim().parse().ok())).unwrap_or(0)
+}
+
+#[test]
+fn limits_apply_to_one_container_only() {
+    if !enabled() {
+        return;
+    }
+    let host = RealHost;
+    let paths = Paths::system();
+    let l = limits();
+    let a = up(&host, &paths, "npltesta", 18931, &l);
+    let b = up(&host, &paths, "npltestb", 18932, &l);
+    let result = std::panic::catch_unwind(|| {
+        // the data folder belongs to the project user (keep-id mapping)
+        let ok = paths.home("npltesta").join("data/files/ok");
+        let meta = fs::metadata(&ok).expect("file written by the container");
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(meta.uid(), a.user.uid, "files in the data folder belong to the project user");
+
+        // 1. memory bomb: killed by the 64 MB limit, B keeps answering
+        let before = keyed(&cg(&a.user).join("memory.events"), "oom_kill");
+        let o = exec(&host, &paths, &a.user, "head -c 400m /dev/zero | tail", 60);
+        assert!(!o.ok, "the memory bomb should have been killed");
+        let after = keyed(&cg(&a.user).join("memory.events"), "oom_kill");
+        assert!(after > before, "OOM kill counted for project A ({before} -> {after})");
+        assert_eq!(keyed(&cg(&b.user).join("memory.events"), "oom_kill"), 0, "project B saw no OOM kill");
+        assert!(http_ok(18932), "project B still answers");
+
+        // 2. fork bomb: stopped by the process limit, B keeps answering
+        let _ = exec(&host, &paths, &a.user, "timeout 8 sh -c 'f(){ f | f & }; f' 2>/dev/null; true", 60);
+        let max_hits = keyed(&cg(&a.user).join("pids.events"), "max");
+        // the container's own cgroup (the service also holds conmon)
+        let payload = fs::read_dir(cg(&a.user)).unwrap().flatten().map(|e| e.path()).find(|p| p.file_name().unwrap().to_string_lossy().starts_with("libpod-payload-")).expect("container cgroup");
+        let peak: u64 = fs::read_to_string(payload.join("pids.peak")).unwrap_or_default().trim().parse().unwrap_or(0);
+        let pmax = fs::read_to_string(payload.join("pids.max")).unwrap_or_default();
+        assert_eq!(pmax.trim(), l.tasks.to_string(), "the container's process limit is set");
+        assert!(max_hits > 0, "the process limit was hit (pids.events max={max_hits})");
+        assert!(peak <= l.tasks as u64, "processes stayed at the limit (peak {peak})");
+        assert!(http_ok(18932), "project B still answers during/after the fork bomb");
+        assert_eq!(keyed(&cg(&b.user).join("pids.events"), "max"), 0, "project B never hit its process limit");
+
+        // 3. CPU burn: held at 20% of one core
+        let u0 = keyed(&cg(&a.user).join("cpu.stat"), "usage_usec");
+        let t0 = Instant::now();
+        let _ = exec(&host, &paths, &a.user, "timeout 4 sh -c 'while :; do :; done'; true", 60);
+        let used = keyed(&cg(&a.user).join("cpu.stat"), "usage_usec") - u0;
+        let pct = used as f64 / t0.elapsed().as_micros() as f64 * 100.0;
+        assert!(pct < 30.0, "CPU use {pct:.1}% stayed near the 20% limit");
+        assert_eq!(fs::read_to_string(payload.join("cpu.max")).unwrap_or_default().trim(), "20000 100000", "the container has a 20% CPU quota");
+        assert!(keyed(&payload.join("cpu.stat"), "nr_throttled") > 0, "the CPU limit throttled the burn");
+        assert!(http_ok(18932), "project B still answers");
+    });
+    down(&host, &paths, &a);
+    down(&host, &paths, &b);
+    if let Err(e) = result {
+        std::panic::resume_unwind(e);
+    }
+}

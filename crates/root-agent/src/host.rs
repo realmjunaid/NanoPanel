@@ -43,6 +43,11 @@ pub enum Prog {
     RedisCli,
     Cp,
     Bash,
+    Loginctl,
+    Usermod,
+    Nft,
+    ApparmorParser,
+    Ip,
 }
 
 impl Prog {
@@ -82,6 +87,11 @@ impl Prog {
             Prog::RedisCli => "/usr/bin/redis-cli",
             Prog::Cp => "/usr/bin/cp",
             Prog::Bash => "/usr/bin/bash",
+            Prog::Loginctl => "/usr/bin/loginctl",
+            Prog::Usermod => "/usr/sbin/usermod",
+            Prog::Nft => "/usr/sbin/nft",
+            Prog::ApparmorParser => "/usr/sbin/apparmor_parser",
+            Prog::Ip => "/usr/sbin/ip",
         }
     }
 }

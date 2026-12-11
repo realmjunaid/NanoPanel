@@ -145,6 +145,26 @@ pub fn remove_sources_named(paths: &Paths, needle: &str) -> Vec<PathBuf> {
     gone
 }
 
+// ---- Ubuntu specifics of the container runtime ------------------------
+
+/// Packages for rootless Podman on Ubuntu 24.04. netavark needs iptables
+/// inside each project's network namespace; uidmap gives newuidmap;
+/// dbus-user-session gives each project user its own bus.
+pub const PODMAN_PACKAGES: &[&str] = &[
+    "podman", "crun", "netavark", "aardvark-dns", "passt", "slirp4netns", "uidmap", "iptables", "nftables", "dbus-user-session", "catatonit",
+];
+
+/// Root Podman's API socket would let anyone who reaches it run root
+/// containers. The panel never uses it: it stays off.
+pub const ROOT_PODMAN_UNITS: &[&str] = &["podman.socket", "podman.service", "podman-restart.service", "podman-auto-update.timer"];
+
+/// Ubuntu 24.04 blocks unprivileged user namespaces unless an AppArmor
+/// profile allows them for the program (sysctl
+/// kernel.apparmor_restrict_unprivileged_userns=1). The protection stays on:
+/// this profile allows user namespaces for the podman binary only.
+pub const APPARMOR_PROFILE_NAME: &str = "nanopanel-podman";
+pub const APPARMOR_PROFILE: &str = "# Managed by NanoPanel: lets rootless Podman create user namespaces\n# while kernel.apparmor_restrict_unprivileged_userns stays on.\nabi <abi/4.0>,\ninclude <tunables/global>\n\nprofile nanopanel-podman /usr/bin/podman flags=(unconfined) {\n  userns,\n\n  include if exists <local/nanopanel-podman>\n}\n";
+
 #[cfg(test)]
 mod tests {
     use super::*;

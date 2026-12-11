@@ -5,6 +5,7 @@ pub mod admin;
 pub mod app;
 pub mod backup;
 pub mod clone;
+pub mod container;
 pub mod cron;
 pub mod db;
 pub mod files;
