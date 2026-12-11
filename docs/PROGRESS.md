@@ -437,6 +437,40 @@ still to do.
 - Security fix found while testing: a MariaDB import ran the dump through `mariadb` as root, so a dump line like `\! command` ran as root. Imports and restores now use `--sandbox`. PostgreSQL imports run as the unprivileged `nobody` user over 127.0.0.1 with the role's own login (password in a file only `nobody` can read) and in one transaction, so a failed import changes nothing. psql has no sandbox switch: only import dumps you trust.
 - Tests: db_api `postgres_databases_connect_to_projects` (real PostgreSQL), MariaDB shell-escape test, e2e phase19.
 
+## Containers: Compose apps and AI agents (in progress, NOT released)
+Not released: the version is not bumped until the owner runs the escape suite
+(`sudo ./scripts/escape-test.sh`) on the test VPS and says OK. Any failure
+blocks the release. Decisions are recorded here because docs/PLAN.md is
+read-only for now.
+
+Decisions
+- Rootless Podman behind the `ContainerRuntime` trait, installed only when the owner presses Install (New project > Containers). The root Podman socket stays masked. On Ubuntu 24.04 an AppArmor profile allows user namespaces for podman only; the global restriction stays on.
+- One project = one Linux user `np_<name>` (no shell, no sudo, home 700) with its own subuid/subgid range, linger, its own Podman network and data folder (`home/data`). The containers run under that user's systemd, from Quadlet units in root-owned `/etc/containers/systemd/users/<uid>/`, so the user cannot change limits or definitions. Limits apply per container (memory = memory+swap, CPU quota, pids, nofile) and to the user's slice.
+- web-api never runs Podman: typed agent commands only (ApplyContainer, ContainerControl, ContainerStatus, ContainerLogs, runtime status/install). Container projects live in their own `containers` table (an older panel after a rollback would fail on an unknown site kind), and names and domains are unique across sites and containers.
+- Ports: the domain's port and every published port bind to 127.0.0.1 only; Nginx proxies the domain; HTTPS uses the existing certificate flow.
+- Compose validator, fail closed, plain reasons: no privileged, host network/pid/ipc/userns, cap_add, devices, seccomp/apparmor unconfined, docker/podman sockets, host paths, `..`, public or reserved ports; YAML bombs and `${VAR}` tricks are caught after substitution.
+- AI agents (n8n 3.5.6, Hermes Agent v1.0.1, OpenClaw 2026.12.8) come from fixed templates plus an allowlist of fields (timezone, secrets); no YAML. Every agent container: NoNewPrivileges, all capabilities dropped, read-only root with tmpfs /tmp and /run, pids/memory/CPU/nofile limits, no swap, volumes nosuid,nodev, image user mapped to the project user. Secrets are encrypted in the panel database and never sent back to the browser (only "saved"). Dashboards only behind Nginx with a password (htpasswd, SHA-512 crypt); n8n's webhook and form paths stay open. Hermes keeps its terminal backend local; it starts as its own user (10000) behind Podman's init, because the image's s6 supervisor needs root powers the hardened container does not have. OpenClaw runs with `--allow-unconfigured` and its own sandbox off; its workspace is a separate mount. SQLite and files only.
+- Firewall (nftables table `inet nanopanel_containers`, by project uid): containers reach the internet, but not the server's own addresses, 127/8, private ranges, link-local or 169.254.169.254. One narrow exception: DNS (port 53) to the nameservers in /etc/resolv.conf, because the project user's own `podman pull` must resolve names. The firewall is loaded at boot and before a project starts; if it cannot be applied the project is stopped (fail closed).
+- Backups: the existing backup system (local, age-encrypted off-server copies, schedules, restore tests). A running project is stopped for a moment while its data folder is copied, so SQLite and other databases are consistent. Downloaded images and env files are left out (images are kept on a restore; env files are written again from the panel's encrypted copy).
+- Update button: backup, download new images, restart, check that every service is active (and healthy) and the domain's port answers twice in a row; otherwise the previous images are tagged back and the backup is restored.
+- Monitoring: container projects are sampled with the other projects (the user's app.slice) and stored under their negative id. Telegram alerts: crashed/down/back up, out-of-memory kills, CPU held back by the limit more than half the time, certificate expiry.
+- Resource presets: Compose apps start on Medium (1 GB); AI agents on Large (2 GB), because n8n used 940 MB and OpenClaw about 1 GB while starting.
+
+What was tested (WSL Ubuntu 24.04 dev box with systemd; no AppArmor there)
+- Unit/integration: core (compose validator, templates, Quadlet rendering), root agent with a fake host (`container_projects`: files, permissions, firewall, Nginx, htpasswd, Up/Down/Restart/Update, pause during backup, restore), web-api (`containers_api`: malicious compose files, agents without YAML, secrets never returned, login, full flow with backups and monitoring).
+- Live with real rootless Podman (`containers_live`, `NANOPANEL_PODMAN_TESTS=1`, as root): limits (OOM and fork bomb stay inside), each agent template starts hardened and answers HTTP on 127.0.0.1 only, the escape suite.
+- Playwright `phase20.spec.ts`: Containers tab, Podman install, malicious compose refused with reasons, Compose app create/Down/Restart/Up, logs, compose editor rejects cap_add, limits, backup and restore, n8n agent with masked secrets, Projects list, delete.
+
+Must be checked on the test VPS
+- `sudo ./scripts/escape-test.sh` (also run by `smoke.sh`): every line must say "contained".
+- AppArmor user-namespace profile for podman on a real Ubuntu 24.04 kernel (WSL has no AppArmor).
+- Real HTTPS for a container domain; the three agents behind Nginx with the dashboard password; a real off-server backup and restore test of an agent.
+
+Known limits
+- Restoring a Compose app on another server gives files of non-root container users to the project user; such apps may need their data folder ownership fixed after the move.
+- Update and other long actions run in the background; their result is in the audit log (and Telegram when they fail).
+- No release yet (see above).
+
 ## v0.2.7 (2026-12-11): new look for the whole panel
 - Restrained light and dark design with soft per-service colours: tinted logo tiles (WordPress blue, Laravel red, Node green...), coloured type tags, metric colours shared by Home and Monitoring charts (CPU blue, memory violet, disk teal, load/bandwidth orange, 5xx red), blue primary buttons. Design tokens in `index.css`, colours in `lib/brand.ts`. Spec: docs/superpowers/specs/2026-12-10-ui-redesign-design.md.
 - New: top bar with breadcrumb and a status pill ("All systems normal" / "Attention needed", links to Services; a dot on phones); Ctrl K / ⌘K search for projects, pages and actions (also a Search button in the sidebar and phone header).

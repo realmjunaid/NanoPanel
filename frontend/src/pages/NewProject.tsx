@@ -178,6 +178,10 @@ export function NewProjectPage() {
                   {t.label}
                 </button>
               ))}
+              <Link to="/containers/new" role="tab" aria-selected={false} data-testid="tab-containers"
+                className="inline-flex min-h-8 items-center rounded-[5px] px-3.5 text-[13px] font-medium text-[var(--muted)] hover:text-[var(--fg)]">
+                Containers
+              </Link>
             </div>
             <div key={tab} className="np-stagger grid gap-3 sm:grid-cols-2" role="radiogroup" aria-label="Project type">
               {TABS.find((t) => t.id === tab)!.kinds.map((k, i) => (

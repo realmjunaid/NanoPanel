@@ -9,6 +9,8 @@ import { PageHeader } from "../components/Layout";
 import { KindIcon } from "../components/KindIcon";
 import { botLabel } from "../components/BotPlatform";
 import { timeAgo } from "../lib/utils";
+import { ContainerList } from "./Containers";
+import type { ContainerProject } from "../lib/api";
 
 export function NewProjectLink({ className = "", folder }: { className?: string; folder?: string }) {
   return (
@@ -178,6 +180,7 @@ function FolderSection({ f, sites }: { f: Folder; sites: Site[] }) {
 export function ProjectsPage() {
   const q = useQuery({ queryKey: ["sites"], queryFn: () => api.get<Site[]>("/sites") });
   const folders = useQuery({ queryKey: ["folders"], queryFn: () => api.get<Folder[]>("/folders") });
+  const containers = useQuery({ queryKey: ["containers"], queryFn: () => api.get<ContainerProject[]>("/containers") });
   const [newFolder, setNewFolder] = useState(false);
   const fl = folders.data ?? [];
   const loose = (q.data ?? []).filter((s) => !s.folder || !fl.some((f) => f.name === s.folder));
@@ -192,8 +195,8 @@ export function ProjectsPage() {
       <FolderDialog open={newFolder} onClose={() => setNewFolder(false)} />
       {q.error ? <ErrorBox error={q.error} onRetry={() => q.refetch()} /> : !q.data || folders.isPending ? (
         <Skeleton className="h-48" />
-      ) : q.data.length === 0 && fl.length === 0 ? (
-        <Card><EmptyState icon={<FolderGit2 />} title="No projects yet" text="Create your first project: WordPress, Laravel, Node.js, Python, a bot or a static site. Folders keep them grouped, for example one per client." /></Card>
+      ) : q.data.length === 0 && fl.length === 0 && !containers.data?.length ? (
+        <Card><EmptyState icon={<FolderGit2 />} title="No projects yet" text="Create your first project: WordPress, Laravel, Node.js, Python, a bot, a static site, a Compose app or an AI agent. Folders keep them grouped, for example one per client." /></Card>
       ) : (
         <div className="space-y-8">
           {fl.map((f) => <FolderSection key={f.name} f={f} sites={q.data!.filter((s) => s.folder === f.name)} />)}
@@ -203,6 +206,7 @@ export function ProjectsPage() {
               <Grid sites={loose} testId="projects" />
             </section>
           )}
+          {!!containers.data?.length && <ContainerList items={containers.data} />}
         </div>
       )}
     </>

@@ -3,6 +3,7 @@ pub mod apps;
 pub mod backups;
 pub mod databases;
 pub mod auth;
+pub mod containers;
 pub mod cron;
 pub mod files;
 pub mod folders;

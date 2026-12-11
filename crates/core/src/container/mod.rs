@@ -11,6 +11,7 @@
 
 pub mod agents;
 pub mod compose;
+pub mod nginx;
 pub mod quadlet;
 
 use serde::{Deserialize, Serialize};
@@ -108,6 +109,53 @@ pub struct RuntimeStatus {
     pub firewall: bool,
     /// Plain-language problems; empty when everything is ready.
     pub problems: Vec<String>,
+}
+
+/// Buttons of a container project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContainerAction {
+    /// Start everything, and at every boot.
+    Up,
+    /// Stop everything, and not at boot.
+    Down,
+    Restart,
+    /// Download the images again (same pinned tags), then restart.
+    Pull,
+    /// Build the services that have a build folder, then restart.
+    Rebuild,
+    /// Backup, download new images, restart, check health; on failure go
+    /// back to the previous images and the backup.
+    Update,
+}
+
+/// Live state of one container (service).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ServiceStatus {
+    pub name: String,
+    /// active, activating, deactivating, failed, inactive
+    pub state: String,
+    /// systemd sub state (running, exited, auto-restart, ...)
+    pub sub: String,
+    /// healthy, unhealthy, starting or "" (no health check / not running)
+    pub health: String,
+    pub restarts: u64,
+    pub memory_bytes: u64,
+    pub memory_limit_bytes: u64,
+    pub cpu_percent: f64,
+    pub cpu_limit_percent: u32,
+    pub pids: u64,
+    pub pids_limit: u64,
+    pub oom_kills: u64,
+    pub cpu_throttled_usec: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProjectStatus {
+    /// "Up" was pressed (starts at boot).
+    pub running: bool,
+    pub services: Vec<ServiceStatus>,
+    pub disk_bytes: u64,
 }
 
 /// A port a container may publish on 127.0.0.1.

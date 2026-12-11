@@ -8,7 +8,9 @@ pub mod app_admin;
 pub mod apps;
 pub mod clone;
 pub mod components;
+pub mod container_projects;
 pub mod containers;
+pub mod escape;
 pub mod databases;
 pub mod postgres;
 pub mod files;
@@ -325,6 +327,28 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
             let a = agent.clone();
             blocking(move || AgentResponse::ContainerRuntime { info: containers::status(a.host.as_ref(), &a.paths) }).await
         }
+        AgentCommand::ContainerStatus { name } => {
+            let a = agent.clone();
+            blocking(move || match container_projects::status(a.host.as_ref(), &a.paths, &name) {
+                Ok(state) => AgentResponse::ContainerState { state },
+                Err(message) => AgentResponse::Error { message },
+            })
+            .await
+        }
+        AgentCommand::ContainerLogs { name, service, lines } => {
+            let a = agent.clone();
+            blocking(move || match container_projects::logs(a.host.as_ref(), &a.paths, &name, &service, lines) {
+                Ok(text) => AgentResponse::Text { text },
+                Err(message) => AgentResponse::Error { message },
+            })
+            .await
+        }
+        // pulls and builds take minutes: not under the global lock (one
+        // project action at a time has its own lock)
+        AgentCommand::ContainerControl { name, action } => {
+            let a = agent.clone();
+            blocking(move || done(container_projects::control_locked(a.host.as_ref(), &a.paths, &name, action))).await
+        }
         AgentCommand::Unban { jail, ip } => {
             let a = agent.clone();
             blocking(move || done(system::unban(a.host.as_ref(), &jail, &ip))).await
@@ -435,6 +459,7 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
                     AgentCommand::CloneSite { from, to, dbs, mode } => done(clone::clone_site(h, p, &from, &to, &dbs, mode)),
                     AgentCommand::ServiceControl { service, action } => done(system::service_control(h, p, service, action)),
                     AgentCommand::InstallContainerRuntime => done(containers::install(h, p)),
+                    AgentCommand::ApplyContainer { spec, compose_text, env_text, secrets, dashboard_password } => done(container_projects::apply_locked(h, p, &spec, compose_text.as_deref(), env_text.as_deref(), &secrets, dashboard_password.as_deref())),
                     _ => AgentResponse::Error { message: "unsupported".into() },
                 }
             })

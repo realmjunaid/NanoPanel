@@ -76,6 +76,10 @@ async fn dns_results(st: &AppState, name: &str) -> ApiResult<(String, Vec<netinf
     Ok((spec.primary().to_string(), out))
 }
 
+pub(crate) async fn issue_pub(st: &AppState, name: &str, method: CertMethod, skip_hosts: Vec<String>) -> ApiResult<String> {
+    issue(st, name, method, skip_hosts).await
+}
+
 async fn issue(st: &AppState, name: &str, method: CertMethod, skip_hosts: Vec<String>) -> ApiResult<String> {
     let email = setting(st, "acme_email").await;
     let cloudflare_token = if method == CertMethod::Cloudflare { secret(st, "cloudflare_token").await } else { None };
@@ -89,8 +93,10 @@ async fn issue(st: &AppState, name: &str, method: CertMethod, skip_hosts: Vec<St
     };
     // The certificate is already on the server. Record that even if the expiry lookup fails.
     sqlx::query("UPDATE sites SET ssl = 1, cert_alerted_at = NULL WHERE name = ?").bind(name).execute(&st.db).await?;
+    sqlx::query("UPDATE containers SET ssl = 1 WHERE name = ?").bind(name).execute(&st.db).await?;
     if let Ok(AgentResponse::Cert { cert }) = crate::agent_client::call(&st.cfg.agent_socket, &AgentCommand::CertStatus { name: name.to_string() }).await {
         sqlx::query("UPDATE sites SET cert_expires_at = ? WHERE name = ?").bind(cert.not_after).bind(name).execute(&st.db).await?;
+        sqlx::query("UPDATE containers SET cert_expires_at = ? WHERE name = ?").bind(cert.not_after).bind(name).execute(&st.db).await?;
     }
     Ok(msg)
 }
@@ -192,7 +198,8 @@ pub async fn put_acme(State(st): State<AppState>, user: AuthUser, Json(req): Jso
 /// Daily: refresh expiry dates and alert when a certificate expires within
 /// 14 days or is missing (certbot.timer renews automatically before that).
 pub async fn check_expiry(st: &AppState) {
-    let rows: Vec<(String, Option<i64>)> = match sqlx::query_as("SELECT name, cert_alerted_at FROM sites WHERE ssl = 1").fetch_all(&st.db).await {
+    // sites and container projects (names are unique across both)
+    let rows: Vec<(String, Option<i64>)> = match sqlx::query_as("SELECT name, cert_alerted_at FROM sites WHERE ssl = 1 UNION ALL SELECT name, cert_alerted_at FROM containers WHERE ssl = 1").fetch_all(&st.db).await {
         Ok(r) => r,
         Err(_) => return,
     };
@@ -203,6 +210,7 @@ pub async fn check_expiry(st: &AppState) {
             _ => continue,
         };
         let _ = sqlx::query("UPDATE sites SET cert_expires_at = ? WHERE name = ?").bind(info.not_after).bind(&name).execute(&st.db).await;
+        let _ = sqlx::query("UPDATE containers SET cert_expires_at = ? WHERE name = ?").bind(info.not_after).bind(&name).execute(&st.db).await;
         let days_left = info.not_after.map(|n| (n - t) / 86400);
         let problem = match days_left {
             None => Some("has no certificate".to_string()),
@@ -214,6 +222,7 @@ pub async fn check_expiry(st: &AppState) {
             if alerted.map(|a| t - a > 86_000).unwrap_or(true) {
                 telegram::alert(st, format!("SSL: {name} {p}."));
                 let _ = sqlx::query("UPDATE sites SET cert_alerted_at = ? WHERE name = ?").bind(t).bind(&name).execute(&st.db).await;
+                let _ = sqlx::query("UPDATE containers SET cert_alerted_at = ? WHERE name = ?").bind(t).bind(&name).execute(&st.db).await;
             }
         }
     }

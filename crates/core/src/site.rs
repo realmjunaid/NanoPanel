@@ -22,9 +22,17 @@ pub enum SiteKind {
     /// A bot (Discord/Telegram, polling): a service, no web server. Runs on
     /// Node.js when its app has a Node version, otherwise Python.
     Bot,
+    /// Containers from the owner's compose.yml (rootless Podman).
+    Compose,
+    /// An AI agent (Hermes Agent, OpenClaw, n8n) from a fixed template.
+    Agent,
 }
 
 impl SiteKind {
+    /// Runs in rootless Podman containers.
+    pub fn is_container(self) -> bool {
+        matches!(self, SiteKind::Compose | SiteKind::Agent)
+    }
     pub fn is_php(self) -> bool {
         matches!(self, SiteKind::Wordpress | SiteKind::Laravel)
     }
@@ -44,6 +52,8 @@ impl SiteKind {
             SiteKind::Node => "Node.js app",
             SiteKind::Python => "Python web app",
             SiteKind::Bot => "Bot",
+            SiteKind::Compose => "Compose app",
+            SiteKind::Agent => "AI agent",
         }
     }
     /// Document root relative to the site home.
@@ -52,6 +62,7 @@ impl SiteKind {
             SiteKind::Static | SiteKind::Wordpress => "public",
             SiteKind::Laravel => "app/public",
             SiteKind::Node | SiteKind::Python | SiteKind::Bot => "current",
+            SiteKind::Compose | SiteKind::Agent => "data",
         }
     }
 }
@@ -124,6 +135,10 @@ pub struct SiteSpec {
     /// None means the defaults for the kind.
     #[serde(default)]
     pub limits: Option<crate::limits::ResourceLimits>,
+    /// Compose apps and AI agents. Left out of the JSON when absent, so an
+    /// older agent can still read the spec files of other projects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<crate::container::ContainerSpec>,
 }
 
 fn default_php_memory() -> u32 {
@@ -179,6 +194,21 @@ impl SiteSpec {
         }
         if let Some(l) = &self.limits {
             l.validate()?;
+        }
+        match (self.kind.is_container(), &self.container) {
+            (true, None) => return Err(ValidationError::Other("container settings are missing".into())),
+            (false, Some(_)) => return Err(ValidationError::Other("this site type has no containers".into())),
+            (true, Some(c)) => {
+                c.validate()?;
+                let agent = matches!(c.mode, crate::container::ContainerMode::Agent { .. });
+                if agent != (self.kind == SiteKind::Agent) {
+                    return Err(ValidationError::Other("container settings do not match the project type".into()));
+                }
+                if let Some(l) = &self.limits {
+                    crate::container::check_limits(l)?;
+                }
+            }
+            _ => {}
         }
         for d in &self.domains {
             validate::domain(d)?;
@@ -381,6 +411,10 @@ pub fn render_nginx(spec: &SiteSpec) -> String {
                 root = spec.kind.docroot()
             );
         }
+        SiteKind::Compose | SiteKind::Agent => {
+            let port = spec.container.as_ref().map(|c| c.port).unwrap_or(0);
+            out += &crate::container::nginx::locations(spec, port);
+        }
         SiteKind::Node | SiteKind::Python => {
             let port = spec.app.as_ref().map(|a| a.active_port()).unwrap_or(0);
             out += &format!(
@@ -570,6 +604,7 @@ mod tests {
             ssl: false,
             app: None,
             limits: None,
+            container: None,
         }
     }
 
@@ -716,6 +751,7 @@ mod ssl_tests {
             ssl,
             app: None,
             limits: None,
+            container: None,
         }
     }
 

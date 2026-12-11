@@ -72,7 +72,9 @@ impl ResourceLimits {
     pub fn default_for(kind: SiteKind) -> ResourceLimits {
         match kind {
             SiteKind::Bot => Self::preset(Preset::Tiny),
-            SiteKind::Wordpress | SiteKind::Laravel => Self::preset(Preset::Medium),
+            SiteKind::Wordpress | SiteKind::Laravel | SiteKind::Compose => Self::preset(Preset::Medium),
+            // AI agents (n8n, OpenClaw) use close to 1 GB while starting
+            SiteKind::Agent => Self::preset(Preset::Large),
             _ => Self::preset(Preset::Small),
         }
     }

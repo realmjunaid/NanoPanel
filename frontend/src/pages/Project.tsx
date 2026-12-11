@@ -11,7 +11,7 @@ import { DnsRecordsButton } from "../components/DnsRecords";
 import { cn, formatBytes, formatTime, timeAgo } from "../lib/utils";
 import { AppOverview, AppSettings, Deploy, Environment } from "./AppTabs";
 import { CronTab, EnvFileTab, FilesTab, LogsTab, type LogSel } from "./Files";
-import { SiteBackupSchedule, SiteRemoteBackups, UploadBackupButton } from "./Backups";
+import { type BackupTarget, SiteBackupSchedule, SiteRemoteBackups, UploadBackupButton } from "./Backups";
 import { DatabaseTab, WordPressTab } from "./Databases";
 import { AppAdminTab } from "./AppAdmin";
 import { CopyCard, RedisCard, StagingBanner } from "./ProjectExtras";
@@ -184,7 +184,7 @@ function Domains({ site }: { site: Site }) {
 
 const REASON: Record<Backup["reason"], string> = { manual: "Manual", pre_delete: "Before delete", pre_restore: "Before restore", pre_change: "Before change", scheduled: "Scheduled" };
 
-function Backups({ site }: { site: Site }) {
+export function LocalBackups({ site }: { site: BackupTarget }) {
   const qc = useQueryClient();
   const toast = useToast();
   const q = useQuery({ queryKey: ["backups", site.name], queryFn: () => api.get<Backup[]>(`/sites/${site.name}/backups`) });
@@ -378,7 +378,7 @@ export function ProjectPage({ name }: { name: string }) {
       {tab === "Backups" && (
         <div className="grid gap-6 lg:grid-cols-2">
           <div className="lg:col-span-2"><SiteBackupSchedule site={site} /></div>
-          <Backups site={site} />
+          <LocalBackups site={site} />
           <SiteRemoteBackups site={site} />
         </div>
       )}

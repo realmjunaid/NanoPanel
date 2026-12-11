@@ -208,3 +208,27 @@ export interface UpdateView {
 
 // Folders (group sites and apps on the Projects page)
 export interface Folder { name: string; description: string; created_at: number; sites: number }
+
+// ---- container projects (rootless Podman) ----
+export type AgentTemplate = "n8n" | "hermes" | "openclaw";
+export type ContainerKind = "compose" | "agent";
+export type ContainerAction = "up" | "down" | "restart" | "pull" | "rebuild" | "update";
+export interface RuntimeStatus {
+  installed: boolean; version: string; missing: string[]; root_api_off: boolean; delegation: boolean;
+  delegated_controllers: string[]; userns_restricted: boolean; userns_allowed: boolean; firewall: boolean; problems: string[];
+}
+export interface SecretView { name: string; label: string; set: boolean; generated: boolean; required: boolean }
+export interface TemplateView { id: AgentTemplate; label: string; version: string; image: string; secrets: SecretView[]; settings: string[] }
+export interface ContainerProject {
+  name: string; display_name: string; kind: ContainerKind; kind_label: string;
+  template: AgentTemplate | null; template_label: string | null; version: string | null;
+  port: number; primary_domain: string; domains: string[]; www_redirect: boolean; ssl: boolean; cert_expires_at: number | null;
+  limits: ResourceLimits; settings: [string, string][]; secrets: SecretView[]; public_paths: string[];
+  folder: string | null; linux_user: string; home: string; created_at: number;
+}
+export interface ServiceStatus {
+  name: string; state: string; sub: string; health: string; restarts: number;
+  memory_bytes: number; memory_limit_bytes: number; cpu_percent: number; cpu_limit_percent: number;
+  pids: number; pids_limit: number; oom_kills: number; cpu_throttled_usec: number;
+}
+export interface ProjectStatus { running: boolean; services: ServiceStatus[]; disk_bytes: number }

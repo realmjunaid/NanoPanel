@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use nanopanel_core::protocol::{BackupInfo, CertInfo, CertMethod, WebStack};
@@ -82,7 +82,7 @@ impl Paths {
             proc_sys: "/proc/sys".into(),
         }
     }
-    fn nginx_conf(&self, name: &str) -> PathBuf {
+    pub fn nginx_conf(&self, name: &str) -> PathBuf {
         self.nginx_conf_dir.join(format!("np-{name}.conf"))
     }
     fn ols_main(&self) -> PathBuf {
@@ -279,6 +279,10 @@ pub(crate) fn save_spec(paths: &Paths, spec: &SiteSpec) -> R<()> {
     fs::create_dir_all(&paths.state).map_err(io("state dir"))?;
     let _ = fs::set_permissions(&paths.state, fs::Permissions::from_mode(0o700));
     write_atomic(&paths.state_file(&spec.name), &serde_json::to_string_pretty(spec).unwrap(), 0o600)
+}
+
+pub(crate) fn ensure_common_nginx_pub(paths: &Paths) -> R<()> {
+    ensure_common_nginx(paths)
 }
 
 fn ensure_common_nginx(paths: &Paths) -> R<()> {
@@ -497,6 +501,26 @@ pub fn apply_site(host: &dyn Host, paths: &Paths, spec: &SiteSpec) -> R<String> 
     if !stack.nginx {
         return Err("Nginx is not installed. Run: sudo ./scripts/install.sh".into());
     }
+    if spec.kind.is_container() {
+        // created by ApplyContainer; here only the domain, HTTPS or limits change
+        let prev = previous.as_ref().ok_or("container projects are created from the Containers page")?;
+        let mut spec = spec.clone();
+        if let (Some(c), Some(p)) = (spec.container.as_mut(), prev.container.as_ref()) {
+            if c.mode != p.mode || c.port != p.port {
+                return Err("use the container settings to change this project".into());
+            }
+            c.running = p.running;
+        }
+        ensure_common_nginx(paths)?;
+        apply_nginx_for(host, paths, &spec)?;
+        let user = crate::containers::user_of(host, &spec.name)?;
+        crate::containers::set_limits(host, paths, user.uid, &spec.limits())?;
+        save_spec(paths, &spec)?;
+        if prev.ssl != spec.ssl || prev.domains != spec.domains || prev.limits != spec.limits {
+            crate::container_projects::refresh(host, paths, &spec)?;
+        }
+        return Ok(format!("Project {} is configured.", spec.name));
+    }
     if spec.kind.is_php() {
         if !stack.openlitespeed {
             return Err("OpenLiteSpeed is not installed. Run: sudo ./scripts/install.sh --with-ols".into());
@@ -534,6 +558,10 @@ pub fn remove_site(host: &dyn Host, paths: &Paths, name: &str) -> R<String> {
     site::site_name(name).map_err(|e| e.to_string())?;
     let all = load_specs(paths);
     let spec = all.iter().find(|s| s.name == name).cloned().ok_or("site not found")?;
+    if spec.kind.is_container() {
+        // stopped first, so databases inside (SQLite) are backed up consistent
+        crate::container_projects::stop_all(host, paths, &spec);
+    }
     // safety net: always back up first
     create_backup(host, paths, name, BackupReason::PreDelete)?;
 
@@ -544,6 +572,9 @@ pub fn remove_site(host: &dyn Host, paths: &Paths, name: &str) -> R<String> {
     }
     if spec.kind.is_app() {
         crate::apps::remove_units(host, paths, name);
+    }
+    if spec.kind.is_container() {
+        crate::container_projects::remove(host, paths, &spec);
     }
     crate::files::remove_cron(host, paths, name);
     crate::databases::drop_all(host, name);
@@ -563,6 +594,10 @@ pub fn remove_site(host: &dyn Host, paths: &Paths, name: &str) -> R<String> {
         }
     }
     let _ = fs::remove_file(paths.state_file(name));
+    if spec.kind.is_container() {
+        // the project user is gone: drop its uid from the outbound firewall
+        let _ = crate::netguard::apply(host, paths);
+    }
     let _ = fs::remove_file(crate::system::logrotate_path(paths, name));
     if spec.ssl || paths.letsencrypt_live.join(spec.cert_name()).exists() {
         let _ = host.run(Prog::Certbot, &["delete", "--non-interactive", "--cert-name", &spec.cert_name()]);
@@ -644,6 +679,13 @@ pub fn create_backup(host: &dyn Host, paths: &Paths, name: &str, reason: BackupR
     }
     let tmp = dir.join(format!(".{file}.part"));
     let user = site::linux_user_for(name);
+    // container projects: a running one is stopped while its files are
+    // copied (scheduled and manual backups; delete and restore stop it first)
+    let spec = load_specs(paths).into_iter().find(|s| s.name == name && s.container.is_some());
+    let _paused = match (&spec, reason) {
+        (Some(s), BackupReason::Manual | BackupReason::Scheduled) => crate::container_projects::pause(host, paths, s),
+        _ => None,
+    };
     let home_root = paths.home_root.to_string_lossy().into_owned();
     let tmp_s = tmp.to_string_lossy().into_owned();
     // database dumps go in as np-db/<db>.sql.gz next to the files
@@ -656,7 +698,10 @@ pub fn create_backup(host: &dyn Host, paths: &Paths, name: &str, reason: BackupR
         "--create", "--gzip", "--file", &tmp_s, "--directory", &home_root,
         "--exclude=node_modules", "--exclude=.cache", "--exclude=*/tmp/*",
         "--exclude=*/wp-content/cache/*", "--exclude=*/storage/framework/cache/*",
-        "--warning=no-file-changed",
+        // container projects: images and container layers are downloaded
+        // again; env files hold secrets the panel keeps encrypted
+        "--exclude=*/.local/share/containers", "--exclude=*/.config/nanopanel/env",
+        "--warning=no-file-changed", "--warning=no-file-ignored",
         &user,
     ];
     if matches!(dumped, Ok(n) if n > 0) {
@@ -754,6 +799,9 @@ pub fn restore_backup(host: &dyn Host, paths: &Paths, name: &str, file: &str) ->
     let spec = load_specs(paths).into_iter().find(|s| s.name == name).ok_or("site not found")?;
     // on a new server (disaster recovery) there may be nothing to save yet
     let had_files = paths.home(name).is_dir();
+    if spec.container.is_some() {
+        crate::container_projects::stop_all(host, paths, &spec);
+    }
     if had_files {
         create_backup(host, paths, name, BackupReason::PreRestore)?;
     }
@@ -778,7 +826,10 @@ pub fn restore_backup(host: &dyn Host, paths: &Paths, name: &str, file: &str) ->
     // user ids differ on another server: the files belong to this site's
     // user. Groups are kept (the web server groups have fixed ids). Done
     // while the tree is still in the root-only staging folder.
-    if let Some((uid, _)) = host.user_ids(&user) {
+    // Container projects restored on the same server keep their owners:
+    // files of container users belong to the project's subordinate ids.
+    let same_owner = spec.container.is_some() && fs::metadata(&extracted).ok().map(|m| m.uid()) == host.user_ids(&user).map(|u| u.0);
+    if let (Some((uid, _)), false) = (host.user_ids(&user), same_owner) {
         chown_tree(host, &extracted, uid, u32::MAX);
     }
     let home = paths.home(name);
@@ -791,7 +842,12 @@ pub fn restore_backup(host: &dyn Host, paths: &Paths, name: &str, file: &str) ->
         let _ = fs::remove_dir_all(&staging);
         return Err(format!("restore failed, nothing was changed: {e}"));
     }
+    let started = if spec.container.is_some() { crate::container_projects::after_restore(host, paths, &spec, &old) } else { Ok(()) };
     let _ = fs::remove_dir_all(&old);
+    if let Err(e) = started {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(format!("files were restored, but the project did not start again: {e}"));
+    }
     let dbs = crate::databases::restore_from_backup(host, name, &staging);
     let _ = fs::remove_dir_all(&staging);
     let dbs = dbs.map_err(|e| format!("files were restored, but: {e}"))?;

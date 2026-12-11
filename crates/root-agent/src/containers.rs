@@ -112,7 +112,7 @@ pub fn status(host: &dyn Host, paths: &Paths) -> RuntimeStatus {
     let mut s = RuntimeStatus::default();
     let have: Vec<String> = pkg::PODMAN_PACKAGES.iter().filter(|p| !pkg::installed(host, p).is_empty()).map(|p| p.to_string()).collect();
     s.missing = pkg::PODMAN_PACKAGES.iter().filter(|p| !have.iter().any(|h| h == *p)).map(|p| p.to_string()).collect();
-    s.installed = s.missing.is_empty() && Path::new(nanopanel_runtime::PODMAN).exists();
+    s.installed = s.missing.is_empty() && host.exists(Prog::Podman);
     if let Ok(o) = host.run(Prog::DpkgQuery, &["-W", "-f=${Version}", "podman"]) {
         if o.ok {
             s.version = o.stdout.trim().to_string();

@@ -62,7 +62,37 @@ pub fn parse_ip_json(json: &str) -> (Vec<String>, Vec<String>) {
     (v4, v6)
 }
 
-pub fn ruleset(uids: &[u32], host4: &[String], host6: &[String]) -> String {
+/// Nameservers of /etc/resolv.conf (v4, v6). The project user's own
+/// `podman pull` resolves names through them (127.0.0.53 on Ubuntu), so
+/// DNS (port 53, nothing else) to exactly these addresses stays open.
+pub fn parse_resolv(text: &str) -> (Vec<String>, Vec<String>) {
+    let (mut v4, mut v6) = (Vec::new(), Vec::new());
+    for l in text.lines() {
+        let mut w = l.split_whitespace();
+        if w.next() != Some("nameserver") {
+            continue;
+        }
+        let Some(ip) = w.next() else { continue };
+        let ip = ip.split('%').next().unwrap_or("");
+        if ip.parse::<std::net::Ipv4Addr>().is_ok() {
+            v4.push(ip.to_string());
+        } else if ip.parse::<std::net::Ipv6Addr>().is_ok() {
+            v6.push(ip.to_string());
+        }
+    }
+    v4.dedup();
+    v6.dedup();
+    (v4, v6)
+}
+
+pub fn ruleset(uids: &[u32], host4: &[String], host6: &[String], dns4: &[String], dns6: &[String]) -> String {
+    let mut dns = String::new();
+    if !dns4.is_empty() {
+        dns += &format!("        ip daddr {{ {} }} meta l4proto {{ udp, tcp }} th dport 53 accept\n", dns4.join(", "));
+    }
+    if !dns6.is_empty() {
+        dns += &format!("        ip6 daddr {{ {} }} meta l4proto {{ udp, tcp }} th dport 53 accept\n", dns6.join(", "));
+    }
     let list = |v: Vec<String>| v.join(", ");
     let v4 = list(BLOCKED_V4.iter().map(|s| s.to_string()).chain(host4.iter().cloned()).collect());
     let v6 = list(BLOCKED_V6.iter().map(|s| s.to_string()).chain(host6.iter().cloned()).collect());
@@ -83,6 +113,7 @@ pub fn ruleset(uids: &[u32], host4: &[String], host6: &[String]) -> String {
          \x20       type filter hook output priority filter; policy accept;\n\
          \x20       meta skuid != @uids accept\n\
          \x20       ct state established,related accept\n\
+         {dns}\
          \x20       ip daddr @blocked4 counter reject with icmp type admin-prohibited\n\
          \x20       ip6 daddr @blocked6 counter reject with icmpv6 type admin-prohibited\n\
          \x20   }}\n\
@@ -104,7 +135,8 @@ pub fn apply(host: &dyn Host, paths: &Paths) -> R<()> {
         Ok(o) if o.ok => parse_ip_json(&o.stdout),
         _ => (vec![], vec![]),
     };
-    let text = ruleset(&container_uids(paths), &v4, &v6);
+    let (d4, d6) = parse_resolv(&fs::read_to_string(paths.etc.join("resolv.conf")).unwrap_or_default());
+    let text = ruleset(&container_uids(paths), &v4, &v6, &d4, &d6);
     let f = rules_file(paths);
     let old = fs::read_to_string(&f).ok();
     write_atomic(&f, &text, 0o600)?;
@@ -148,7 +180,7 @@ mod tests {
 
     #[test]
     fn ruleset_blocks_the_server_and_private_ranges_for_container_uids_only() {
-        let r = ruleset(&[1001, 1002], &["203.0.113.7".into()], &["2001:db8::7".into()]);
+        let r = ruleset(&[1001, 1002], &["203.0.113.7".into()], &["2001:db8::7".into()], &["127.0.0.53".into()], &[]);
         for want in [
             "elements = { 1001, 1002 }",
             "meta skuid != @uids accept",
@@ -167,7 +199,19 @@ mod tests {
         ] {
             assert!(r.contains(want), "missing {want}\n{r}");
         }
-        assert!(!ruleset(&[], &[], &[]).contains("elements = {  }"));
+        assert!(!ruleset(&[], &[], &[], &[], &[]).contains("elements = {  }"));
+    }
+
+    #[test]
+    fn only_dns_to_the_system_resolver_is_let_through() {
+        let (d4, d6) = parse_resolv("# x\nnameserver 127.0.0.53\nnameserver fe80::1%eth0\nnameserver evil;drop\noptions edns0\n");
+        assert_eq!(d4, vec!["127.0.0.53"]);
+        assert_eq!(d6, vec!["fe80::1"]);
+        let r = ruleset(&[1001], &[], &[], &d4, &d6);
+        let dns = r.find("th dport 53 accept").unwrap();
+        assert!(dns < r.find("reject").unwrap(), "DNS rule must come before the rejects");
+        assert!(r.contains("ip daddr { 127.0.0.53 } meta l4proto { udp, tcp } th dport 53 accept"));
+        assert!(!r.contains("dport 53 accept\n        ip daddr @blocked4 counter accept"));
     }
 
     #[test]
@@ -178,7 +222,7 @@ mod tests {
             eprintln!("nft not available; skipped");
             return;
         }
-        for r in [ruleset(&[1001], &["203.0.113.7".into(), "10.1.2.3".into()], &["2001:db8::7".into()]), ruleset(&[], &[], &[])] {
+        for r in [ruleset(&[1001], &["203.0.113.7".into(), "10.1.2.3".into()], &["2001:db8::7".into()], &["127.0.0.53".into()], &["fd00::53".into()]), ruleset(&[], &[], &[], &[], &[])] {
             let d = tempfile::tempdir().unwrap();
             let f = d.path().join("r.nft");
             fs::write(&f, &r).unwrap();

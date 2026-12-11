@@ -169,3 +169,205 @@ fn limits_apply_to_one_container_only() {
         std::panic::resume_unwind(e);
     }
 }
+
+/// HTTP status code of GET `path` on 127.0.0.1:port.
+fn http_status(port: u16, path: &str) -> Option<u16> {
+    use std::io::{Read, Write};
+    let mut s = std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_secs(2)).ok()?;
+    let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+    s.write_all(format!("GET {path} HTTP/1.0\r\nHost: localhost\r\n\r\n").as_bytes()).ok()?;
+    let mut b = vec![0u8; 64];
+    let n = s.read(&mut b).ok()?;
+    let head = String::from_utf8_lossy(&b[..n]).to_string();
+    head.split_whitespace().nth(1)?.parse().ok()
+}
+
+fn agent_spec(name: &str, t: nanopanel_core::container::AgentTemplate, port: u16) -> nanopanel_core::site::SiteSpec {
+    use nanopanel_core::container::{ContainerMode, ContainerSpec};
+    nanopanel_core::site::SiteSpec {
+        name: name.into(),
+        kind: nanopanel_core::site::SiteKind::Agent,
+        domains: vec![format!("{name}.example.test")],
+        www_redirect: false,
+        php: None,
+        upload_mb: 64,
+        max_exec_secs: 60,
+        php_memory_mb: 256,
+        ssl: false,
+        app: None,
+        limits: Some(ResourceLimits::preset(Preset::Large)),
+        container: Some(ContainerSpec { mode: ContainerMode::Agent { template: t, settings: vec![("timezone".into(), "Asia/Dhaka".into())] }, port, running: false }),
+    }
+}
+
+/// Each AI agent template runs under the full hardening (read-only root,
+/// no capabilities, keep-id, limits), answers on its 127.0.0.1 port, shows
+/// status and logs, and is removed cleanly. Pass a template name as
+/// NANOPANEL_AGENT=n8n|hermes|openclaw to test one.
+#[test]
+fn agent_templates_run_hardened() {
+    use nanopanel_core::container::{agents, AgentTemplate, ContainerAction};
+    use nanopanel_root_agent::container_projects as cp;
+    if !enabled() {
+        return;
+    }
+    let host = RealHost;
+    let paths = Paths::system();
+    containers::install_check(&host, &paths);
+    let only = std::env::var("NANOPANEL_AGENT").unwrap_or_default();
+    for (i, t) in AgentTemplate::ALL.into_iter().enumerate() {
+        let id = serde_json::to_value(t).unwrap().as_str().unwrap().to_string();
+        if !only.is_empty() && only != id {
+            continue;
+        }
+        let name = format!("npag{id}");
+        let port = 18950 + i as u16;
+        let spec = agent_spec(&name, t, port);
+        let secrets: Vec<(String, String)> = agents::secrets(t).iter().filter(|d| d.generated).map(|d| (d.name.to_string(), "0123456789abcdef0123456789abcdef".to_string())).collect();
+        let _ = nanopanel_root_agent::sites::remove_site(&host, &paths, &name);
+        let result = std::panic::catch_unwind(|| {
+            let m = cp::apply(&host, &paths, &spec, None, None, &secrets, Some("a long enough pw")).expect("apply");
+            eprintln!("[{id}] {m}");
+            let conf = fs::read_to_string(paths.nginx_conf(&name)).unwrap();
+            assert!(conf.contains("auth_basic") && conf.contains(&format!("127.0.0.1:{port}")), "{conf}");
+            let unit_dir = containers::quadlet_root(&paths).join(containers::user_of(&host, &name).unwrap().uid.to_string());
+            for e in fs::read_dir(&unit_dir).unwrap().flatten() {
+                let u = fs::read_to_string(e.path()).unwrap();
+                if e.file_name().to_string_lossy().ends_with(".container") {
+                    for want in ["ReadOnly=true", "DropCapability=all", "NoNewPrivileges=true", "PidsLimit=", "--memory-swap"] {
+                        assert!(u.contains(want), "{want} missing:\n{u}");
+                    }
+                    for l in u.lines().filter(|l| l.starts_with("PublishPort=")) {
+                        assert!(l.starts_with("PublishPort=127.0.0.1:"), "{l}");
+                    }
+                }
+            }
+            let m = cp::control(&host, &paths, &name, ContainerAction::Up).expect("up");
+            eprintln!("[{id}] {m}");
+            let t0 = Instant::now();
+            let mut code = None;
+            while t0.elapsed() < Duration::from_secs(300) {
+                code = http_status(port, "/");
+                if code.is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_secs(2));
+            }
+            let st = cp::status(&host, &paths, &name).expect("status");
+            for s in &st.services {
+                eprintln!("[{id}] {} {}/{} health={} mem={}/{} pids={}/{} restarts={}", s.name, s.state, s.sub, s.health, s.memory_bytes, s.memory_limit_bytes, s.pids, s.pids_limit, s.restarts);
+            }
+            for s in &st.services {
+                let logs = cp::logs(&host, &paths, &name, &s.name, 40).unwrap_or_default();
+                eprintln!("[{id}] --- logs of {} ---\n{logs}", s.name);
+            }
+            assert!(code.is_some(), "[{id}] nothing answered on 127.0.0.1:{port} in 5 minutes");
+            for s in &st.services {
+                assert_eq!(s.state, "active", "[{id}] {} is {}", s.name, s.state);
+                assert!(s.memory_limit_bytes > 0 && s.pids_limit > 0, "[{id}] limits missing on {}", s.name);
+            }
+            // nothing is published on other addresses
+            let tcp = fs::read_to_string("/proc/net/tcp").unwrap();
+            assert!(nanopanel_root_agent::sites::listens_on(&tcp, port) && !nanopanel_root_agent::sites::listens_publicly_on(&tcp, port));
+            eprintln!("[{id}] answered HTTP {code:?}");
+        });
+        let r = nanopanel_root_agent::sites::remove_site(&host, &paths, &name);
+        eprintln!("[{id}] remove: {r:?}");
+        assert!(!containers::quadlet_root(&paths).join("x").exists());
+        assert!(!cp::sources_dir(&paths, &name).exists(), "sources left behind");
+        if let Err(e) = result {
+            std::panic::resume_unwind(e);
+        }
+    }
+}
+
+/// The escape suite (scripts/escape-test.sh runs the same code on the VPS).
+/// A listener on all addresses stands in for the panel port: it must be
+/// unreachable from containers like SSH, Nginx and MariaDB.
+#[test]
+fn escape_suite_passes() {
+    if !enabled() {
+        return;
+    }
+    let host = RealHost;
+    let paths = Paths::system();
+    let fake_panel = std::net::TcpListener::bind(("0.0.0.0", 18998)).unwrap();
+    std::thread::spawn(move || for c in fake_panel.incoming() { drop(c) });
+    let checks = nanopanel_root_agent::escape::run(&host, &paths, 18998);
+    let all = nanopanel_root_agent::escape::report(&checks);
+    assert!(all, "escape suite failed");
+    assert!(checks.len() > 25, "only {} checks ran", checks.len());
+}
+
+/// Real Compose apps as an owner would paste them (compatibility notes in
+/// PROGRESS.md). NANOPANEL_APP=kuma|gitea|wordpress tests one.
+#[test]
+fn real_compose_apps_run() {
+    use nanopanel_core::container::{ContainerMode, ContainerSpec};
+    if !enabled() {
+        return;
+    }
+    let host = RealHost;
+    let paths = Paths::system();
+    let only = std::env::var("NANOPANEL_APP").ok();
+    let apps: [(&str, u16, &str, &str, &str); 3] = [
+        ("kuma", 18961, "/", "services:\n  kuma:\n    image: docker.io/louislam/uptime-kuma:1.23.16\n    restart: unless-stopped\n    ports: [\"127.0.0.1:18961:3001\"]\n    volumes: [\"./kuma:/app/data\"]\n", ""),
+        ("gitea", 18962, "/", "services:\n  gitea:\n    image: docker.io/gitea/gitea:1.22.6-rootless\n    restart: always\n    environment:\n      - GITEA__database__DB_TYPE=sqlite3\n      - GITEA__server__ROOT_URL=http://gitea.example.test/\n    ports: [\"127.0.0.1:18962:3000\"]\n    volumes:\n      - ./gitea-data:/var/lib/gitea\n      - ./gitea-config:/etc/gitea\n", ""),
+        (
+            "wordpress",
+            18963,
+            "/wp-admin/install.php",
+            "services:\n  db:\n    image: docker.io/library/mariadb:11.4\n    restart: always\n    environment:\n      MARIADB_DATABASE: wp\n      MARIADB_USER: wp\n      MARIADB_PASSWORD: ${DB_PASSWORD}\n      MARIADB_RANDOM_ROOT_PASSWORD: \"1\"\n    volumes: [\"./db:/var/lib/mysql\"]\n  wordpress:\n    image: docker.io/library/wordpress:6.7-apache\n    restart: always\n    depends_on: [db]\n    environment:\n      WORDPRESS_DB_HOST: db\n      WORDPRESS_DB_USER: wp\n      WORDPRESS_DB_PASSWORD: ${DB_PASSWORD}\n      WORDPRESS_DB_NAME: wp\n    ports: [\"127.0.0.1:18963:80\"]\n    volumes: [\"./wp:/var/www/html\"]\n",
+            "DB_PASSWORD=a-test-password-123\n",
+        ),
+    ];
+    let mut failed = Vec::new();
+    for (app, port, path, yml, env) in apps {
+        if only.as_deref().is_some_and(|o| o != app) {
+            continue;
+        }
+        let name = format!("npapp{app}");
+        let spec = nanopanel_core::site::SiteSpec {
+            name: name.clone(),
+            kind: nanopanel_core::site::SiteKind::Compose,
+            domains: vec![format!("{app}.example.test")],
+            www_redirect: false,
+            php: None,
+            upload_mb: 64,
+            max_exec_secs: 60,
+            php_memory_mb: 256,
+            ssl: false,
+            app: None,
+            limits: Some(ResourceLimits::preset(Preset::Medium)),
+            container: Some(ContainerSpec { mode: ContainerMode::Compose, port, running: false }),
+        };
+        let cp = nanopanel_root_agent::container_projects::apply(&host, &paths, &spec, Some(yml), Some(env), &[], None);
+        eprintln!("[{app}] apply: {cp:?}");
+        let r = cp.and_then(|_| nanopanel_root_agent::container_projects::control(&host, &paths, &name, nanopanel_core::container::ContainerAction::Up));
+        eprintln!("[{app}] up: {r:?}");
+        let t = Instant::now();
+        let mut code = None;
+        while r.is_ok() && t.elapsed() < Duration::from_secs(300) {
+            code = http_status(port, path);
+            if code.is_some_and(|c| c < 500) {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(3));
+        }
+        eprintln!("[{app}] HTTP {code:?} after {}s", t.elapsed().as_secs());
+        if let Ok(st) = nanopanel_root_agent::container_projects::status(&host, &paths, &name) {
+            for s in &st.services {
+                eprintln!("[{app}] {} {}/{} mem={}/{} restarts={}", s.name, s.state, s.sub, s.memory_bytes, s.memory_limit_bytes, s.restarts);
+                if let Ok(l) = nanopanel_root_agent::container_projects::logs(&host, &paths, &name, &s.name, 15) {
+                    eprintln!("[{app}] --- {} logs ---\n{l}", s.name);
+                }
+            }
+        }
+        if !code.is_some_and(|c| c < 500) {
+            failed.push(app);
+        }
+        eprintln!("[{app}] remove: {:?}", nanopanel_root_agent::sites::remove_site(&host, &paths, &name));
+        let _ = fs::remove_dir_all(paths.backups.join(&name));
+    }
+    assert!(failed.is_empty(), "did not answer: {failed:?}");
+}

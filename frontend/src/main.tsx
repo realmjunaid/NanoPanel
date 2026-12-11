@@ -25,6 +25,7 @@ import { DatabasesPage } from "./pages/Databases";
 import { BackupsPage } from "./pages/Backups";
 import { ServerPage } from "./pages/Server";
 import { ServicesPage } from "./pages/Services";
+import { ContainerProjectPage, NewContainerPage } from "./pages/Containers";
 
 applyTheme();
 
@@ -82,11 +83,21 @@ const projectRoute = createRoute({
     return <ProjectPage key={name} name={name} />;
   },
 });
+const containerRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/containers/$name",
+  component: function ContainerRouteView() {
+    const { name } = containerRoute.useParams();
+    return <ContainerProjectPage key={name} />;
+  },
+});
 const routes = [
   createRoute({ getParentRoute: () => appRoute, path: "/", component: () => <MePage page={HomePage} /> }),
   createRoute({ getParentRoute: () => appRoute, path: "/projects", component: ProjectsPage }),
   createRoute({ getParentRoute: () => appRoute, path: "/projects/new", component: NewProjectPage, validateSearch: (s: Record<string, unknown>): { folder?: string } => (typeof s.folder === "string" ? { folder: s.folder } : {}) }),
   projectRoute,
+  createRoute({ getParentRoute: () => appRoute, path: "/containers/new", component: NewContainerPage }),
+  containerRoute,
   createRoute({ getParentRoute: () => appRoute, path: "/databases", component: DatabasesPage }),
   createRoute({ getParentRoute: () => appRoute, path: "/monitoring", component: lazyRouteComponent(() => import("./pages/Monitoring"), "MonitoringPage") }),
   createRoute({ getParentRoute: () => appRoute, path: "/backups", component: BackupsPage }),

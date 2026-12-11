@@ -19,7 +19,7 @@ use crate::auth::AuthUser;
 use crate::db::now;
 use crate::error::{ApiError, ApiResult};
 use crate::routes::apps::UploadGuard;
-use crate::routes::{files, sites};
+use crate::routes::files;
 use crate::state::AppState;
 use crate::telegram;
 
@@ -160,8 +160,42 @@ fn freq_str(f: Frequency) -> &'static str {
     }
 }
 
+/// What a project's backups belong to: a site or a container project.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Target {
+    Site(i64),
+    Container(i64),
+}
+
+impl Target {
+    fn table(self) -> (&'static str, &'static str, i64) {
+        match self {
+            Target::Site(id) => ("backup_schedules", "site_id", id),
+            Target::Container(id) => ("container_backup_schedules", "container_id", id),
+        }
+    }
+}
+
+/// Find a project by name (sites first, then container projects) and its
+/// kind for the Backups page; 404 when there is neither.
+pub(crate) async fn target(st: &AppState, name: &str) -> ApiResult<(Target, String)> {
+    site::site_name(name).map_err(|_| ApiError::not_found())?;
+    if let Some((id, kind)) = sqlx::query_as::<_, (i64, String)>("SELECT id, kind FROM sites WHERE name = ?").bind(name).fetch_optional(&st.db).await? {
+        return Ok((Target::Site(id), kind));
+    }
+    match sqlx::query_as::<_, (i64, String, String)>("SELECT id, mode, template FROM containers WHERE name = ?").bind(name).fetch_optional(&st.db).await? {
+        Some((id, mode, template)) => Ok((Target::Container(id), if template.is_empty() { mode } else { template })),
+        None => Err(ApiError::not_found()),
+    }
+}
+
 async fn site_sched(st: &AppState, site_id: i64) -> ApiResult<Sched> {
-    let r: Option<SchedRow> = sqlx::query_as("SELECT frequency, hour, weekday, keep_local, keep_remote, remote FROM backup_schedules WHERE site_id = ?").bind(site_id).fetch_optional(&st.db).await?;
+    sched_of(st, Target::Site(site_id)).await
+}
+
+async fn sched_of(st: &AppState, t: Target) -> ApiResult<Sched> {
+    let (table, col, id) = t.table();
+    let r: Option<SchedRow> = sqlx::query_as(&format!("SELECT frequency, hour, weekday, keep_local, keep_remote, remote FROM {table} WHERE {col} = ?")).bind(id).fetch_optional(&st.db).await?;
     Ok(r.map(|r| Sched { frequency: freq(&r.frequency), hour: r.hour as u8, weekday: r.weekday as u8, keep_local: r.keep_local as u32, keep_remote: r.keep_remote as u32, remote: r.remote }).unwrap_or_else(Sched::site_default))
 }
 
@@ -354,8 +388,14 @@ pub async fn tick(st: &AppState) {
         .fetch_all(&st.db)
         .await
         .unwrap_or_default();
-    for (id, name) in &rows {
-        let Ok(s) = site_sched(st, *id).await else { continue };
+    let ct: Vec<(i64, String)> = sqlx::query_as("SELECT c.id, c.name FROM containers c JOIN container_backup_schedules b ON b.container_id = c.id WHERE b.frequency != 'off' ORDER BY c.name")
+        .fetch_all(&st.db)
+        .await
+        .unwrap_or_default();
+    let due: Vec<(Target, String)> = rows.iter().map(|(i, n)| (Target::Site(*i), n.clone())).chain(ct.iter().map(|(i, n)| (Target::Container(*i), n.clone()))).collect();
+    let rows: Vec<(i64, String)> = rows.into_iter().chain(ct).collect();
+    for (t, name) in &due {
+        let Ok(s) = sched_of(st, *t).await else { continue };
         if s.schedule().due(now(), status(st, name).await.last_run_at) {
             let _ = run_backup(st, name, &s, BackupReason::Scheduled).await;
         }
@@ -560,6 +600,12 @@ pub async fn overview(State(st): State<AppState>, _u: AuthUser) -> ApiResult<Jso
         let s = site_sched(&st, id).await?;
         sites.push(OwnerView { next_run: s.schedule().next_slot(t), schedule: s, status: status(&st, &name).await, name, kind: Some(kind) });
     }
+    let rows: Vec<(i64, String, String, String)> = sqlx::query_as("SELECT id, name, mode, template FROM containers ORDER BY name").fetch_all(&st.db).await?;
+    for (id, name, mode, template) in rows {
+        let s = sched_of(&st, Target::Container(id)).await?;
+        sites.push(OwnerView { next_run: s.schedule().next_slot(t), schedule: s, status: status(&st, &name).await, name, kind: Some(if template.is_empty() { mode } else { template }) });
+    }
+    sites.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(Json(Overview { storage: storage_view(&st).await?, panel, sites, verify_every_days: VERIFY_EVERY / 86_400 }))
 }
 
@@ -636,19 +682,20 @@ pub async fn download_panel(State(st): State<AppState>, user: AuthUser, Path(fil
 // ---------------- routes: per project ----------------
 
 pub async fn get_site_schedule(State(st): State<AppState>, _u: AuthUser, Path(name): Path<String>) -> ApiResult<Json<OwnerView>> {
-    let (id, v) = sites::load_pub(&st, &name).await?;
-    let s = site_sched(&st, id).await?;
-    Ok(Json(OwnerView { next_run: s.schedule().next_slot(now()), schedule: s, status: status(&st, &name).await, kind: Some(format!("{:?}", v.kind).to_lowercase()), name }))
+    let (t, kind) = target(&st, &name).await?;
+    let s = sched_of(&st, t).await?;
+    Ok(Json(OwnerView { next_run: s.schedule().next_slot(now()), schedule: s, status: status(&st, &name).await, kind: Some(kind), name }))
 }
 
 pub async fn put_site_schedule(State(st): State<AppState>, user: AuthUser, Path(name): Path<String>, Json(s): Json<Sched>) -> ApiResult<Json<OwnerView>> {
-    let (id, v) = sites::load_pub(&st, &name).await?;
+    let (t, kind) = target(&st, &name).await?;
     s.validate()?;
-    sqlx::query(
-        "INSERT INTO backup_schedules (site_id, frequency, hour, weekday, keep_local, keep_remote, remote) VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(site_id) DO UPDATE SET frequency = excluded.frequency, hour = excluded.hour, weekday = excluded.weekday,
-           keep_local = excluded.keep_local, keep_remote = excluded.keep_remote, remote = excluded.remote",
-    )
+    let (table, col, id) = t.table();
+    sqlx::query(&format!(
+        "INSERT INTO {table} ({col}, frequency, hour, weekday, keep_local, keep_remote, remote) VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT({col}) DO UPDATE SET frequency = excluded.frequency, hour = excluded.hour, weekday = excluded.weekday,
+           keep_local = excluded.keep_local, keep_remote = excluded.keep_remote, remote = excluded.remote"
+    ))
     .bind(id)
     .bind(freq_str(s.frequency))
     .bind(s.hour as i64)
@@ -659,27 +706,27 @@ pub async fn put_site_schedule(State(st): State<AppState>, user: AuthUser, Path(
     .execute(&st.db)
     .await?;
     audit::record(&st.db, Entry { actor: &user.username, action: "backup.schedule", target: &name, ip: &user.ip, ok: true, detail: freq_str(s.frequency) }).await;
-    Ok(Json(OwnerView { next_run: s.schedule().next_slot(now()), schedule: s, status: status(&st, &name).await, kind: Some(format!("{:?}", v.kind).to_lowercase()), name }))
+    Ok(Json(OwnerView { next_run: s.schedule().next_slot(now()), schedule: s, status: status(&st, &name).await, kind: Some(kind), name }))
 }
 
 pub async fn run_site(State(st): State<AppState>, user: AuthUser, Path(name): Path<String>) -> ApiResult<Json<serde_json::Value>> {
-    let (id, _) = sites::load_pub(&st, &name).await?;
-    let s = site_sched(&st, id).await?;
+    let (t, _) = target(&st, &name).await?;
+    let s = sched_of(&st, t).await?;
     owner_run(&st, &user, &name, s).await
 }
 
 pub async fn verify_site(State(st): State<AppState>, user: AuthUser, Path(name): Path<String>) -> ApiResult<Json<serde_json::Value>> {
-    sites::load_pub(&st, &name).await?;
+    target(&st, &name).await?;
     owner_verify(&st, &user, &name).await
 }
 
 pub async fn site_remote(State(st): State<AppState>, _u: AuthUser, Path(name): Path<String>) -> ApiResult<Json<Vec<RemoteFile>>> {
-    sites::load_pub(&st, &name).await?;
+    target(&st, &name).await?;
     Ok(Json(remote_list(&st, &name).await?))
 }
 
 pub async fn upload_one(State(st): State<AppState>, user: AuthUser, Path((name, file)): Path<(String, String)>) -> ApiResult<Json<serde_json::Value>> {
-    sites::load_pub(&st, &name).await?;
+    target(&st, &name).await?;
     site::backup_file_name(&file, &name).map_err(|_| ApiError::not_found())?;
     let d = dest(&st, false).await?.ok_or_else(|| ApiError::bad_request("Set up off-server storage on the Backups page first."))?;
     let r = remote_call(&st, &d, RemoteOp::Upload { site: name.clone(), file: file.clone() }).await;
@@ -695,7 +742,7 @@ pub async fn upload_one(State(st): State<AppState>, user: AuthUser, Path((name, 
 
 /// Bring an off-server copy back (if it is not on the server) and restore it.
 pub async fn restore_remote(State(st): State<AppState>, user: AuthUser, Path((name, file)): Path<(String, String)>) -> ApiResult<Json<serde_json::Value>> {
-    sites::load_pub(&st, &name).await?;
+    target(&st, &name).await?;
     site::backup_file_name(&file, &name).map_err(|_| ApiError::not_found())?;
     let d = dest(&st, true).await?.ok_or_else(|| ApiError::bad_request("Set up off-server storage first."))?;
     let local = match call_api(&st.cfg.agent_socket, &AgentCommand::ListBackups { name: name.clone() }).await? {
@@ -717,7 +764,7 @@ pub async fn restore_remote(State(st): State<AppState>, user: AuthUser, Path((na
 }
 
 pub async fn delete_remote(State(st): State<AppState>, user: AuthUser, Path((name, file)): Path<(String, String)>) -> ApiResult<Json<serde_json::Value>> {
-    sites::load_pub(&st, &name).await?;
+    target(&st, &name).await?;
     site::backup_file_name(&file, &name).map_err(|_| ApiError::not_found())?;
     let d = dest(&st, false).await?.ok_or_else(|| ApiError::bad_request("Set up off-server storage first."))?;
     let r = remote_call(&st, &d, RemoteOp::Delete { site: name.clone(), file: file.clone() }).await;
@@ -727,7 +774,7 @@ pub async fn delete_remote(State(st): State<AppState>, user: AuthUser, Path((nam
 }
 
 pub async fn download_site(State(st): State<AppState>, user: AuthUser, Path((name, file)): Path<(String, String)>) -> ApiResult<Response> {
-    sites::load_pub(&st, &name).await?;
+    target(&st, &name).await?;
     download(&st, &user, &name, &file).await
 }
 

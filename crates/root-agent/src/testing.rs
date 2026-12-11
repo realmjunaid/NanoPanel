@@ -12,6 +12,12 @@ use crate::sites::Paths;
 
 #[derive(Default)]
 pub struct FakeHost {
+    /// Simulate container project users (e2e sandbox): `np_*` users get
+    /// their own uid even when the tests run as root, their systemd starts
+    /// (a bus file appears), and `systemctl --user` keeps unit states.
+    pub fake_containers: bool,
+    pub user_units: Mutex<HashSet<String>>,
+    pub run_dir: Mutex<Option<PathBuf>>,
     pub users: Mutex<HashSet<String>>,
     pub calls: Mutex<Vec<String>>,
     pub nginx_fails: Mutex<bool>,
@@ -133,6 +139,7 @@ impl FakeHost {
         *h.journal_dir.lock().unwrap() = Some(paths.deploy_logs.parent().unwrap().join("journal"));
         *h.fake_prefixes.lock().unwrap() = vec![paths.ols_root.clone()];
         *h.proc_net.lock().unwrap() = Some(paths.proc_net.clone());
+        *h.run_dir.lock().unwrap() = Some(paths.run_dir.clone());
         let mut h = h;
         h.real_chown_dir = Some(paths.uploads.clone());
         h
@@ -307,6 +314,7 @@ impl Host for FakeHost {
             Prog::Setpriv if args.iter().any(|a| *a == "/usr/bin/psql" || *a == "/usr/bin/pg_dump") => {
                 spawn_io(prog.path(), args, input, stdout, &[("PATH", "/usr/bin:/bin"), ("LANG", "C.UTF-8")])
             }
+            Prog::Openssl => spawn_io(prog.path(), args, input, stdout, &[("PATH", "/usr/bin:/bin")]),
             Prog::Mariadb | Prog::MariadbDump | Prog::Gzip | Prog::Sha512sum | Prog::Sha256sum | Prog::Curl => {
                 spawn_io(prog.path(), args, input, stdout, &[("PATH", "/usr/bin:/bin"), ("LANG", "C.UTF-8")])
             }
@@ -372,6 +380,38 @@ impl Host for FakeHost {
                 ok(true)
             }
             Prog::Nginx if args.contains(&"-t") => ok(!*self.nginx_fails.lock().unwrap()),
+            Prog::Systemctl if self.fake_containers && args.first() == Some(&"--user") => {
+                let units: Vec<String> = args.iter().filter(|a| a.starts_with("np-")).map(|a| format!("{}:{a}", args[2])).collect();
+                let mut set = self.user_units.lock().unwrap();
+                match args.get(3).copied() {
+                    Some("start") | Some("restart") => units.into_iter().for_each(|u| { set.insert(u); }),
+                    Some("stop") => units.iter().for_each(|u| { set.remove(u); }),
+                    Some("show") => {
+                        let on = units.first().is_some_and(|u| set.contains(u));
+                        return Ok(CmdOut { ok: true, stdout: format!("ActiveState={}\nSubState={}\nNRestarts=0\n", if on { "active" } else { "inactive" }, if on { "running" } else { "dead" }), stderr: String::new() });
+                    }
+                    _ => {}
+                }
+                ok(true)
+            }
+            Prog::Systemctl if self.fake_containers && args.len() == 2 && args[0] == "start" && args[1].starts_with("user@") => {
+                if let (Some(dir), Some(uid)) = (self.run_dir.lock().unwrap().clone(), args[1].strip_prefix("user@").and_then(|u| u.strip_suffix(".service"))) {
+                    let d = dir.join("user").join(uid);
+                    std::fs::create_dir_all(&d)?;
+                    std::fs::write(d.join("bus"), "")?;
+                }
+                ok(true)
+            }
+            Prog::Systemctl if self.fake_containers && args.first() == Some(&"is-active") && args.iter().any(|a| a.starts_with("podman.")) => ok(false),
+            Prog::AptGet if self.fake_containers && args.first() == Some(&"install") => {
+                let mut p = self.packages.lock().unwrap();
+                for a in args.iter().skip(1).filter(|a| !a.starts_with('-')) {
+                    if !p.iter().any(|x| x == a) {
+                        p.push(a.to_string());
+                    }
+                }
+                ok(true)
+            }
             Prog::Systemctl if args.iter().any(|a| a.starts_with("np-")) => self.fake_systemctl(args),
             Prog::Journalctl => self.fake_journal(args),
             Prog::Mariadb | Prog::MariadbDump | Prog::Gzip | Prog::Sha512sum => {
@@ -453,6 +493,11 @@ impl Host for FakeHost {
             let c = std::ffi::CString::new(user).ok()?;
             let pw = unsafe { libc::getpwnam(c.as_ptr()) };
             return (!pw.is_null()).then(|| unsafe { ((*pw).pw_uid, (*pw).pw_gid) });
+        }
+        if self.fake_containers && user.starts_with("np_") && self.users.lock().unwrap().contains(user) && unsafe { libc::getuid() } == 0 {
+            // a stable fake uid per user: container projects refuse uid 0
+            let n = 61000 + user.bytes().fold(0u32, |a, b| (a.wrapping_mul(31).wrapping_add(b as u32)) % 4000);
+            return Some((n, n));
         }
         self.users.lock().unwrap().contains(user).then(|| unsafe { (libc::getuid(), libc::getgid()) })
     }

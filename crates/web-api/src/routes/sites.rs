@@ -195,6 +195,7 @@ pub(crate) fn spec_of(v: &SiteView) -> SiteSpec {
         ssl: v.ssl,
         app: v.app.clone(),
         limits: Some(v.limits.clone()),
+        container: None,
     }
 }
 
@@ -206,6 +207,9 @@ pub(crate) async fn check_domains_free(st: &AppState, spec: &SiteSpec) -> ApiRes
                 return Err(ApiError::bad_request(format!("{h} is used by the panel. Change it in Settings first.")));
             }
         }
+    }
+    if let Some((h, n)) = crate::routes::containers::domain_owner(st, &spec.name, &spec.all_hosts()).await? {
+        return Err(ApiError::bad_request(format!("{h} is already used by project {n}.")));
     }
     let names: Vec<(String,)> = sqlx::query_as("SELECT name FROM sites WHERE name != ?").bind(&spec.name).fetch_all(&st.db).await?;
     for (n,) in names {
@@ -346,13 +350,13 @@ pub async fn create(State(st): State<AppState>, user: AuthUser, Json(req): Json<
         ssl: false,
         app,
         limits: Some(ResourceLimits::default_for(req.kind)),
+        container: None,
     };
     spec.validate()?;
     if spec.kind.is_app() {
         crate::routes::limits::check_capacity(&st, &spec.name, spec.limits.as_ref().unwrap()).await?;
     }
-    let exists: Option<(i64,)> = sqlx::query_as("SELECT id FROM sites WHERE name = ?").bind(&spec.name).fetch_optional(&st.db).await?;
-    if exists.is_some() {
+    if crate::routes::containers::name_taken(&st, &spec.name).await? {
         return Err(ApiError::bad_request("A project with this name already exists.").hint("Pick another name."));
     }
     check_domains_free(&st, &spec).await?;
@@ -600,7 +604,7 @@ pub async fn delete(State(st): State<AppState>, user: AuthUser, Path(name): Path
 }
 
 pub async fn backups(State(st): State<AppState>, _u: AuthUser, Path(name): Path<String>) -> ApiResult<Json<Vec<BackupInfo>>> {
-    load(&st, &name).await?;
+    crate::routes::backups::target(&st, &name).await?;
     match call_api(&st.cfg.agent_socket, &AgentCommand::ListBackups { name }).await? {
         AgentResponse::Backups { backups } => Ok(Json(backups)),
         _ => Err(ApiError::internal("unexpected agent answer")),
@@ -608,7 +612,7 @@ pub async fn backups(State(st): State<AppState>, _u: AuthUser, Path(name): Path<
 }
 
 pub async fn create_backup(State(st): State<AppState>, user: AuthUser, Path(name): Path<String>) -> ApiResult<Json<BackupInfo>> {
-    load(&st, &name).await?;
+    crate::routes::backups::target(&st, &name).await?;
     let r = call_api(&st.cfg.agent_socket, &AgentCommand::CreateBackup { name: name.clone(), reason: BackupReason::Manual }).await;
     audit::record(&st.db, Entry { actor: &user.username, action: "backup.create", target: &name, ip: &user.ip, ok: r.is_ok(), detail: "" }).await;
     match r {
@@ -622,7 +626,7 @@ pub async fn create_backup(State(st): State<AppState>, user: AuthUser, Path(name
 }
 
 pub async fn restore_backup(State(st): State<AppState>, user: AuthUser, Path((name, file)): Path<(String, String)>) -> ApiResult<Json<serde_json::Value>> {
-    load(&st, &name).await?;
+    crate::routes::backups::target(&st, &name).await?;
     site::backup_file_name(&file, &name).map_err(|_| ApiError::not_found())?;
     let r = call_api(&st.cfg.agent_socket, &AgentCommand::RestoreBackup { name: name.clone(), file: file.clone() }).await;
     audit::record(&st.db, Entry { actor: &user.username, action: "backup.restore", target: &name, ip: &user.ip, ok: r.is_ok(), detail: &file }).await;
@@ -635,7 +639,7 @@ pub async fn restore_backup(State(st): State<AppState>, user: AuthUser, Path((na
 }
 
 pub async fn delete_backup(State(st): State<AppState>, user: AuthUser, Path((name, file)): Path<(String, String)>) -> ApiResult<Json<serde_json::Value>> {
-    load(&st, &name).await?;
+    crate::routes::backups::target(&st, &name).await?;
     site::backup_file_name(&file, &name).map_err(|_| ApiError::not_found())?;
     let r = call_api(&st.cfg.agent_socket, &AgentCommand::DeleteBackup { name: name.clone(), file: file.clone() }).await;
     audit::record(&st.db, Entry { actor: &user.username, action: "backup.delete", target: &name, ip: &user.ip, ok: r.is_ok(), detail: &file }).await;

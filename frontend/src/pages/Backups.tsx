@@ -7,7 +7,7 @@ import { Link } from "@tanstack/react-router";
 import { CheckCircle2, Cloud, CloudUpload, Download, HardDrive, KeyRound, Play, ShieldCheck, Trash2, XCircle } from "lucide-react";
 import {
   api, type BackupOverview, type BackupOwner, type BackupSchedule, type BackupStatus, type Msg, type PanelFiles, type RemoteFile,
-  type S3Provider, type Site, type StorageSaved, type StorageView,
+  type S3Provider, type StorageSaved, type StorageView,
 } from "../lib/api";
 import { Badge, Button, Card, CardTitle, ConfirmDialog, Dialog, EmptyState, ErrorBox, Field, Input, Select, Skeleton, Toggle, useToast } from "../components/ui";
 import { PageHeader } from "../components/Layout";
@@ -359,7 +359,10 @@ export function BackupsPage() {
 
 // ---------------- project Backups tab ----------------
 
-export function SiteBackupSchedule({ site }: { site: Site }) {
+/** A site or a container project: backups only need its name. */
+export type BackupTarget = { name: string; kind?: string };
+
+export function SiteBackupSchedule({ site }: { site: BackupTarget }) {
   const qc = useQueryClient();
   const toast = useToast();
   const q = useQuery({ queryKey: ["backups", "site", site.name], queryFn: () => api.get<BackupOwner>(`/sites/${site.name}/backups/schedule`) });
@@ -387,7 +390,7 @@ export function SiteBackupSchedule({ site }: { site: Site }) {
   );
 }
 
-export function SiteRemoteBackups({ site }: { site: Site }) {
+export function SiteRemoteBackups({ site }: { site: BackupTarget }) {
   const qc = useQueryClient();
   const toast = useToast();
   const storage = useQuery({ queryKey: ["backups", "storage"], queryFn: () => api.get<StorageView>("/backups/storage") });
@@ -432,7 +435,7 @@ export function SiteRemoteBackups({ site }: { site: Site }) {
   );
 }
 
-export function UploadBackupButton({ site, file }: { site: Site; file: string }) {
+export function UploadBackupButton({ site, file }: { site: BackupTarget; file: string }) {
   const qc = useQueryClient();
   const toast = useToast();
   const up = useMutation({

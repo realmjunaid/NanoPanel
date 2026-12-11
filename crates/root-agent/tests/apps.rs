@@ -47,6 +47,7 @@ fn node_spec(name: &str, port: u16, start: &str) -> SiteSpec {
             active: Slot::A,
         }),
         limits: None,
+        container: None,
     }
 }
 
@@ -279,6 +280,7 @@ async fn python_bot_runs_in_venv() {
             active: Slot::A,
         }),
         limits: None,
+        container: None,
     };
     sites::apply_site(agent.host.as_ref(), &agent.paths, &spec).unwrap();
     let dropin = std::fs::read_to_string(agent.paths.systemd_dir.join("np-bot1-a.service.d/50-limits.conf")).unwrap();

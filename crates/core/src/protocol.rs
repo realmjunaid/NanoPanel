@@ -253,6 +253,26 @@ pub enum AgentCommand {
     /// delegate cgroup limits to project users, allow user namespaces for
     /// podman through AppArmor, load the outbound firewall.
     InstallContainerRuntime,
+    /// Create or update a container project: Linux user, definitions,
+    /// firewall, Nginx. Compose apps send their compose.yml and .env (checked
+    /// again here); agents send only secrets for their template.
+    ApplyContainer {
+        spec: SiteSpec,
+        #[serde(default)]
+        compose_text: Option<String>,
+        #[serde(default)]
+        env_text: Option<String>,
+        /// Secret settings of an AI agent (API keys, tokens).
+        #[serde(default)]
+        secrets: Vec<(String, String)>,
+        /// Dashboard login of an AI agent (Nginx basic auth, user "admin").
+        #[serde(default)]
+        dashboard_password: Option<String>,
+    },
+    ContainerControl { name: String, action: crate::container::ContainerAction },
+    ContainerStatus { name: String },
+    /// Last lines of one service (container output and its start errors).
+    ContainerLogs { name: String, service: String, lines: u32 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -453,6 +473,9 @@ impl AgentCommand {
             AgentCommand::SetSwap { .. } => 600,
             AgentCommand::ContainerRuntimeStatus => 30,
             AgentCommand::InstallContainerRuntime => 1800,
+            AgentCommand::ApplyContainer { .. } => 600,
+            AgentCommand::ContainerControl { .. } => 3600,
+            AgentCommand::ContainerStatus { .. } | AgentCommand::ContainerLogs { .. } => 60,
             AgentCommand::RedisStatus | AgentCommand::SetRedisSite { .. } => 30,
             AgentCommand::SetupRedis { .. } | AgentCommand::WpRedis { .. } => 900,
             AgentCommand::CloneSite { .. } => 6 * 3600,
@@ -504,6 +527,16 @@ pub struct SiteSample {
     pub requests: u64,
     pub bytes_out: u64,
     pub errors_5xx: u64,
+    /// Container projects: processes killed for running out of memory
+    /// inside its containers (cumulative).
+    #[serde(default)]
+    pub oom_kills: u64,
+    /// Container projects: CPU periods and how many of them were throttled
+    /// by the CPU limit (cumulative).
+    #[serde(default)]
+    pub cpu_periods: u64,
+    #[serde(default)]
+    pub cpu_throttled: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -542,6 +575,7 @@ pub enum AgentResponse {
     Updates { info: crate::system::UpdatesStatus },
     Journal { info: crate::system::JournalStatus },
     ContainerRuntime { info: crate::container::RuntimeStatus },
+    ContainerState { state: crate::container::ProjectStatus },
     Redis { info: crate::redis::RedisStatus },
     Update { info: crate::update::UpdateState },
     DbServer { server: DbServer },

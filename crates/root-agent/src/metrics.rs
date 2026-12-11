@@ -112,6 +112,12 @@ pub fn sample_all(host: &dyn Host, paths: &Paths, disk: &DiskCache, cursors: &Lo
     let mut out = Vec::new();
     for spec in sites::load_specs(paths) {
         let mut s = SiteSample { name: spec.name.clone(), ..Default::default() };
+        if spec.container.is_some() {
+            crate::container_projects::sample_into(host, paths, &spec, &mut s);
+            s.disk_bytes = Some(usage::cached_disk(paths, disk, &spec.name, &spec.linux_user(), false).0);
+            out.push(s);
+            continue;
+        }
         let live = spec.app.as_ref().filter(|_| crate::apps::live_release(paths, &spec.name).is_some());
         let unit = spec.app.as_ref().map(|a| app::unit_name(&spec.name, a.active));
         let cg = unit.as_ref().map(|u| paths.cgroup_root.join(u)).filter(|p| p.join("memory.current").exists());

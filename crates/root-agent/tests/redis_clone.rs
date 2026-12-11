@@ -25,6 +25,7 @@ fn spec(name: &str, kind: SiteKind) -> SiteSpec {
         ssl: false,
         app: None,
         limits: None,
+        container: None,
     }
 }
 

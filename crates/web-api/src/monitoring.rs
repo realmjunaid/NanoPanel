@@ -1,7 +1,9 @@
 //! Monitoring: a sample of the server and every project every 30 seconds,
 //! kept for 24 hours, rolled up into hourly rows kept for 30 days. The same
-//! loop sends Telegram alerts for a full disk, a crashed or failed app and a
-//! failed system service.
+//! loop sends Telegram alerts for a full disk, a crashed or failed app, a
+//! container killed for memory or held back by its CPU limit, and a failed
+//! system service. Container projects are stored under their negative id
+//! (sites use their id, the server 0).
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -30,6 +32,8 @@ struct Prev {
     site_cpu: HashMap<String, u64>,
     restarts: HashMap<String, u64>,
     failed: HashMap<String, bool>,
+    ooms: HashMap<String, u64>,
+    cpu_periods: HashMap<String, (u64, u64)>,
     services: HashMap<String, ServiceState>,
     rolled_hour: i64,
 }
@@ -60,6 +64,30 @@ pub enum Event {
     Crashed { name: String, restarts: u64 },
     Failed { name: String },
     Recovered { name: String },
+    OutOfMemory { name: String, kills: u64 },
+    Throttled { name: String, percent: u64 },
+}
+
+/// Share of CPU periods held back by the limit that is worth an alert.
+pub const THROTTLE_ALERT_PCT: u64 = 50;
+
+/// Container numbers: new OOM kills, and most CPU periods throttled.
+pub fn container_events(s: &SiteSample, prev_oom: Option<u64>, prev_cpu: Option<(u64, u64)>) -> Vec<Event> {
+    let mut out = Vec::new();
+    if let Some(p) = prev_oom {
+        if s.oom_kills > p {
+            out.push(Event::OutOfMemory { name: s.name.clone(), kills: s.oom_kills - p });
+        }
+    }
+    if let Some((p0, t0)) = prev_cpu {
+        let periods = s.cpu_periods.saturating_sub(p0);
+        let throttled = s.cpu_throttled.saturating_sub(t0);
+        // at least 10 periods (one second of a 100 ms period) of work
+        if periods >= 10 && throttled * 100 / periods >= THROTTLE_ALERT_PCT {
+            out.push(Event::Throttled { name: s.name.clone(), percent: throttled * 100 / periods });
+        }
+    }
+    out
 }
 
 /// Compare an app's new sample with the previous one.
@@ -85,6 +113,8 @@ fn alert_text(e: &Event) -> String {
         Event::Crashed { name, restarts } => format!("{name} crashed and was restarted by systemd ({restarts} restarts since it was started)."),
         Event::Failed { name } => format!("{name} is down: its service failed and systemd gave up restarting it. Open Logs to see why."),
         Event::Recovered { name } => format!("{name} is running again."),
+        Event::OutOfMemory { name, kills } => format!("{name}: {kills} process(es) in its containers ran out of memory and were killed. Raise its RAM limit on the Resources tab or check Logs."),
+        Event::Throttled { name, percent } => format!("{name} is held back by its CPU limit ({percent}% of the time). Raise its CPU limit on the Resources tab if it is slow."),
     }
 }
 
@@ -120,7 +150,9 @@ pub async fn tick(st: &AppState) {
         Ok(AgentResponse::Samples { samples }) => samples,
         _ => Vec::new(),
     };
-    let ids: HashMap<String, i64> = sqlx::query_as::<_, (String, i64)>("SELECT name, id FROM sites").fetch_all(&st.db).await.unwrap_or_default().into_iter().collect();
+    let mut ids: HashMap<String, i64> = sqlx::query_as::<_, (String, i64)>("SELECT name, id FROM sites").fetch_all(&st.db).await.unwrap_or_default().into_iter().collect();
+    let containers: Vec<(String, i64)> = sqlx::query_as("SELECT name, id FROM containers").fetch_all(&st.db).await.unwrap_or_default();
+    ids.extend(containers.into_iter().map(|(n, id)| (n, -id)));
 
     let mut events = Vec::new();
     let mut rows = Vec::new();
@@ -149,6 +181,11 @@ pub async fn tick(st: &AppState) {
             let cpu = (cpu * 10.0).round() / 10.0;
             let was_failed = p.failed.get(&s.name).copied().unwrap_or(false);
             events.extend(app_events(s, p.restarts.get(&s.name).copied(), was_failed));
+            if id < 0 {
+                events.extend(container_events(s, p.ooms.get(&s.name).copied(), p.cpu_periods.get(&s.name).copied()));
+                p.ooms.insert(s.name.clone(), s.oom_kills);
+                p.cpu_periods.insert(s.name.clone(), (s.cpu_periods, s.cpu_throttled));
+            }
             p.site_cpu.insert(s.name.clone(), s.cpu_usec);
             if s.app_state.is_some() {
                 p.restarts.insert(s.name.clone(), s.restarts);
@@ -189,6 +226,8 @@ pub async fn tick(st: &AppState) {
             Event::Crashed { name, .. } => (format!("{name}:crash"), name.clone(), 1800),
             Event::Failed { name } => (format!("{name}:down"), name.clone(), 0),
             Event::Recovered { name } => (format!("{name}:up"), name.clone(), 0),
+            Event::OutOfMemory { name, .. } => (format!("{name}:oom"), name.clone(), 1800),
+            Event::Throttled { name, .. } => (format!("{name}:throttled"), name.clone(), 6 * 3600),
         };
         alert_once(st, &key, repeat, &name, alert_text(&e)).await;
     }
@@ -324,6 +363,22 @@ pub async fn series(st: &AppState, site_id: i64, range: &str) -> Result<Series, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn container_oom_and_throttling_raise_events() {
+        let s = SiteSample { name: "flow".into(), oom_kills: 3, cpu_periods: 1100, cpu_throttled: 700, ..Default::default() };
+        // first sample only remembers
+        assert!(container_events(&s, None, None).is_empty());
+        assert_eq!(
+            container_events(&s, Some(1), Some((1000, 640))),
+            vec![Event::OutOfMemory { name: "flow".into(), kills: 2 }, Event::Throttled { name: "flow".into(), percent: 60 }]
+        );
+        // nothing new: no events; a little throttling is normal
+        assert!(container_events(&s, Some(3), Some((1000, 680))).is_empty());
+        // too few periods to judge
+        assert!(container_events(&s, Some(3), Some((1095, 600))).is_empty());
+        assert!(alert_text(&Event::OutOfMemory { name: "flow".into(), kills: 2 }).contains("RAM limit"));
+    }
 
     fn app(state: ServiceState, restarts: u64) -> SiteSample {
         SiteSample { name: "api".into(), app_state: Some(state), restarts, ..Default::default() }

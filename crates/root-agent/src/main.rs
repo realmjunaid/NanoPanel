@@ -9,6 +9,7 @@ use nanopanel_root_agent::{bind, lookup_user, run, Agent, AgentConfig, Systemd};
 const USAGE: &str = "usage: nanopanel-agent [--socket PATH] [--panel-user NAME]
        nanopanel-agent --version
        nanopanel-agent rollback     put back the binaries kept by the last update
+       nanopanel-agent escape-test [PANEL_PORT]   container escape suite (test server only)
 
 Privileged helper for NanoPanel. Run as root by nanopanel-agent.service.
 Only the panel user (default: nanopanel) and root may connect.";
@@ -36,6 +37,14 @@ async fn main() -> anyhow::Result<()> {
                 }
                 Err(e) => anyhow::bail!(e),
             }
+        }
+        Some("escape-test") => {
+            let port = argv.get(2).and_then(|p| p.parse().ok()).unwrap_or(8443);
+            if unsafe { libc::geteuid() } != 0 {
+                anyhow::bail!("run as root");
+            }
+            let checks = nanopanel_root_agent::escape::run(&RealHost, &Paths::system(), port);
+            std::process::exit(if nanopanel_root_agent::escape::report(&checks) { 0 } else { 1 });
         }
         _ => {}
     }
@@ -101,6 +110,8 @@ async fn main() -> anyhow::Result<()> {
             let mut host = nanopanel_root_agent::testing::FakeHost::with_paths(false, &paths);
             // e2e tests turn PHP on by writing this file
             host.ols_marker = Some(paths.ols_root.join("conf/httpd_config.conf"));
+            // container projects: simulated users, user systemd and podman
+            host.fake_containers = true;
             Agent::new(Arc::new(Systemd), Arc::new(host), paths)
         }
         None => Agent::new(Arc::new(Systemd), Arc::new(RealHost), Paths::system()),

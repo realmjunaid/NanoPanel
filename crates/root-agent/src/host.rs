@@ -48,6 +48,7 @@ pub enum Prog {
     Nft,
     ApparmorParser,
     Ip,
+    Podman,
 }
 
 impl Prog {
@@ -92,6 +93,7 @@ impl Prog {
             Prog::Nft => "/usr/sbin/nft",
             Prog::ApparmorParser => "/usr/sbin/apparmor_parser",
             Prog::Ip => "/usr/sbin/ip",
+            Prog::Podman => "/usr/bin/podman",
         }
     }
 }

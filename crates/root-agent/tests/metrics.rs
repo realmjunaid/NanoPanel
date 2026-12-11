@@ -10,7 +10,7 @@ use nanopanel_root_agent::testing::{temp_paths, FakeHost};
 use nanopanel_root_agent::{handle, Agent, Systemd};
 
 fn spec(name: &str) -> SiteSpec {
-    SiteSpec { name: name.into(), kind: SiteKind::Static, domains: vec![format!("{name}.example.com")], www_redirect: false, php: None, upload_mb: 64, max_exec_secs: 60, php_memory_mb: 256, ssl: false, app: None, limits: None }
+    SiteSpec { name: name.into(), kind: SiteKind::Static, domains: vec![format!("{name}.example.com")], www_redirect: false, php: None, upload_mb: 64, max_exec_secs: 60, php_memory_mb: 256, ssl: false, app: None, limits: None, container: None }
 }
 
 async fn sample(a: &Arc<Agent>) -> SiteSample {
