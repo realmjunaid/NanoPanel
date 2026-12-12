@@ -91,7 +91,9 @@ body {
 @keyframes np-progress { from { transform: scaleX(1); } to { transform: scaleX(0); } }
 
 @layer utilities {
-  .np-enter { animation: np-in 0.18s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+  /* "backwards", not "both": a transform kept after the animation would make
+     fixed children (dialogs, sheets) relative to the page area */
+  .np-enter { animation: np-in 0.18s cubic-bezier(0.2, 0.8, 0.2, 1) backwards; }
   .np-stagger > * { animation: np-in 0.3s cubic-bezier(0.2, 0.8, 0.2, 1) both; animation-delay: calc(min(var(--i, 0), 10) * 30ms); }
   .np-meter-fill { animation: np-grow 0.7s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
   .np-shimmer {

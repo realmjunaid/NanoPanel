@@ -84,3 +84,24 @@ test("search button opens the palette on a phone", async ({ page }, info) => {
   await expect(page.getByRole("heading", { name: "palette1" })).toBeVisible();
   await deleteProject(page, "palette1");
 });
+
+test("a dialog covers the whole window, even far down a page", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await signIn(page);
+  await page.goto("/server");
+  const restart = page.getByTestId("services").getByRole("button", { name: "Restart" }).first();
+  await restart.scrollIntoViewIfNeeded();
+  await page.waitForTimeout(500);
+  await restart.click();
+  const dlg = page.getByRole("dialog");
+  await expect(dlg).toBeVisible();
+  // the dark layer fills the window and the dialog sits in the middle of it
+  const layer = await dlg.evaluate((d) => d.parentElement!.getBoundingClientRect().toJSON());
+  expect(layer).toMatchObject({ x: 0, y: 0, width: 1440, height: 900 });
+  const box = (await dlg.boundingBox())!;
+  expect(Math.abs(box.x + box.width / 2 - 720)).toBeLessThan(2);
+  expect(Math.abs(box.y + box.height / 2 - 450)).toBeLessThan(2);
+  await page.keyboard.press("Escape");
+  await expect(dlg).toHaveCount(0);
+});

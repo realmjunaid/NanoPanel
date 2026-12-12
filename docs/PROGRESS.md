@@ -437,6 +437,11 @@ still to do.
 - Security fix found while testing: a MariaDB import ran the dump through `mariadb` as root, so a dump line like `\! command` ran as root. Imports and restores now use `--sandbox`. PostgreSQL imports run as the unprivileged `nobody` user over 127.0.0.1 with the role's own login (password in a file only `nobody` can read) and in one transaction, so a failed import changes nothing. psql has no sandbox switch: only import dumps you trust.
 - Tests: db_api `postgres_databases_connect_to_projects` (real PostgreSQL), MariaDB shell-escape test, e2e phase19.
 
+## Unreleased (2026-12-13): dialog fix, README
+- Dialogs (confirmations, restarts) cover the whole window again and sit in its middle. The page's entry animation kept a transform after it ended, which made the dialog's fixed layer relative to the page area; dialogs now render on `<body>` and the animation keeps nothing afterwards. Test: `a dialog covers the whole window, even far down a page`.
+- Containers page: the Podman version shows as a plain number ("Podman 4.9.3 is ready"), and the empty page names Rakazo.
+- New README: 5-step quick start, features (containers and AI agents included), fresh screenshots (machine name and address replaced by example values), AGPL-3.0 license section.
+
 ## v0.2.10 (2026-12-13): newest template versions, Rakazo, full delete
 - Templates follow the newest release: n8n, Hermes, OpenClaw, WordPress and Gitea use `latest`; Uptime Kuma uses `2` (its docs' tag, `latest` still points at 1.x); MariaDB uses `lts` with `MARIADB_AUTO_UPGRADE`; Rakazo's Postgres stays on `16` like its official compose (a new Postgres major needs a dump and restore).
 - Compose files rebuilt from each app's official setup docs: n8n webhook URL, `/files` folder and production mode; OpenClaw gateway command, state folders, no self-update, no telemetry; WordPress with a MariaDB health check; Gitea from docker.gitea.com (rootless) with ROOT_URL following the domain.

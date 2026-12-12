@@ -81,7 +81,7 @@ export function RuntimeCard() {
   if (s.installed && s.problems.length === 0) {
     return (
       <p className="flex items-center gap-2 text-sm text-[var(--muted)]" data-testid="runtime-ready">
-        <ShieldCheck className="size-4 text-ok" /> Podman {s.version} is ready. Containers run rootless, each project as its own Linux user.
+        <ShieldCheck className="size-4 text-ok" /> Podman{/^\d/.test(s.version) ? ` ${s.version.match(/^[\d.]+/)![0]}` : ""} is ready. Containers run rootless, each project as its own Linux user.
       </p>
     );
   }
@@ -121,7 +121,7 @@ export function ContainersPage() {
         action={<Link to="/containers/new" className="inline-flex h-9 items-center gap-1.5 rounded-[var(--r-ctl)] bg-accent px-3.5 text-sm font-medium text-white" data-testid="new-container"><Plus className="size-4" /> New container project</Link>} />
       <div className="mb-6"><RuntimeCard /></div>
       {q.isLoading ? <Skeleton className="h-32" /> : q.error ? <ErrorBox error={q.error} onRetry={() => q.refetch()} /> : q.data!.length === 0 ? (
-        <EmptyState icon={<Boxes className="size-5" />} title="No container projects yet" text="Start from a template (Uptime Kuma, WordPress, Gitea, n8n, Hermes, OpenClaw) or your own compose file." />
+        <EmptyState icon={<Boxes className="size-5" />} title="No container projects yet" text="Start from a template (Uptime Kuma, WordPress, Gitea, Rakazo, n8n, Hermes, OpenClaw) or your own compose file." />
       ) : <ContainerList items={q.data!} />}
     </>
   );

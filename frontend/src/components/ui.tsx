@@ -1,5 +1,6 @@
 import * as React from "react";
 import { createContext, useCallback, useContext, useState } from "react";
+import { createPortal } from "react-dom";
 import { AlertCircle, CheckCircle2, Loader2, X } from "lucide-react";
 import { cn } from "../lib/utils";
 
@@ -182,7 +183,9 @@ export function Dialog({ open, onClose, title, children }: { open: boolean; onCl
     return () => window.removeEventListener("keydown", h);
   }, [open, onClose]);
   if (!open) return null;
-  return (
+  // rendered on <body>: a page's entry animation would otherwise make
+  // "fixed" relative to the page area, not the whole window
+  return createPortal(
     <div className="np-backdrop fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-0 backdrop-blur-[2px] sm:items-center sm:p-4" onClick={onClose}>
       <div
         role="dialog"
@@ -199,7 +202,8 @@ export function Dialog({ open, onClose, title, children }: { open: boolean; onCl
         </div>
         {children}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
