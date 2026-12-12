@@ -461,6 +461,15 @@ What was tested (WSL Ubuntu 24.04 dev box with systemd; no AppArmor there)
 - Live with real rootless Podman (`containers_live`, `NANOPANEL_PODMAN_TESTS=1`, as root): limits (OOM and fork bomb stay inside), each agent template starts hardened and answers HTTP on 127.0.0.1 only, the escape suite.
 - Playwright `phase20.spec.ts`: Containers tab, Podman install, malicious compose refused with reasons, Compose app create/Down/Restart/Up, logs, compose editor rejects cap_add, limits, backup and restore, n8n agent with masked secrets, Projects list, delete.
 
+Results so far (WSL test box, 2026-12-12)
+- Escape suite: 31 of 31 checks "contained" (panel refuses 10 dangerous compose files; container root is the project user; no capabilities, read-only root, no new privileges; host files, other homes, other projects' data, host processes and disks not visible; mount, unshare, mknod fail; 30 server/private/metadata addresses unreachable, including a listener on all addresses standing in for the panel port; another project not reachable by name; fork bomb, memory bomb and CPU burn stay inside their limits and the other project keeps answering).
+- Agents live: n8n (HTTP 200, about 940 MB while starting), OpenClaw (HTTP 200, about 1 GB), Hermes (gateway and dashboard running, dashboard answers with a redirect to its own sign-in; the dashboard used close to 2 GB including page cache).
+- Automated: core 75, root agent container tests 5, web-api containers_api 6, Playwright phase1 + phase20; whole workspace 248 passed, 1 known failure on this box (`python_bot_runs_in_venv`: no python3-venv).
+- Real compose apps (live): Uptime Kuma 1.23.16 answers; WordPress 6.7 + MariaDB 11.4 answers (install page, HTTP 200). Gitea 1.22.6 does NOT start: both its images run the program as their own user inside the container (rootless image from the start, normal image after switching from root to `git`), and that user cannot read or write a data folder owned by the container's root. Apps that switch to another user inside the container have this limit until the panel can hand a volume to a chosen container user. Images that run as root inside the container (which maps to the project user on the host) work.
+- Fixed after the first apps run: deleting a project and creating the next one right away gave the new project the old Linux user id, and logind's late stop of the old user took the new project's containers down. Deleting now ends the old user's session and waits until logind has let go.
+- Compatibility note: a shell-like command as PID 1 (`sleep infinity`, `sh -c ...`) does not reap finished processes; they pile up as zombies against the process limit. Add `init: true` to such services.
+- Seen once under heavy load: `web-api --test sites_api` aborted with an impossible memory allocation in a parallel run; three later runs passed. To look into.
+
 Must be checked on the test VPS
 - `sudo ./scripts/escape-test.sh` (also run by `smoke.sh`): every line must say "contained".
 - AppArmor user-namespace profile for podman on a real Ubuntu 24.04 kernel (WSL has no AppArmor).

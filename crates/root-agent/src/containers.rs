@@ -354,6 +354,17 @@ pub fn deprovision(host: &dyn Host, paths: &Paths, name: &str, services: &[Strin
     let _ = runtime(&exec).remove(&u, services);
     let _ = host.run(Prog::Loginctl, &["disable-linger", &u.name]);
     let _ = host.run(Prog::Systemctl, &["stop", &format!("user@{}.service", u.uid)]);
+    // logind stops a user's manager with a delay; if the uid is reused by
+    // the next project before that, the late stop takes the new project's
+    // containers down. End the user now and wait until logind forgot it.
+    let uid = u.uid.to_string();
+    let _ = host.run(Prog::Loginctl, &["terminate-user", &uid]);
+    for _ in 0..30 {
+        match host.run(Prog::Loginctl, &["show-user", &uid, "-p", "State", "--value"]) {
+            Ok(o) if o.ok && !o.stdout.trim().is_empty() => std::thread::sleep(std::time::Duration::from_secs(1)),
+            _ => break,
+        }
+    }
     if let Some(d) = slice_dropin(paths, u.uid).parent() {
         let _ = fs::remove_dir_all(d);
     }
