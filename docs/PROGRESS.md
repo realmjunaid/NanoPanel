@@ -437,8 +437,8 @@ still to do.
 - Security fix found while testing: a MariaDB import ran the dump through `mariadb` as root, so a dump line like `\! command` ran as root. Imports and restores now use `--sandbox`. PostgreSQL imports run as the unprivileged `nobody` user over 127.0.0.1 with the role's own login (password in a file only `nobody` can read) and in one transaction, so a failed import changes nothing. psql has no sandbox switch: only import dumps you trust.
 - Tests: db_api `postgres_databases_connect_to_projects` (real PostgreSQL), MariaDB shell-escape test, e2e phase19.
 
-## Containers: Compose apps and AI agents (in progress, NOT released)
-Not released: the version is not bumped until the owner runs the escape suite
+## v0.2.8 (2026-12-12): Compose apps and AI agents (containers)
+Released at the owner's request on 2026-12-12, before the escape suite was run on the test VPS; the owner will update the VPS panel and check it there. Originally the plan was: the version is not bumped until the owner runs the escape suite
 (`sudo ./scripts/escape-test.sh`) on the test VPS and says OK. Any failure
 blocks the release. Decisions are recorded here because docs/PLAN.md is
 read-only for now.
@@ -478,7 +478,7 @@ Must be checked on the test VPS
 Known limits
 - Restoring a Compose app on another server gives files of non-root container users to the project user; such apps may need their data folder ownership fixed after the move.
 - Update and other long actions run in the background; their result is in the audit log (and Telegram when they fail).
-- No release yet (see above).
+- Released as v0.2.8 at the owner's request; the escape suite on the test VPS is still to be run.
 
 ## v0.2.7 (2026-12-11): new look for the whole panel
 - Restrained light and dark design with soft per-service colours: tinted logo tiles (WordPress blue, Laravel red, Node green...), coloured type tags, metric colours shared by Home and Monitoring charts (CPU blue, memory violet, disk teal, load/bandwidth orange, 5xx red), blue primary buttons. Design tokens in `index.css`, colours in `lib/brand.ts`. Spec: docs/superpowers/specs/2026-12-10-ui-redesign-design.md.
