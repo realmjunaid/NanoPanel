@@ -310,23 +310,29 @@ fn real_compose_apps_run() {
     let host = RealHost;
     let paths = Paths::system();
     let only = std::env::var("NANOPANEL_APP").ok().filter(|o| !o.is_empty());
-    let apps: [(&str, u16, &str, &str, &str); 3] = [
-        ("kuma", 18961, "/", "services:\n  kuma:\n    image: docker.io/louislam/uptime-kuma:1.23.16\n    restart: unless-stopped\n    ports: [\"127.0.0.1:18961:3001\"]\n    volumes: [\"./kuma:/app/data\"]\n", ""),
-        ("gitea", 18962, "/", "services:\n  gitea:\n    image: docker.io/gitea/gitea:1.22.6-rootless\n    restart: always\n    user: \"1000:1000\"\n    environment:\n      - GITEA__database__DB_TYPE=sqlite3\n      - GITEA__server__DISABLE_SSH=true\n    ports: [\"127.0.0.1:18962:3000\"]\n    volumes:\n      - ./gitea-data:/var/lib/gitea\n      - ./gitea-config:/etc/gitea\n", ""),
-        (
-            "wordpress",
-            18963,
-            "/wp-admin/install.php",
-            "services:\n  db:\n    image: docker.io/library/mariadb:11.4\n    restart: always\n    environment:\n      MARIADB_DATABASE: wp\n      MARIADB_USER: wp\n      MARIADB_PASSWORD: ${DB_PASSWORD}\n      MARIADB_RANDOM_ROOT_PASSWORD: \"1\"\n    volumes: [\"./db:/var/lib/mysql\"]\n  wordpress:\n    image: docker.io/library/wordpress:6.7-apache\n    restart: always\n    depends_on: [db]\n    environment:\n      WORDPRESS_DB_HOST: db\n      WORDPRESS_DB_USER: wp\n      WORDPRESS_DB_PASSWORD: ${DB_PASSWORD}\n      WORDPRESS_DB_NAME: wp\n    ports: [\"127.0.0.1:18963:80\"]\n    volumes: [\"./wp:/var/www/html\"]\n",
-            "DB_PASSWORD=a-test-password-123\n",
-        ),
-    ];
+    // the panel's own templates, exactly as a user gets them
+    let apps: Vec<(&str, u16, &str, String, String)> = nanopanel_core::container::export::COMPOSE_TEMPLATES
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let port = 18961 + i as u16;
+            let path = if t.id == "wordpress" { "/wp-admin/install.php" } else { "/" };
+            // like the panel: every generated secret is its own value
+            let env = t.env.lines().enumerate().map(|(n, l)| match l.strip_suffix("=RANDOM") {
+                Some(k) => format!("{k}={n:02}23456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+                None => l.to_string(),
+            }).collect::<Vec<_>>().join("\n");
+            (t.id, port, path, t.compose.replace("{{PORT}}", &port.to_string()), env)
+        })
+        .collect();
     let mut failed = Vec::new();
     for (app, port, path, yml, env) in apps {
         if only.as_deref().is_some_and(|o| o != app) {
             continue;
         }
-        let name = format!("npapp{app}");
+        let name = format!("npapp{}", app.replace('-', ""));
+        // a project kept by an earlier run (NANOPANEL_KEEP) goes first
+        let _ = nanopanel_root_agent::sites::remove_site(&host, &paths, &name);
         let spec = nanopanel_core::site::SiteSpec {
             name: name.clone(),
             kind: nanopanel_core::site::SiteKind::Compose,
@@ -341,13 +347,13 @@ fn real_compose_apps_run() {
             limits: Some(ResourceLimits::preset(Preset::Medium)),
             container: Some(ContainerSpec { mode: ContainerMode::Compose, port, running: false }),
         };
-        let cp = nanopanel_root_agent::container_projects::apply(&host, &paths, &spec, Some(yml), Some(env), &[], None);
+        let cp = nanopanel_root_agent::container_projects::apply(&host, &paths, &spec, Some(&yml), Some(&env), &[], None);
         eprintln!("[{app}] apply: {cp:?}");
         let r = cp.and_then(|_| nanopanel_root_agent::container_projects::control(&host, &paths, &name, nanopanel_core::container::ContainerAction::Up));
         eprintln!("[{app}] up: {r:?}");
         let t = Instant::now();
         let mut code = None;
-        while r.is_ok() && t.elapsed() < Duration::from_secs(300) {
+        while r.is_ok() && t.elapsed() < Duration::from_secs(600) {
             code = http_status(port, path);
             if code.is_some_and(|c| c < 500) {
                 break;
@@ -355,9 +361,16 @@ fn real_compose_apps_run() {
             std::thread::sleep(Duration::from_secs(3));
         }
         eprintln!("[{app}] HTTP {code:?} after {}s", t.elapsed().as_secs());
+        // answering is not enough: every part must still run, without restarts
+        if code.is_some_and(|c| c < 500) {
+            std::thread::sleep(Duration::from_secs(45));
+        }
         if let Ok(st) = nanopanel_root_agent::container_projects::status(&host, &paths, &name) {
             for s in &st.services {
                 eprintln!("[{app}] {} {}/{} mem={}/{} restarts={}", s.name, s.state, s.sub, s.memory_bytes, s.memory_limit_bytes, s.restarts);
+                if s.state != "active" || s.restarts > 0 {
+                    code = None;
+                }
                 if let Ok(l) = nanopanel_root_agent::container_projects::logs(&host, &paths, &name, &s.name, 15) {
                     eprintln!("[{app}] --- {} logs ---\n{l}", s.name);
                 }
@@ -365,6 +378,10 @@ fn real_compose_apps_run() {
         }
         if !code.is_some_and(|c| c < 500) {
             failed.push(app);
+        }
+        if std::env::var("NANOPANEL_KEEP").is_ok() {
+            eprintln!("[{app}] kept for inspection");
+            continue;
         }
         eprintln!("[{app}] remove: {:?}", nanopanel_root_agent::sites::remove_site(&host, &paths, &name));
         let _ = fs::remove_dir_all(paths.backups.join(&name));

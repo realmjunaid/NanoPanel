@@ -596,9 +596,10 @@ pub fn dump_everything(host: &dyn Host, paths: &Paths) -> R<PathBuf> {
 pub fn drop(host: &dyn Host, paths: &Paths, name: &str) -> R<String> {
     check(name)?;
     require_running(host, paths)?;
-    let f = backup_dump(host, paths, name, "predelete")?;
     sql(host, &format!("DROP DATABASE IF EXISTS {} WITH (FORCE);\nDROP ROLE IF EXISTS {};", ident(name), ident(name)))?;
-    Ok(format!("Database {name} deleted. A dump was kept: {}", f.display()))
+    // nothing of it stays on the server: its earlier dumps go too
+    sites::remove_prefixed(&paths.backups.join(db::STANDALONE), &format!("db-{name}-"));
+    Ok(format!("Database {name} was deleted from the server, with its dumps."))
 }
 
 pub fn export(host: &dyn Host, paths: &Paths, name: &str) -> R<(String, u64)> {

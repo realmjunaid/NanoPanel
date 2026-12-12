@@ -56,12 +56,19 @@ fn static_site_lifecycle_with_backup_restore() {
     assert_eq!(list.len(), 2, "manual + pre-restore");
     assert!(list.iter().any(|x| x.reason == BackupReason::PreRestore));
 
-    // remove: backup first, then everything gone except backups
-    sites::remove_site(&h, &paths, "blog").unwrap();
+    // remove: nothing of it stays on the server, backups and logs included
+    std::fs::create_dir_all(&paths.nginx_logs).unwrap();
+    for f in ["np-blog.access.log", "np-blog.error.log.1.gz", "np-blogger.access.log"] {
+        std::fs::write(paths.nginx_logs.join(f), "x").unwrap();
+    }
+    let r = sites::remove_site(&h, &paths, "blog").unwrap();
+    assert!(r.contains("deleted from the server"), "{r}");
     assert!(!home.exists());
     assert!(!paths.nginx_conf_dir.join("np-blog.conf").exists());
-    let list = sites::list_backups(&paths, "blog").unwrap();
-    assert!(list.iter().any(|x| x.reason == BackupReason::PreDelete));
+    assert!(!paths.backups.join("blog").exists(), "backups removed too");
+    assert!(!paths.nginx_logs.join("np-blog.access.log").exists() && !paths.nginx_logs.join("np-blog.error.log.1.gz").exists());
+    assert!(paths.nginx_logs.join("np-blogger.access.log").exists(), "another site's log stays");
+    assert!(!paths.state.join("blog.json").exists());
     assert!(!h.users.lock().unwrap().contains("np_blog"));
 }
 

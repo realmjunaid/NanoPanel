@@ -88,11 +88,11 @@ fn compose_app_lifecycle_writes_root_owned_definitions() {
     assert!(cp::control(&host, &paths, "shop", ContainerAction::Rebuild).unwrap_err().contains("build"));
     assert!(cp::logs(&host, &paths, "shop", "nope", 10).is_err());
 
-    // delete: backup first, then everything goes
+    // delete: everything goes, its backups too
     let r = sites::remove_site(&host, &paths, "shop").unwrap();
-    assert!(r.contains("removed"));
+    assert!(r.contains("deleted from the server"), "{r}");
     assert!(!dir.exists() && !src.exists() && !paths.home("shop").exists());
-    assert!(!sites::list_backups(&paths, "shop").unwrap().is_empty(), "pre-delete backup");
+    assert!(!paths.backups.join("shop").exists(), "no backups left");
     let fw = fs::read_to_string(nanopanel_root_agent::netguard::rules_file(&paths)).unwrap();
     assert!(!fw.contains(&user.uid.to_string()));
 }
@@ -151,7 +151,7 @@ fn agents_get_a_password_protected_dashboard_and_masked_secrets() {
     assert!(ng.contains("auth_basic \"") && ng.contains("location /webhook/"), "{ng}");
     let user = containers::user_of(&host, "flow").unwrap();
     let unit = fs::read_to_string(containers::quadlet_root(&paths).join(user.uid.to_string()).join("np-n8n.container")).unwrap();
-    for want in ["ReadOnly=true", "DropCapability=all", "UserNS=keep-id:uid=1000,gid=1000", "Tmpfs=/tmp", "nosuid,nodev", "Image=docker.io/n8nio/n8n:3.5.6"] {
+    for want in ["ReadOnly=true", "DropCapability=all", "UserNS=keep-id:uid=1000,gid=1000", "Tmpfs=/tmp", "nosuid,nodev", "Image=docker.io/n8nio/n8n:latest"] {
         assert!(unit.contains(want), "{want}\n{unit}");
     }
     assert!(!unit.contains("0123456789abcdef0123"), "secret in the unit");

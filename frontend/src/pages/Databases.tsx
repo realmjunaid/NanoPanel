@@ -224,7 +224,7 @@ function DbRow({ site, d, onChanged }: { site: string; d: DbView; onChanged: () 
     mutationFn: () => api.post<{ password: string }>(`${base}/password`),
     onSuccess: (r) => { setPassword(r.password); toast("ok", "New password set. Update your app's config."); },
   });
-  const remove = useMutation({ mutationFn: () => api.del<OkMsg>(base, { confirm: d.name }), onSuccess: () => { setDel(false); onChanged(); toast("ok", standalone ? "Database deleted. A dump was kept in the backups folder." : "Database deleted. A dump was kept in the project's backups."); } });
+  const remove = useMutation({ mutationFn: () => api.del<OkMsg>(base, { confirm: d.name }), onSuccess: () => { setDel(false); onChanged(); toast("ok", "Database deleted from the server."); } });
   const imp = useMutation({
     mutationFn: (f: File) => upload<OkMsg>(`${base}/import`, f, setProgress, f.name.endsWith(".gz") ? "application/gzip" : "application/sql"),
     onSuccess: () => { onChanged(); qc.invalidateQueries({ queryKey: ["tables", site, d.name] }); toast("ok", "Import finished. The old data was dumped to backups first."); },
@@ -277,7 +277,7 @@ function DbRow({ site, d, onChanged }: { site: string; d: DbView; onChanged: () 
       </div>
       {showTables && <Tables site={site} db={d.name} />}
       <ConfirmDialog open={del} onClose={() => setDel(false)} title="Delete database" word={d.name} action="Delete database"
-        text={standalone ? "The database and its user are removed. A final dump is saved in the backups folder." : "The database and its user are removed. A final dump is saved in this project's backup folder."}
+        text="The database, its user and its dumps on this server are deleted. This cannot be undone."
         onConfirm={() => remove.mutate()} loading={remove.isPending} error={remove.error} />
     </li>
   );

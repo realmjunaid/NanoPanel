@@ -107,7 +107,8 @@ fn spec_of(r: &Row) -> ApiResult<SiteSpec> {
         domains: serde_json::from_str(&r.domains_json).map_err(ApiError::internal)?,
         www_redirect: r.www_redirect,
         php: None,
-        upload_mb: 64,
+        // container apps (Gitea, WordPress, n8n) take bigger uploads
+        upload_mb: 512,
         max_exec_secs: 60,
         php_memory_mb: 256,
         ssl: r.ssl,
@@ -328,13 +329,13 @@ pub async fn catalog_compose(State(st): State<AppState>, _u: AuthUser, Path(id):
     }
     let port = free_port(&st).await?;
     let (compose, env) = if let Some(t) = export::compose_template(&id) {
-        (t.compose.replace("PORT", &port.to_string()), t.env.to_string())
+        (t.compose.replace("{{PORT}}", &port.to_string()), t.env.to_string())
     } else if let Some(t) = AgentTemplate::ALL.into_iter().find(|t| serde_json::to_value(t).ok().and_then(|v| v.as_str().map(|x| x == id)).unwrap_or(false)) {
         export::agent_compose(t, &domain, port)
     } else {
         return Err(ApiError::not_found());
     };
-    let env = env.lines().map(|l| if l.ends_with("=RANDOM") { format!("{}{}", &l[..l.len() - 6], crate::crypto::random_token(24)) } else { l.to_string() }).collect::<Vec<_>>().join("\n");
+    let env = env.lines().map(|l| if l.ends_with("=RANDOM") { format!("{}{}", &l[..l.len() - 6], crate::crypto::random_token(32)) } else { l.to_string() }).collect::<Vec<_>>().join("\n");
     let env = if env.is_empty() { env } else { env + "\n" };
     Ok(Json(CatalogCompose { compose, env, port }))
 }
@@ -411,7 +412,7 @@ pub async fn create(State(st): State<AppState>, user: AuthUser, Json(req): Json<
         ModeReq::Compose => {
             let text = req.compose.unwrap_or_default();
             let env = req.env.unwrap_or_default();
-            let plan = compose::parse(&text, &env).map_err(compose_error)?;
+            let plan = compose::parse_for(&text, &env, &compose::panel_vars(&domain, false)).map_err(compose_error)?;
             let port = match req.port {
                 Some(p) => p,
                 None => match plan.host_ports().as_slice() {
@@ -446,7 +447,7 @@ pub async fn create(State(st): State<AppState>, user: AuthUser, Json(req): Json<
         domains: if domain.is_empty() { vec![] } else { vec![domain] },
         www_redirect: false,
         php: None,
-        upload_mb: 64,
+        upload_mb: 512,
         max_exec_secs: 60,
         php_memory_mb: 256,
         ssl: false,
@@ -546,7 +547,7 @@ pub async fn put_source(State(st): State<AppState>, user: AuthUser, Path(name): 
     if l.spec.kind != SiteKind::Compose {
         return Err(ApiError::bad_request("Only Compose apps have a compose file."));
     }
-    compose::parse(&req.compose, &req.env).map_err(compose_error)?;
+    compose::parse_for(&req.compose, &req.env, &compose::panel_vars(l.spec.primary(), l.spec.ssl)).map_err(compose_error)?;
     let mut spec = l.spec.clone();
     if let Some(p) = req.port {
         if p != l.row.port as u16 && used_ports(&st).await?.contains(&p) {
@@ -798,7 +799,7 @@ pub struct DeleteReq {
     pub confirm: String,
 }
 
-/// Delete a container project. The agent takes a backup of its data first.
+/// Delete a container project: nothing of it stays on the server.
 pub async fn delete(State(st): State<AppState>, user: AuthUser, Path(name): Path<String>, Json(req): Json<DeleteReq>) -> ApiResult<Json<serde_json::Value>> {
     let l = load(&st, &name).await?;
     if req.confirm != name {

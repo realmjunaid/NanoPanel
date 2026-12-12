@@ -559,12 +559,12 @@ pub fn remove_site(host: &dyn Host, paths: &Paths, name: &str) -> R<String> {
     site::site_name(name).map_err(|e| e.to_string())?;
     let all = load_specs(paths);
     let spec = all.iter().find(|s| s.name == name).cloned().ok_or("site not found")?;
+    // The owner's choice: a delete leaves nothing of the project on the
+    // server (no backup first, local backups removed too). Copies already
+    // sent to remote backup storage are not on the server and stay there.
     if spec.kind.is_container() {
-        // stopped first, so databases inside (SQLite) are backed up consistent
         crate::container_projects::stop_all(host, paths, &spec);
     }
-    // safety net: always back up first
-    create_backup(host, paths, name, BackupReason::PreDelete)?;
 
     apply_nginx(host, paths, &paths.nginx_conf(name), None)?;
     if spec.kind.is_php() {
@@ -603,7 +603,26 @@ pub fn remove_site(host: &dyn Host, paths: &Paths, name: &str) -> R<String> {
     if spec.ssl || paths.letsencrypt_live.join(spec.cert_name()).exists() {
         let _ = host.run(Prog::Certbot, &["delete", "--non-interactive", "--cert-name", &spec.cert_name()]);
     }
-    Ok(format!("Site {name} was removed. Its backups were kept."))
+    // its local backups and Nginx logs (rotated ones too)
+    let bdir = paths.backup_dir(name);
+    if fs::symlink_metadata(&bdir).map(|m| m.is_dir()).unwrap_or(false) {
+        fs::remove_dir_all(&bdir).map_err(io("remove backups"))?;
+    }
+    remove_prefixed(&paths.nginx_logs, &format!("np-{name}."));
+    Ok(format!("{name} was deleted from the server with all its files, databases and backups."))
+}
+
+/// Remove the plain files in `dir` whose name starts with `prefix` (never
+/// following symlinks, never descending into folders).
+pub(crate) fn remove_prefixed(dir: &Path, prefix: &str) {
+    if let Ok(rd) = fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let plain = e.file_type().map(|t| t.is_file() || t.is_symlink()).unwrap_or(false);
+            if plain && e.file_name().to_string_lossy().starts_with(prefix) {
+                let _ = fs::remove_file(e.path());
+            }
+        }
+    }
 }
 
 pub(crate) fn stamp(ts: i64) -> String {

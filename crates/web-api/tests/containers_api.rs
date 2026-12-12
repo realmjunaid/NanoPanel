@@ -160,7 +160,7 @@ async fn agents_take_no_yaml_and_need_a_dashboard_password() {
 }
 
 #[tokio::test]
-async fn templates_are_pinned_and_secrets_are_never_returned() {
+async fn templates_follow_the_latest_release_and_secrets_are_never_returned() {
     let t = T::new(false).await;
     let (s, v) = t.call("GET", "/api/containers/templates", None).await;
     assert_eq!(s, StatusCode::OK);
@@ -168,8 +168,8 @@ async fn templates_are_pinned_and_secrets_are_never_returned() {
     assert_eq!(a.len(), 3);
     for tpl in a {
         let img = tpl["image"].as_str().unwrap();
-        assert!(!img.ends_with(":latest"), "{img}");
-        assert!(!tpl["version"].as_str().unwrap().is_empty());
+        assert!(img.ends_with(":latest"), "{img}");
+        assert_eq!(tpl["version"], "latest");
     }
     let n8n = a.iter().find(|x| x["id"] == "n8n").unwrap();
     assert_eq!(n8n["secrets"][0]["name"], "N8N_ENCRYPTION_KEY");
@@ -286,7 +286,8 @@ async fn a_template_is_shown_as_compose_and_the_domain_can_come_later() {
     let port = v["port"].as_u64().unwrap();
     assert!(v["compose"].as_str().unwrap().contains(&format!("127.0.0.1:{port}:80")), "{v}");
     let env = v["env"].as_str().unwrap();
-    assert!(env.starts_with("DB_PASSWORD=") && !env.contains("RANDOM") && env.trim().len() > 20, "{env}");
+    let pw = env.lines().find_map(|l| l.strip_prefix("DB_PASSWORD=")).expect("DB_PASSWORD line");
+    assert!(pw.len() >= 20 && !env.contains("RANDOM"), "{env}");
     // an agent written as compose keeps its hardening; secrets stay placeholders
     let (s, v) = t.call("GET", "/api/containers/catalog/hermes?domain=bot.example.com", None).await;
     assert_eq!(s, StatusCode::OK, "{v}");

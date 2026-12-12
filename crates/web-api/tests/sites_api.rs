@@ -142,7 +142,7 @@ async fn static_site_full_lifecycle() {
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(t.call("GET", "/api/sites/blog", None).await.0, StatusCode::NOT_FOUND);
     assert!(!t.paths.nginx_conf_dir.join("np-blog.conf").exists());
-    assert!(std::fs::read_dir(t.paths.backups.join("blog")).unwrap().count() >= 1, "pre-delete backup kept");
+    assert!(!t.paths.backups.join("blog").exists(), "nothing left on the server");
 
     // audit trail
     let (_, a) = t.call("GET", "/api/audit?action=site.", None).await;

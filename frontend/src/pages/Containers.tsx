@@ -7,6 +7,8 @@ import {
 } from "../lib/api";
 import { Badge, Button, Card, CardTitle, ConfirmDialog, EmptyState, ErrorBox, Field, Input, Meter, Select, Skeleton, Tabs, Toggle, useToast } from "../components/ui";
 import { PageHeader } from "../components/Layout";
+import { Logo } from "../components/KindIcon";
+import type { LogoName } from "../components/logos";
 import { cn, formatBytes, genPassword } from "../lib/utils";
 import { METRIC } from "../lib/brand";
 import { slugify } from "./NewProject";
@@ -15,12 +17,38 @@ import { LocalBackups } from "./Project";
 
 export const CONTAINER_COLOR = { compose: "#2496ED", n8n: "#EA4B71", hermes: "#7C3AED", openclaw: "#E8590C" } as const;
 
+// Real logos: Simple Icons marks (CC0) inline; Hermes and OpenClaw from
+// their own repositories (MIT); Rakazo's mark from its repository
+// (Apache-2.0). Served from /logos.
+const TEMPLATE_LOGO: Record<string, { mark: LogoName } | { src: string; color: string }> = {
+  n8n: { mark: "n8n" },
+  "uptime-kuma": { mark: "uptimekuma" },
+  gitea: { mark: "gitea" },
+  wordpress: { mark: "wordpress" },
+  hermes: { src: "/logos/hermes.svg", color: "#7C3AED" },
+  openclaw: { src: "/logos/openclaw.svg", color: "#E8590C" },
+  rakazo: { src: "/logos/rakazo.webp", color: "#F97316" },
+};
+
+/** The logo of a template (compose app or AI agent) on a tinted tile. */
+export function TemplateLogo({ id, className }: { id: string; className?: string }) {
+  const l = TEMPLATE_LOGO[id];
+  if (!l) return <ContainerIcon kind="compose" template={null} className={className} />;
+  const color = "mark" in l ? (id === "n8n" ? CONTAINER_COLOR.n8n : undefined) : l.color;
+  return (
+    <span className={cn("np-tint relative flex size-10 shrink-0 items-center justify-center rounded-[var(--r-card)]", className)} style={{ "--c": color ?? "#64748b" } as React.CSSProperties} data-logo={id}>
+      {"mark" in l ? <Logo name={l.mark} className="size-5" /> : <img src={l.src} alt="" className="size-6 rounded-[5px]" />}
+    </span>
+  );
+}
+
 export function containerColor(p: { kind: string; template: AgentTemplate | null }) {
   return p.template ? CONTAINER_COLOR[p.template] : CONTAINER_COLOR.compose;
 }
 
 /** Icon tile of a container project (Compose: boxes; agents: bot). */
 export function ContainerIcon({ kind, template, className }: { kind: string; template: AgentTemplate | null; className?: string }) {
+  if (template && TEMPLATE_LOGO[template]) return <TemplateLogo id={template} className={className} />;
   const Icon = kind === "agent" ? Bot : Boxes;
   return (
     <span className={cn("np-tint relative flex size-10 shrink-0 items-center justify-center rounded-[var(--r-card)]", className)} style={{ "--c": containerColor({ kind, template }) } as React.CSSProperties} data-kind={kind} data-template={template ?? undefined}>
@@ -173,8 +201,8 @@ export function NewContainerPage() {
   });
   const choices: { pick: Pick; title: string; text: string; icon: React.ReactNode }[] = [
     { pick: { kind: "blank" }, title: "Your own compose", text: "Write or upload a compose.yml. Checked before it runs: no root access to the server.", icon: <ContainerIcon kind="compose" template={null} /> },
-    ...(catalog.data ?? []).map((c) => ({ pick: { kind: "compose", id: c.id, label: c.label } as Pick, title: c.label, text: `${c.description} Compose you can edit.`, icon: <ContainerIcon kind="compose" template={null} /> })),
-    ...(tpl.data ?? []).map((x) => ({ pick: { kind: "agent", id: x.id, label: x.label } as Pick, title: x.label, text: `AI agent ${x.version}. Hardened template; its compose can be viewed or edited.`, icon: <ContainerIcon kind="agent" template={x.id} /> })),
+    ...(catalog.data ?? []).map((c) => ({ pick: { kind: "compose", id: c.id, label: c.label } as Pick, title: c.label, text: `${c.description} Compose you can edit.`, icon: <TemplateLogo id={c.id} /> })),
+    ...(tpl.data ?? []).map((x) => ({ pick: { kind: "agent", id: x.id, label: x.label } as Pick, title: x.label, text: "AI agent, newest release. Hardened template; its compose can be viewed or edited.", icon: <TemplateLogo id={x.id} /> })),
   ];
   const testId = (p: Pick) => (p.kind === "blank" ? "pick-compose" : p.kind === "compose" ? `pick-tpl-${p.id}` : `pick-${p.id}`);
   return (
@@ -232,6 +260,7 @@ export function NewContainerPage() {
               <p className="mt-2 text-sm text-[var(--muted)]">
                 Publish ports as <code className="font-mono">127.0.0.1:PORT:CONTAINER_PORT</code>. Folders are relative to the project's data folder.
                 A service with <code className="font-mono">user: "1000:1000"</code> gets its folders handed to that user.
+                <code className="font-mono">${"{NP_DOMAIN}"}</code> and <code className="font-mono">${"{NP_URL}"}</code> are filled in by the panel and follow the domain and HTTPS.
                 Not allowed: privileged, host network/pid/ipc, added capabilities, devices, Docker/Podman sockets, server folders.
               </p>
               <div className="mt-4 grid gap-4 sm:grid-cols-2">
@@ -578,9 +607,9 @@ function DeleteTab({ p }: { p: ContainerProject }) {
   return (
     <Card>
       <CardTitle>Delete project</CardTitle>
-      <p className="mb-3 text-sm text-[var(--muted)]">Stops every container, takes a backup of the data folder, then removes the containers, the Linux user and its files.</p>
+      <p className="mb-3 text-sm text-[var(--muted)]">Deletes everything of this project from the server: containers, downloaded images, data folder, Linux user, Nginx config, certificate and its backups on this server. Copies in your off-server backup storage stay there.</p>
       <Button variant="danger" onClick={() => setOpen(true)} data-testid="delete-container"><Trash2 className="size-4" /> Delete</Button>
-      <ConfirmDialog open={open} onClose={() => setOpen(false)} title={`Delete ${p.name}?`} text="A backup is taken first." word={p.name} action="Delete" onConfirm={() => del.mutate()} loading={del.isPending} error={del.error} />
+      <ConfirmDialog open={open} onClose={() => setOpen(false)} title={`Delete ${p.name}?`} text="Nothing of it is kept on the server. This cannot be undone." word={p.name} action="Delete" onConfirm={() => del.mutate()} loading={del.isPending} error={del.error} />
     </Card>
   );
 }

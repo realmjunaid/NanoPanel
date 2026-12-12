@@ -149,7 +149,10 @@ test("Containers: sidebar page, a template shown as editable compose, the domain
   // a ready-made compose app: its compose is filled in and can be edited
   await page.getByTestId("pick-tpl-uptime-kuma").click();
   const yml = page.getByRole("textbox", { name: "compose.yml" });
-  await expect(yml).toHaveValue(/uptime-kuma:1.23.16/);
+  await expect(yml).toHaveValue(/louislam\/uptime-kuma:2/);
+  await expect(page.getByTestId("pick-tpl-gitea").locator("[data-logo=gitea] svg")).toBeVisible();
+  await expect(page.getByTestId("pick-hermes").locator("img")).toHaveAttribute("src", "/logos/hermes.svg");
+  await expect(page.getByTestId("pick-tpl-rakazo").locator("img")).toHaveAttribute("src", "/logos/rakazo.webp");
   await expect(yml).toHaveValue(/127\.0\.0\.1:\d+:3001/);
   await expect(page.getByLabel("Port the domain goes to")).not.toHaveValue("");
   // an edit that asks for root access is refused, a normal edit is deployed

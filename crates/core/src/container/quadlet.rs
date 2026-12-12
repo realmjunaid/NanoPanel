@@ -89,6 +89,9 @@ fn runs_as_other_user(user: &str) -> bool {
     !uid.is_empty() && uid.bytes().all(|b| b.is_ascii_digit()) && uid.trim_start_matches('0') != ""
 }
 
+/// Podman, for `ExecStartPost` (Ubuntu's path).
+const PODMAN: &str = "/usr/bin/podman";
+
 fn container_unit(plan: &Plan, s: &Service, ctx: &Ctx) -> String {
     let l = ctx.limits;
     let data = ctx.data_dir();
@@ -181,8 +184,20 @@ fn container_unit(plan: &Plan, s: &Service, ctx: &Ctx) -> String {
         u += &format!("Exec={}\n", words(c));
     }
     u += "\n[Service]\n";
+    // another service waits for this one to finish (a migration): a one-shot
+    // run, so systemd starts the next only after it exited successfully
+    let run_once = plan.services.iter().any(|o| o.after_completed.contains(&s.name));
+    if run_once {
+        u += "Type=oneshot\nRemainAfterExit=yes\n";
+    }
+    // another service waits for this one to be healthy: the start counts as
+    // done only once its health check passes
+    if s.health.is_some() && plan.services.iter().any(|o| o.after_healthy.contains(&s.name)) {
+        u += &format!("ExecStartPost={PODMAN} wait --condition=healthy {}\n", s.name);
+    }
     u += match s.restart {
         Restart::No => "Restart=no\n",
+        Restart::Always if run_once => "Restart=on-failure\n",
         Restart::Always => "Restart=always\n",
         Restart::OnFailure => "Restart=on-failure\n",
     };
@@ -319,6 +334,23 @@ mod tests {
         let d = std::env::temp_dir().join(format!("np-quadlet-{}-{:?}", std::process::id(), std::thread::current().id()).replace(['(', ')'], ""));
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn waits_for_a_finished_migration_and_a_healthy_database() {
+        let l = ResourceLimits::preset(Preset::Tiny);
+        let ctx = Ctx { project: "rk", home: "/home/np-rk", limits: &l, enabled: true };
+        let db = Service { name: "db".into(), depends_on: vec![], ..svc() };
+        let migrate = Service { name: "migrate".into(), health: None, ports: vec![], depends_on: vec!["db".into()], after_healthy: vec!["db".into()], restart: Restart::Always, ..svc() };
+        let api = Service { name: "api".into(), ports: vec![], depends_on: vec!["db".into(), "migrate".into()], after_completed: vec!["migrate".into()], after_healthy: vec!["db".into()], ..svc() };
+        let r = render(&Plan { services: vec![db, migrate, api], hardened: None }, &ctx);
+        let unit = |n: &str| r.units.iter().find(|(f, _)| f == &format!("np-{n}.container")).unwrap().1.clone();
+        let (db, migrate, api) = (unit("db"), unit("migrate"), unit("api"));
+        assert!(db.contains("ExecStartPost=/usr/bin/podman wait --condition=healthy db\n"), "{db}");
+        assert!(!db.contains("Type=oneshot"));
+        assert!(migrate.contains("Type=oneshot\nRemainAfterExit=yes\n") && migrate.contains("Restart=on-failure\n"), "{migrate}");
+        assert!(!migrate.contains("ExecStartPost"), "no health check to wait for");
+        assert!(api.contains("After=np-migrate.service") && !api.contains("Type=oneshot") && !api.contains("ExecStartPost"), "{api}");
     }
 
     #[test]

@@ -34,13 +34,14 @@ pub const SETTINGS: &[&str] = &["timezone"];
 
 pub fn image(t: AgentTemplate) -> &'static str {
     match t {
-        AgentTemplate::N8n => "docker.io/n8nio/n8n:3.5.6",
-        AgentTemplate::Hermes => "docker.io/nousresearch/hermes-agent:v1.0.1",
-        AgentTemplate::Openclaw => "ghcr.io/openclaw/openclaw:2026.12.8",
+        AgentTemplate::N8n => "docker.io/n8nio/n8n:latest",
+        AgentTemplate::Hermes => "docker.io/nousresearch/hermes-agent:latest",
+        AgentTemplate::Openclaw => "ghcr.io/openclaw/openclaw:latest",
     }
 }
 
-/// The pinned version shown in the UI.
+/// The image tag shown in the UI ("latest": every Pull or Update takes the
+/// newest release; Update rolls back when the new one does not come up).
 pub fn version(t: AgentTemplate) -> &'static str {
     image(t).rsplit(':').next().unwrap_or("")
 }
@@ -208,7 +209,10 @@ pub fn plan(t: AgentTemplate, ctx: &AgentCtx) -> Result<Plan, ValidationError> {
                 ("N8N_LISTEN_ADDRESS", "0.0.0.0"),
                 ("N8N_EDITOR_BASE_URL", &url),
                 ("WEBHOOK_URL", &url),
+                ("N8N_WEBHOOK_URL", &url),
                 ("N8N_PROXY_HOPS", "1"),
+                ("NODE_ENV", "production"),
+                ("N8N_RESTRICT_FILE_ACCESS_TO", "/files"),
                 ("N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS", "true"),
                 ("N8N_DIAGNOSTICS_ENABLED", "false"),
                 ("N8N_VERSION_NOTIFICATIONS_ENABLED", "false"),
@@ -223,18 +227,31 @@ pub fn plan(t: AgentTemplate, ctx: &AgentCtx) -> Result<Plan, ValidationError> {
                 name: "n8n".into(),
                 env: e,
                 ports: port(5678),
-                mounts: vec![mount("n8n", "/home/node/.n8n")],
+                mounts: vec![mount("n8n", "/home/node/.n8n"), mount("n8n-files", "/files")],
                 tmpfs: vec!["/home/node/.cache".into()],
                 health: Some(http_health(5678, "/healthz", 60)),
                 ..base
             }]
         }
         AgentTemplate::Openclaw => {
-            let mut e = env(&[("HOME", "/home/node"), ("TZ", tz), ("NODE_ENV", "production")]);
+            let mut e = env(&[
+                ("HOME", "/home/node"),
+                ("OPENCLAW_HOME", "/home/node"),
+                ("OPENCLAW_STATE_DIR", "/home/node/.openclaw"),
+                ("OPENCLAW_CONFIG_DIR", "/home/node/.openclaw"),
+                ("OPENCLAW_CONFIG_PATH", "/home/node/.openclaw/openclaw.json"),
+                ("OPENCLAW_WORKSPACE_DIR", "/home/node/.openclaw/workspace"),
+                ("OPENCLAW_GATEWAY_PORT", "18789"),
+                // updates come from the panel (Pull/Update), not from inside
+                ("OPENCLAW_NO_AUTO_UPDATE", "1"),
+                ("CLAWHUB_DISABLE_TELEMETRY", "1"),
+                ("NODE_ENV", "production"),
+                ("TZ", tz),
+            ]);
             e.extend(secret_env);
             vec![Service {
                 name: "openclaw".into(),
-                command: Some(["node", "openclaw.mjs", "gateway", "--bind", "lan", "--port", "18789", "--allow-unconfigured"].map(String::from).to_vec()),
+                command: Some(["node", "dist/index.js", "gateway", "--bind", "lan", "--port", "18789", "--allow-unconfigured"].map(String::from).to_vec()),
                 env: e,
                 ports: port(18789),
                 mounts: vec![
@@ -290,10 +307,11 @@ mod tests {
     }
 
     #[test]
-    fn images_are_pinned_to_exact_tags() {
+    fn images_follow_the_latest_release() {
         for t in AgentTemplate::ALL {
             let img = image(t);
-            assert!(!img.ends_with(":latest") && img.contains(':'), "{img}");
+            assert!(img.ends_with(":latest"), "{img}");
+            assert_eq!(version(t), "latest");
             super::super::image_ref(img).unwrap();
         }
     }

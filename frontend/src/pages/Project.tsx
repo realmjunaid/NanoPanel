@@ -290,7 +290,7 @@ function Settings({ site }: { site: Site }) {
   });
   const remove = useMutation({
     mutationFn: () => api.del(`/sites/${site.name}`, { confirm: site.name }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["sites"] }); toast("ok", `${site.name} deleted. A backup was kept.`); nav({ to: "/projects" }); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["sites"] }); toast("ok", `${site.name} was deleted from the server.`); nav({ to: "/projects" }); },
   });
   return (
     <div className="grid gap-6 lg:grid-cols-2">
@@ -330,10 +330,10 @@ function Settings({ site }: { site: Site }) {
       <CopyCard site={site} />
       <Card className="border-danger/25">
         <CardTitle>Delete project</CardTitle>
-        <p className="mb-4 text-sm text-[var(--muted)]">Removes the site config, its Linux user and all files. A backup is taken first and kept.</p>
+        <p className="mb-4 text-sm text-[var(--muted)]">Deletes everything of this project from the server: its files, databases, Linux user, Nginx config, certificate, logs and its backups on this server. Copies in your off-server backup storage stay there.</p>
         <Button variant="danger" onClick={() => setDel(true)}><Trash2 className="size-4" /> Delete {site.name}</Button>
       </Card>
-      <ConfirmDialog open={del} onClose={() => setDel(false)} title={`Delete ${site.name}`} text="This cannot be undone from the panel, except by restoring the backup into a new project."
+      <ConfirmDialog open={del} onClose={() => setDel(false)} title={`Delete ${site.name}`} text="Nothing of it is kept on the server. This cannot be undone."
         word={site.name} action="Delete project" onConfirm={() => remove.mutate()} loading={remove.isPending} error={remove.error} />
     </div>
   );

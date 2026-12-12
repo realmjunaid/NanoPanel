@@ -196,6 +196,11 @@ pub struct Service {
     pub mounts: Vec<Mount>,
     pub tmpfs: Vec<String>,
     pub depends_on: Vec<String>,
+    /// Dependencies that must have finished successfully first (compose
+    /// `condition: service_completed_successfully`), like a migration.
+    pub after_completed: Vec<String>,
+    /// Dependencies that must report healthy first (`service_healthy`).
+    pub after_healthy: Vec<String>,
     pub user: Option<String>,
     pub working_dir: Option<String>,
     pub read_only: bool,

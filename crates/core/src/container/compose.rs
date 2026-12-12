@@ -370,10 +370,24 @@ impl Ctx<'_> {
 
 /// Parse and check a compose file. `env` is the project's .env content.
 pub fn parse(yaml: &str, env: &str) -> Result<Plan, ComposeErrors> {
+    parse_for(yaml, env, &[])
+}
+
+/// Values the panel gives every compose file: `${NP_DOMAIN}` (the main
+/// domain, `localhost` while there is none) and `${NP_URL}` (with `https://`
+/// once HTTPS is on). The project is refreshed when either changes.
+pub fn panel_vars(domain: &str, https: bool) -> Vec<(String, String)> {
+    let d = if domain.is_empty() { "localhost" } else { domain };
+    vec![("NP_DOMAIN".into(), d.into()), ("NP_URL".into(), format!("{}://{d}", if https && !domain.is_empty() { "https" } else { "http" }))]
+}
+
+/// `parse` with the panel's values (they win over the same names in .env).
+pub fn parse_for(yaml: &str, env: &str, panel: &[(String, String)]) -> Result<Plan, ComposeErrors> {
     if yaml.len() > MAX_COMPOSE_BYTES {
         return Err(ComposeErrors(vec![format!("compose.yml is larger than {} KB", MAX_COMPOSE_BYTES / 1024)]));
     }
-    let vars: HashMap<String, String> = parse_env(env)?.into_iter().collect();
+    let mut vars: HashMap<String, String> = parse_env(env)?.into_iter().collect();
+    vars.extend(panel.iter().cloned());
     let mut root: Value = serde_yaml::from_str(yaml).map_err(|e| ComposeErrors(vec![format!("compose.yml is not valid YAML: {e}")]))?;
     let mut prep = Vec::new();
     prepare(&mut root, &vars, &mut prep, 0);
@@ -560,7 +574,21 @@ fn service(c: &mut Ctx, name: &str, m: &serde_yaml::Mapping, names: &[String]) -
                 "depends_on" => {
                     let deps: Vec<String> = match v {
                         Value::Sequence(x) => x.iter().filter_map(as_str).collect(),
-                        Value::Mapping(m) => m.keys().map(key_name).collect(),
+                        Value::Mapping(m) => {
+                            for (dk, dv) in m {
+                                let cond = match dv {
+                                    Value::Mapping(o) => o.get("condition").and_then(as_str),
+                                    _ => None,
+                                };
+                                match cond.as_deref() {
+                                    None | Some("service_started") => {}
+                                    Some("service_completed_successfully") => s.after_completed.push(key_name(dk)),
+                                    Some("service_healthy") => s.after_healthy.push(key_name(dk)),
+                                    Some(o) => return Err(format!("depends_on condition '{}' is not supported", short(o))),
+                                }
+                            }
+                            m.keys().map(key_name).collect()
+                        }
                         _ => return Err("depends_on must be a list".into()),
                     };
                     for d in deps {
@@ -1028,6 +1056,10 @@ volumes:
         assert!(errs("services:\n  a:\n    image: x:1\nsecrets:\n  s: {}\n").contains("not supported"));
         assert!(errs("services:\n  a:\n    image: x:1\n    volumes: [undeclared:/x]\n").contains("not declared"));
         assert!(errs("services:\n  a:\n    image: x:1\n    depends_on: [ghost]\n").contains("not a service"));
+        assert!(errs("services:\n  a:\n    image: x:1\n    depends_on: { b: { condition: maybe } }\n  b:\n    image: x:1\n").contains("not supported"));
+        let p = parse("services:\n  a:\n    image: x:1\n    depends_on:\n      b: { condition: service_healthy }\n      c: { condition: service_completed_successfully }\n      d: { condition: service_started }\n  b:\n    image: x:1\n  c:\n    image: x:1\n  d:\n    image: x:1\n", "").unwrap();
+        assert_eq!((p.services[0].after_healthy.clone(), p.services[0].after_completed.clone()), (vec!["b".to_string()], vec!["c".to_string()]));
+        assert_eq!(p.services[0].depends_on.len(), 3);
         assert!(errs("services:\n  Bad_Name:\n    image: x:1\n").contains("lowercase"));
         assert!(errs("services:\n  a: {}\n").contains("needs an image"));
         assert!(errs("services:\n  a:\n    image: '--privileged'\n").contains("not a valid image"));

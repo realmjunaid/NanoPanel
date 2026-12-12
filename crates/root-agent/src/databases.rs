@@ -270,9 +270,10 @@ fn now() -> i64 {
 pub fn drop(host: &dyn Host, paths: &Paths, site: &str, name: &str) -> R<String> {
     check(paths, site, name)?;
     require_running(host)?;
-    let f = backup_dump(host, paths, site, name, "predelete")?;
     sql(host, &format!("DROP DATABASE IF EXISTS {}; DROP USER IF EXISTS {u}@'localhost'; DROP USER IF EXISTS {u}@'127.0.0.1'; FLUSH PRIVILEGES;", ident(name), u = sql_str(name)))?;
-    Ok(format!("Database {name} deleted. A dump was kept: {}", f.display()))
+    // nothing of it stays on the server: its earlier dumps go too
+    sites::remove_prefixed(&paths.backups.join(site), &format!("db-{name}-"));
+    Ok(format!("Database {name} was deleted from the server, with its dumps."))
 }
 
 /// Drop every database of a site (after the site backup, which includes them).
