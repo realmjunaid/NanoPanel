@@ -26,6 +26,10 @@ pub struct Inner {
     pub db: SqlitePool,
     pub secrets: SecretBox,
     pub limiter: RateLimiter,
+    /// MCP calls per AI key per minute.
+    pub mcp_calls: RateLimiter,
+    /// Bad AI keys per IP.
+    pub mcp_bad_auth: RateLimiter,
     pub pending: Mutex<HashMap<String, PendingLogin>>,
     pub stats: StatsSampler,
     pub allowlist: Vec<Cidr>,
@@ -62,6 +66,8 @@ impl AppState {
                 db,
                 secrets,
                 limiter: RateLimiter::new(10, 15 * 60),
+                mcp_calls: RateLimiter::new(crate::ai_keys::CALLS_PER_MINUTE, 60),
+                mcp_bad_auth: RateLimiter::new(20, 15 * 60),
                 pending: Mutex::new(HashMap::new()),
                 stats: StatsSampler::new(),
                 allowlist,

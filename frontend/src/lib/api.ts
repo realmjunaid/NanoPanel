@@ -124,6 +124,9 @@ export interface ResourceUsage {
 }
 export interface CertInfo { exists: boolean; not_after: number | null; names: string[] }
 export interface SslView { ssl: boolean; cert: CertInfo; missing: string[]; cloudflare_available: boolean }
+export type AiScope = "read" | "operate" | "full";
+export interface AiKey { id: number; name: string; prefix: string; scope: AiScope; created_at: number; last_used_at: number | null; expires_at: number | null }
+export interface AiKeyCreated extends AiKey { key: string }
 export interface AcmeView { email: string | null; cloudflare_token_set: boolean }
 export interface WebStackResp { agent_ok: boolean; stack: { nginx: boolean; openlitespeed: boolean; php: PhpVersion[]; node: NodeVersion[]; python: boolean } | null; server_ips: string[] }
 export interface DnsHost { host: string; addresses: string[]; points_here: boolean }

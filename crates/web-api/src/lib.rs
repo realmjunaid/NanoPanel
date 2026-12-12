@@ -1,12 +1,14 @@
 //! NanoPanel web API (runs as the unprivileged `nanopanel` user).
 
 pub mod agent_client;
+pub mod ai_keys;
 pub mod audit;
 pub mod auth;
 pub mod config;
 pub mod crypto;
 pub mod db;
 pub mod error;
+pub mod mcp;
 pub mod monitoring;
 pub mod netinfo;
 pub mod ratelimit;
@@ -119,6 +121,8 @@ pub fn router(st: AppState) -> Router {
         .route("/sites/{name}/backups/{file}/restore", post(sites::restore_backup))
         .route("/sites/{name}/ssl", get(ssl::status).post(ssl::issue_cert).delete(ssl::disable))
         .route("/settings/acme", get(ssl::get_acme).put(ssl::put_acme))
+        .route("/settings/ai-keys", get(ai_keys::list).post(ai_keys::create))
+        .route("/settings/ai-keys/{id}", delete(ai_keys::revoke))
         .route("/sites/{name}/app", get(apps::status).put(apps::update_app))
         .route("/sites/{name}/app/{action}", post(apps::control))
         .route("/sites/{name}/deploys/{release}", get(apps::deploy_status))
@@ -188,8 +192,12 @@ pub fn router(st: AppState) -> Router {
         )
         .fallback(|| async { error::ApiError::not_found() });
 
+    // the same routes, called in-process by the MCP endpoint for AI keys
+    let internal = api.clone().with_state(st.clone());
+
     Router::new()
         .nest("/api", api)
+        .merge(mcp::routes(internal))
         .fallback(web::static_handler)
         .layer(axum::middleware::from_fn(web::csrf_guard))
         .layer(axum::middleware::from_fn(web::security_headers))

@@ -437,6 +437,17 @@ still to do.
 - Security fix found while testing: a MariaDB import ran the dump through `mariadb` as root, so a dump line like `\! command` ran as root. Imports and restores now use `--sandbox`. PostgreSQL imports run as the unprivileged `nobody` user over 127.0.0.1 with the role's own login (password in a file only `nobody` can read) and in one transaction, so a failed import changes nothing. psql has no sandbox switch: only import dumps you trust.
 - Tests: db_api `postgres_databases_connect_to_projects` (real PostgreSQL), MariaDB shell-escape test, e2e phase19.
 
+## Unreleased: MCP (AI agents manage the panel)
+- MCP server built into the panel at `/mcp` on the panel port (Streamable HTTP, JSON responses, no server sessions; protocol 2025-03-26 to 2025-11-25, plus `server/discover`). No new dependencies.
+- AI access keys (Settings -> AI access, page `/ai-access`): name, scope, optional expiry (30/90/365 days or never), created and last-used times, revoke. A key (`npk_` + 40 hex) is shown once; only its SHA-256 is stored. Sent as `Authorization: Bearer`. 120 calls per key per minute; 20 bad keys from one IP block it for 15 minutes. AI keys cannot create or revoke keys.
+- Scopes: `read` (list/get, logs, metrics, status; no secrets), `operate` (create, deploy, restart, env, containers up/down/update, SSL, backups, databases), `full` (adds delete, restore, remove domain, service start/stop, firewall). Delete tools need `full` and a `confirm` that repeats the name, the same check as the UI. Default chosen because the owner did not answer whether AI may delete.
+- 58 tools. Each one calls the panel's own REST route in-process (same handler, validation, root-agent typed command), as the key: the audit log shows `ai:<key name>` for the route's entry and an `mcp.<tool>` entry for every call, refused ones too. Path arguments are whitelisted (letters, digits, `.-_`); bodies carry only known fields. A second check in `AuthUser` refuses non-GET for `read` keys and DELETE for `operate` keys.
+- Zip deploys: `deploy_zip` takes a base64 zip up to 25 MB; bigger projects use `git_connect` + `git_deploy`. `set_env` merges (set/unset) instead of replacing.
+- Setup snippets for Claude Code, Cursor, Codex, OpenCode, Hermes Agent and any MCP client, and a warning to keep the panel port private (Tailscale or IP allowlist).
+- Migration `0019_ai_keys.sql` (new table only).
+- Tests: `tests/mcp_api.rs` (keys shown once and hashed, bad/revoked/expired keys, per-key and per-IP limits, protocol errors, Origin check, scopes and refused destructive calls, confirm word, injection in names/paths/commands/compose, env merge, audit entries), unit tests in `ai_keys.rs` and `mcp/tools.rs`, Playwright `e2e/phase21.spec.ts`.
+- Not yet tried with the real AI clients against the VPS; most need the panel on HTTPS with a real certificate (panel domain) or Tailscale.
+
 ## v0.2.10 (2026-12-13): newest template versions, Rakazo, full delete
 - Templates follow the newest release: n8n, Hermes, OpenClaw, WordPress and Gitea use `latest`; Uptime Kuma uses `2` (its docs' tag, `latest` still points at 1.x); MariaDB uses `lts` with `MARIADB_AUTO_UPGRADE`; Rakazo's Postgres stays on `16` like its official compose (a new Postgres major needs a dump and restore).
 - Compose files rebuilt from each app's official setup docs: n8n webhook URL, `/files` folder and production mode; OpenClaw gateway command, state folders, no self-update, no telemetry; WordPress with a MariaDB health check; Gitea from docker.gitea.com (rootless) with ROOT_URL following the domain.

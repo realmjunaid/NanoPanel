@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bell, CheckCircle2, Globe, KeyRound, Lock, Palette, ShieldCheck, Award, XCircle } from "lucide-react";
+import { Link } from "@tanstack/react-router";
+import { Bell, Bot, CheckCircle2, Globe, KeyRound, Lock, Palette, ShieldCheck, Award, XCircle } from "lucide-react";
 import { GithubSettings } from "./GitHub";
 import { UpdateCard } from "./Update";
 import { api, type AcmeView, type Me, type PanelDomainView, type TelegramView, type TotpSetup } from "../lib/api";
@@ -255,6 +256,16 @@ function Certificates() {
   );
 }
 
+function AiAccessLink() {
+  return (
+    <Card>
+      <CardTitle icon={<Bot className="size-4" />}>AI access (MCP)</CardTitle>
+      <p className="mb-4 text-sm text-[var(--muted)]">Let AI agents like Claude Code, Cursor or Codex manage this panel with their own keys.</p>
+      <Link to="/ai-access" className="text-sm font-medium text-accent hover:underline">Manage AI keys →</Link>
+    </Card>
+  );
+}
+
 function Appearance() {
   const [t, setT] = useState<Theme>(getTheme());
   useEffect(() => {
@@ -288,6 +299,7 @@ export function SettingsPage({ me }: { me: Me }) {
         <GithubSettings />
         <Certificates />
         <UpdateCard />
+        <AiAccessLink />
         <Appearance />
       </div>
     </>

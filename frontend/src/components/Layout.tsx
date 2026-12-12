@@ -1,6 +1,6 @@
 import { Link, Outlet, useRouterState } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Activity, Archive, Boxes, ChevronRight, Container, Search, Database, FolderGit2, Home, LogOut, Moon, ServerCog, Settings, Shield, Sun, Monitor } from "lucide-react";
+import { Activity, Archive, Bot, Boxes, ChevronRight, Container, Search, Database, FolderGit2, Home, LogOut, Moon, ServerCog, Settings, Shield, Sun, Monitor } from "lucide-react";
 import { NewProjectLink } from "../pages/Projects";
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { api, type Me, type ServicesResp, type Site } from "../lib/api";
@@ -34,6 +34,7 @@ export const NAV = [
   { to: "/services", label: "Services", icon: Boxes, group: "server" },
   { to: "/server", label: "Server", icon: ServerCog, group: "server" },
   { to: "/security", label: "Security", icon: Shield, group: "server" },
+  { to: "/ai-access", label: "AI access", icon: Bot, group: "server" },
   { to: "/settings", label: "Settings", icon: Settings, group: "server" },
 ] as const;
 
