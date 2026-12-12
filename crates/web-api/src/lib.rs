@@ -72,6 +72,8 @@ pub fn router(st: AppState) -> Router {
         .route("/containers/runtime", get(routes::containers::runtime))
         .route("/containers/runtime/install", post(routes::containers::install_runtime))
         .route("/containers/templates", get(routes::containers::templates))
+        .route("/containers/catalog", get(routes::containers::catalog))
+        .route("/containers/catalog/{id}", get(routes::containers::catalog_compose))
         .route("/containers/free-port", get(routes::containers::get_free_port))
         .route("/containers/{name}", get(routes::containers::get).delete(routes::containers::delete))
         .route("/containers/{name}/source", get(routes::containers::get_source).put(routes::containers::put_source))

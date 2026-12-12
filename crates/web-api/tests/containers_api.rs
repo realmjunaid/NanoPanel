@@ -270,3 +270,52 @@ async fn a_compose_app_runs_is_backed_up_monitored_and_deleted() {
     assert!(!v["sites"].as_array().unwrap().iter().any(|o| o["name"] == "store"), "{v}");
     assert!(!nanopanel_root_agent::container_projects::sources_dir(&t.paths, "store").exists());
 }
+
+#[tokio::test]
+async fn a_template_is_shown_as_compose_and_the_domain_can_come_later() {
+    let t = T::with_podman().await;
+    let (s, _) = t.call("POST", "/api/containers/runtime/install", None).await;
+    assert_eq!(s, StatusCode::OK);
+
+    // the template list and one template's compose, ready to edit
+    let (s, v) = t.call("GET", "/api/containers/catalog", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(v.as_array().unwrap().iter().any(|e| e["id"] == "uptime-kuma" && e["kind"] == "compose"), "{v}");
+    let (s, v) = t.call("GET", "/api/containers/catalog/wordpress", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let port = v["port"].as_u64().unwrap();
+    assert!(v["compose"].as_str().unwrap().contains(&format!("127.0.0.1:{port}:80")), "{v}");
+    let env = v["env"].as_str().unwrap();
+    assert!(env.starts_with("DB_PASSWORD=") && !env.contains("RANDOM") && env.trim().len() > 20, "{env}");
+    // an agent written as compose keeps its hardening; secrets stay placeholders
+    let (s, v) = t.call("GET", "/api/containers/catalog/hermes?domain=bot.example.com", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let yml = v["compose"].as_str().unwrap();
+    assert!(yml.contains("read_only: true") && yml.contains("- ALL") && yml.contains("${OPENAI_API_KEY}"), "{yml}");
+    assert!(v["env"].as_str().unwrap().contains("HERMES_DASHBOARD_BASIC_AUTH_PASSWORD="));
+    let (s, _) = t.call("GET", "/api/containers/catalog/nope", None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, _) = t.call("GET", "/api/containers/catalog/gitea?domain=bad%20domain", None).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    // deploy the (edited) compose without a domain: no Nginx site yet
+    let edited = v["compose"].as_str().unwrap().to_string();
+    let (s, v) = t.call("POST", "/api/containers", Some(json!({"name": "later", "mode": "compose", "compose": edited, "env": v["env"], "start": false}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["primary_domain"], "", "{v}");
+    assert!(!t.paths.nginx_conf("later").exists());
+    // HTTPS needs a domain
+    let (s, v) = t.call("POST", "/api/containers/later/ssl", Some(json!({}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert!(v["message"].as_str().unwrap_or("").contains("no domain"), "{v}");
+    // the domain comes later from the Domain tab
+    let (s, v) = t.call("PUT", "/api/containers/later/domains", Some(json!({"domains": ["later.example.com"], "www_redirect": false}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["primary_domain"], "later.example.com");
+    let conf = std::fs::read_to_string(t.paths.nginx_conf("later")).unwrap();
+    assert!(conf.contains("later.example.com"), "{conf}");
+    // and can be removed again while HTTPS is off
+    let (s, v) = t.call("PUT", "/api/containers/later/domains", Some(json!({"domains": [], "www_redirect": false}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(!t.paths.nginx_conf("later").exists());
+}

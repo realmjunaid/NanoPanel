@@ -7,7 +7,7 @@ async function del(page: import("@playwright/test").Page, name: string) {
   await page.getByTestId("delete-container").click();
   await page.getByRole("dialog").getByRole("textbox").fill(name);
   await page.getByRole("dialog").getByRole("button", { name: "Delete" }).click();
-  await expect(page).toHaveURL(/\/projects$/);
+  await expect(page).toHaveURL(/\/containers$/);
 }
 
 test("Containers: install Podman, refuse a malicious compose file, run a Compose app and an AI agent", async ({ page }, info) => {
@@ -27,7 +27,7 @@ test("Containers: install Podman, refuse a malicious compose file, run a Compose
   await expect(page.getByTestId("runtime-ready")).toBeVisible({ timeout: 60_000 });
 
   // a compose file asking for root access is refused, with the reason
-  await page.getByLabel("Domain", { exact: true }).fill("shop.example.com");
+  await page.getByLabel("Domain (optional)").fill("shop.example.com");
   await page.getByRole("switch", { name: "Start right after creating" }).click();
   const yml = page.getByRole("textbox", { name: "compose.yml" });
   const good = await yml.inputValue();
@@ -92,7 +92,7 @@ test("Containers: install Podman, refuse a malicious compose file, run a Compose
   await page.goto("/containers/new");
   await page.getByTestId("pick-n8n").click();
   await expect(page.getByRole("textbox", { name: "compose.yml" })).toHaveCount(0);
-  await page.getByLabel("Domain", { exact: true }).fill("flow.example.com");
+  await page.getByLabel("Domain (optional)").fill("flow.example.com");
   await page.getByTestId("create-container").click();
   await expect(page).toHaveURL(/\/containers\/flow$/);
   await page.getByRole("tab", { name: "Settings" }).click();
@@ -113,5 +113,68 @@ test("Containers: install Podman, refuse a malicious compose file, run a Compose
   await del(page, "shop");
   await del(page, "flow");
   await expect(page.getByTestId("container-projects")).toHaveCount(0);
+  await expect(page.getByText("No container projects yet")).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("Containers: sidebar page, a template shown as editable compose, the domain added later", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop");
+  test.setTimeout(120_000);
+  const errors = watchErrors(page);
+  await signIn(page);
+
+  // Containers has its own page in the sidebar
+  await page.goto("/");
+  await page.getByRole("link", { name: "Containers" }).first().click();
+  await expect(page).toHaveURL(/\/containers$/);
+  await expect(page.getByRole("heading", { name: "Containers" })).toBeVisible();
+  await page.getByTestId("new-container").click();
+  await expect(page.getByRole("heading", { name: "New container project" })).toBeVisible();
+  if (await page.getByTestId("install-podman").isVisible()) {
+    await page.getByTestId("install-podman").click();
+    await expect(page.getByTestId("runtime-ready")).toBeVisible({ timeout: 60_000 });
+  }
+
+  // an AI agent template: hardened form, its compose can be viewed, then edited
+  await page.getByTestId("pick-hermes").click();
+  await page.getByTestId("show-agent-compose").click();
+  const view = page.getByRole("textbox", { name: "Template compose" });
+  await expect(view).toHaveValue(/read_only: true/);
+  await expect(view).toHaveValue(/\$\{OPENAI_API_KEY\}/);
+  await page.getByTestId("edit-agent-compose").click();
+  await expect(page.getByTestId("agent-as-compose")).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "compose.yml" })).toHaveValue(/nousresearch|hermes/i);
+  await expect(page.getByRole("textbox", { name: ".env" })).toHaveValue(/HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=\S+/);
+
+  // a ready-made compose app: its compose is filled in and can be edited
+  await page.getByTestId("pick-tpl-uptime-kuma").click();
+  const yml = page.getByRole("textbox", { name: "compose.yml" });
+  await expect(yml).toHaveValue(/uptime-kuma:1.23.16/);
+  await expect(yml).toHaveValue(/127\.0\.0\.1:\d+:3001/);
+  await expect(page.getByLabel("Port the domain goes to")).not.toHaveValue("");
+  // an edit that asks for root access is refused, a normal edit is deployed
+  const good = await yml.inputValue();
+  await yml.fill(good.replace("    restart: unless-stopped\n", "    restart: unless-stopped\n    network_mode: host\n"));
+  await page.getByRole("switch", { name: "Start right after creating" }).click();
+  await page.getByTestId("create-container").click();
+  await expect(page.getByRole("alert").filter({ hasText: "network_mode" })).toBeVisible();
+  await yml.fill(good.replace("restart: unless-stopped", "restart: always"));
+  await expect(page.getByLabel("Title")).toHaveAttribute("placeholder", "Uptime Kuma");
+  await page.getByTestId("create-container").click();
+
+  // no domain yet: the project says so and the domain is added later
+  await expect(page).toHaveURL(/\/containers\/uptimekuma$/);
+  await expect(page.getByText("no domain yet")).toBeVisible();
+  await page.getByTestId("add-domain").click();
+  await expect(page.getByTestId("container-ssl")).toBeDisabled();
+  await page.getByRole("textbox", { name: "Domains" }).fill("status.example.com");
+  await page.getByRole("button", { name: "Save domains" }).click();
+  await expect(page.getByText("Domains saved.")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Open" })).toHaveAttribute("href", "http://status.example.com");
+  await expect(page.getByTestId("container-ssl")).toBeEnabled();
+
+  await page.goto("/containers");
+  await expect(page.getByTestId("container-projects")).toContainText("Uptime Kuma");
+  await del(page, "uptimekuma");
   expect(errors).toEqual([]);
 });

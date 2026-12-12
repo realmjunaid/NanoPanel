@@ -1,6 +1,6 @@
 import { Link, Outlet, useRouterState } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Activity, Archive, Boxes, ChevronRight, Search, Database, FolderGit2, Home, LogOut, Moon, ServerCog, Settings, Shield, Sun, Monitor } from "lucide-react";
+import { Activity, Archive, Boxes, ChevronRight, Container, Search, Database, FolderGit2, Home, LogOut, Moon, ServerCog, Settings, Shield, Sun, Monitor } from "lucide-react";
 import { NewProjectLink } from "../pages/Projects";
 import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { api, type Me, type ServicesResp, type Site } from "../lib/api";
@@ -27,6 +27,7 @@ function useCommandShortcut(open: () => void) {
 export const NAV = [
   { to: "/", label: "Home", icon: Home, group: "main" },
   { to: "/projects", label: "Projects", icon: FolderGit2, group: "main" },
+  { to: "/containers", label: "Containers", icon: Container, group: "main" },
   { to: "/monitoring", label: "Monitoring", icon: Activity, group: "main" },
   { to: "/backups", label: "Backups", icon: Archive, group: "main" },
   { to: "/databases", label: "Databases", icon: Database, group: "main" },

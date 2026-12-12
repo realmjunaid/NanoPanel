@@ -11,6 +11,7 @@
 
 pub mod agents;
 pub mod compose;
+pub mod export;
 pub mod nginx;
 pub mod quadlet;
 

@@ -289,6 +289,56 @@ pub async fn templates(_u: AuthUser) -> Json<Vec<TemplateView>> {
     )
 }
 
+// ---- templates shown as compose (editable before deploying) ----
+
+#[derive(Serialize)]
+pub struct CatalogEntry {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub description: &'static str,
+    /// "compose": a ready-made compose app; "agent": an AI agent template.
+    pub kind: &'static str,
+}
+
+pub async fn catalog(_u: AuthUser) -> Json<Vec<CatalogEntry>> {
+    use nanopanel_core::container::export::COMPOSE_TEMPLATES;
+    Json(COMPOSE_TEMPLATES.iter().map(|t| CatalogEntry { id: t.id, label: t.label, description: t.description, kind: "compose" }).collect())
+}
+
+#[derive(Deserialize)]
+pub struct CatalogQuery {
+    #[serde(default)]
+    pub domain: String,
+}
+
+#[derive(Serialize)]
+pub struct CatalogCompose {
+    pub compose: String,
+    pub env: String,
+    pub port: u16,
+}
+
+/// The compose file of a template, ready to edit: a free 127.0.0.1 port is
+/// filled in and generated secrets get random values.
+pub async fn catalog_compose(State(st): State<AppState>, _u: AuthUser, Path(id): Path<String>, Query(q): Query<CatalogQuery>) -> ApiResult<Json<CatalogCompose>> {
+    use nanopanel_core::container::export;
+    let domain = q.domain.trim().to_lowercase();
+    if !domain.is_empty() {
+        nanopanel_core::validate::domain(&domain)?;
+    }
+    let port = free_port(&st).await?;
+    let (compose, env) = if let Some(t) = export::compose_template(&id) {
+        (t.compose.replace("PORT", &port.to_string()), t.env.to_string())
+    } else if let Some(t) = AgentTemplate::ALL.into_iter().find(|t| serde_json::to_value(t).ok().and_then(|v| v.as_str().map(|x| x == id)).unwrap_or(false)) {
+        export::agent_compose(t, &domain, port)
+    } else {
+        return Err(ApiError::not_found());
+    };
+    let env = env.lines().map(|l| if l.ends_with("=RANDOM") { format!("{}{}", &l[..l.len() - 6], crate::crypto::random_token(24)) } else { l.to_string() }).collect::<Vec<_>>().join("\n");
+    let env = if env.is_empty() { env } else { env + "\n" };
+    Ok(Json(CatalogCompose { compose, env, port }))
+}
+
 // ---- create ----
 
 #[derive(Deserialize)]
@@ -307,6 +357,8 @@ pub struct CreateReq {
     pub mode: ModeReq,
     #[serde(default)]
     pub template: Option<AgentTemplate>,
+    /// Optional: a project can get its domain later (Domain tab).
+    #[serde(default)]
     pub domain: String,
     /// Compose: the 127.0.0.1 port the domain goes to (must be published).
     #[serde(default)]
@@ -391,7 +443,7 @@ pub async fn create(State(st): State<AppState>, user: AuthUser, Json(req): Json<
     let spec = SiteSpec {
         name: name.clone(),
         kind: if mode == ContainerMode::Compose { SiteKind::Compose } else { SiteKind::Agent },
-        domains: vec![domain],
+        domains: if domain.is_empty() { vec![] } else { vec![domain] },
         www_redirect: false,
         php: None,
         upload_mb: 64,
@@ -596,8 +648,8 @@ pub async fn put_domains(State(st): State<AppState>, user: AuthUser, Path(name):
     let mut spec = l.spec.clone();
     spec.domains = req.domains.iter().map(|d| d.trim().to_lowercase()).filter(|d| !d.is_empty()).collect();
     spec.www_redirect = req.www_redirect;
-    if spec.domains.is_empty() {
-        return Err(ApiError::bad_request("A project needs at least one domain."));
+    if spec.domains.is_empty() && l.row.ssl {
+        return Err(ApiError::bad_request("HTTPS is on for this project, so it needs a domain.").hint("Turn HTTPS off first to remove every domain."));
     }
     spec.validate()?;
     crate::routes::sites::check_domains_free(&st, &spec).await?;
@@ -729,7 +781,9 @@ pub struct SslReq {
 }
 
 pub async fn issue_ssl(State(st): State<AppState>, user: AuthUser, Path(name): Path<String>, Json(req): Json<SslReq>) -> ApiResult<Json<ContainerView>> {
-    load(&st, &name).await?;
+    if load(&st, &name).await?.spec.domains.is_empty() {
+        return Err(ApiError::bad_request("This project has no domain yet.").hint("Add a domain in the Domain tab first."));
+    }
     let method = if req.cloudflare { nanopanel_core::protocol::CertMethod::Cloudflare } else { nanopanel_core::protocol::CertMethod::Http };
     let r = crate::routes::ssl::issue_pub(&st, &name, method, vec![]).await;
     audit::record(&st.db, Entry { actor: &user.username, action: "ssl.issue", target: &name, ip: &user.ip, ok: r.is_ok(), detail: r.as_ref().err().map(|e| e.message.as_str()).unwrap_or("") }).await;

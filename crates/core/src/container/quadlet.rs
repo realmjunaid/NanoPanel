@@ -83,6 +83,12 @@ pub fn env_file_text(env: &[(String, String)]) -> String {
     s
 }
 
+/// `user` names a numeric user other than root (`1000`, `1000:1000`).
+fn runs_as_other_user(user: &str) -> bool {
+    let uid = user.split(':').next().unwrap_or("");
+    !uid.is_empty() && uid.bytes().all(|b| b.is_ascii_digit()) && uid.trim_start_matches('0') != ""
+}
+
 fn container_unit(plan: &Plan, s: &Service, ctx: &Ctx) -> String {
     let l = ctx.limits;
     let data = ctx.data_dir();
@@ -124,9 +130,16 @@ fn container_unit(plan: &Plan, s: &Service, ctx: &Ctx) -> String {
     for p in &s.ports {
         u += &format!("PublishPort=127.0.0.1:{}:{}/{}\n", p.host, p.container, if p.udp { "udp" } else { "tcp" });
     }
+    // A compose service that runs as its own user inside the container
+    // (`user: "1000:1000"`) gets its own folders handed to that user (`U`):
+    // the folders belong to the container's root otherwise, and the app
+    // cannot write them. Podman does this inside the project's own id
+    // range; agents use keep-id instead.
+    let own = plan.hardened.is_none() && s.user.as_deref().is_some_and(runs_as_other_user);
     for m in &s.mounts {
         let src = if m.source.is_empty() { data.clone() } else { format!("{data}/{}", m.source) };
-        u += &format!("Volume={src}:{}:nosuid,nodev{}\n", m.target, if m.read_only { ",ro" } else { "" });
+        let chown = own && !m.read_only && !m.source.is_empty();
+        u += &format!("Volume={src}:{}:nosuid,nodev{}{}\n", m.target, if m.read_only { ",ro" } else { "" }, if chown { ",U" } else { "" });
     }
     for f in &s.env_files {
         u += &format!("EnvironmentFile={data}/{f}\n");
@@ -306,5 +319,28 @@ mod tests {
         let d = std::env::temp_dir().join(format!("np-quadlet-{}-{:?}", std::process::id(), std::thread::current().id()).replace(['(', ')'], ""));
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_service_with_its_own_user_gets_its_folders() {
+        let l = ResourceLimits::preset(Preset::Tiny);
+        let ctx = Ctx { project: "git", home: "/home/np-git", limits: &l, enabled: false };
+        let mut s = svc();
+        s.user = Some("1000:1000".into());
+        s.mounts = vec![
+            Mount { source: "gitea".into(), target: "/var/lib/gitea".into(), read_only: false },
+            Mount { source: "conf".into(), target: "/etc/x".into(), read_only: true },
+            Mount { source: "".into(), target: "/all".into(), read_only: false },
+        ];
+        let r = render(&Plan { services: vec![s.clone()], hardened: None }, &ctx);
+        let u = &r.units[1].1;
+        assert!(u.contains("/data/gitea:/var/lib/gitea:nosuid,nodev,U\n"), "{u}");
+        assert!(u.contains(":/etc/x:nosuid,nodev,ro\n"), "{u}");
+        assert!(u.contains("/data:/all:nosuid,nodev\n"), "{u}");
+        for root in [None, Some("0:0"), Some("root"), Some("node")] {
+            s.user = root.map(String::from);
+            let r = render(&Plan { services: vec![s.clone()], hardened: None }, &ctx);
+            assert!(!r.units[1].1.contains(",U"), "{root:?}");
+        }
     }
 }

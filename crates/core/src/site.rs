@@ -180,8 +180,13 @@ impl SiteSpec {
 
     pub fn validate(&self) -> Result<(), ValidationError> {
         site_name(&self.name)?;
-        if self.kind.is_web() && (self.domains.is_empty() || self.domains.len() > 20) {
+        // a container project may run without a domain (added later)
+        let min = if self.kind.is_container() { 0 } else { 1 };
+        if self.kind.is_web() && (self.domains.len() < min || self.domains.len() > 20) {
             return Err(ValidationError::Other("a site needs 1 to 20 domains".into()));
+        }
+        if self.ssl && self.domains.is_empty() {
+            return Err(ValidationError::Other("HTTPS needs a domain".into()));
         }
         if !self.kind.is_web() && (!self.domains.is_empty() || self.ssl) {
             return Err(ValidationError::Other("a bot has no domains".into()));

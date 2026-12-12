@@ -1,11 +1,11 @@
 import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
-import { ArrowUpCircle, Bot, Boxes, Check, Download, ExternalLink, Hammer, Lock, Play, RotateCw, ShieldCheck, Square, Trash2, Upload } from "lucide-react";
+import { ArrowUpCircle, Bot, Boxes, Check, Code2, Download, ExternalLink, FileCode2, Hammer, Lock, Play, Plus, RotateCw, ShieldCheck, Square, Trash2, Upload } from "lucide-react";
 import {
-  api, type AgentTemplate, type ContainerAction, type ContainerProject, type ProjectStatus, type ResourceLimits, type RuntimeStatus, type TemplateView,
+  api, type AgentTemplate, type CatalogCompose, type CatalogEntry, type ContainerAction, type ContainerProject, type ProjectStatus, type ResourceLimits, type RuntimeStatus, type TemplateView,
 } from "../lib/api";
-import { Badge, Button, Card, CardTitle, ConfirmDialog, ErrorBox, Field, Input, Meter, Select, Skeleton, Tabs, Toggle, useToast } from "../components/ui";
+import { Badge, Button, Card, CardTitle, ConfirmDialog, EmptyState, ErrorBox, Field, Input, Meter, Select, Skeleton, Tabs, Toggle, useToast } from "../components/ui";
 import { PageHeader } from "../components/Layout";
 import { cn, formatBytes, genPassword } from "../lib/utils";
 import { METRIC } from "../lib/brand";
@@ -84,16 +84,41 @@ function readFile(f: File | undefined, set: (s: string) => void) {
   f.text().then(set);
 }
 
-type Pick = "compose" | AgentTemplate;
+/** The Containers page (sidebar): runtime status and every container project. */
+export function ContainersPage() {
+  const q = useQuery({ queryKey: ["containers"], queryFn: () => api.get<ContainerProject[]>("/containers") });
+  return (
+    <>
+      <PageHeader title="Containers" subtitle="Compose apps and AI agents in rootless Podman."
+        action={<Link to="/containers/new" className="inline-flex h-9 items-center gap-1.5 rounded-[var(--r-ctl)] bg-accent px-3.5 text-sm font-medium text-white" data-testid="new-container"><Plus className="size-4" /> New container project</Link>} />
+      <div className="mb-6"><RuntimeCard /></div>
+      {q.isLoading ? <Skeleton className="h-32" /> : q.error ? <ErrorBox error={q.error} onRetry={() => q.refetch()} /> : q.data!.length === 0 ? (
+        <EmptyState icon={<Boxes className="size-5" />} title="No container projects yet" text="Start from a template (Uptime Kuma, WordPress, Gitea, n8n, Hermes, OpenClaw) or your own compose file." />
+      ) : <ContainerList items={q.data!} />}
+    </>
+  );
+}
+
+/** What the project starts from: a blank compose file, a ready-made
+ * compose app, or an AI agent template (hardened form, or its compose). */
+type Pick = { kind: "blank" } | { kind: "compose"; id: string; label: string } | { kind: "agent"; id: AgentTemplate; label: string };
+
+function samePick(a: Pick, b: Pick) {
+  return a.kind === b.kind && (a.kind === "blank" || (a as { id: string }).id === (b as { id: string }).id);
+}
 
 export function NewContainerPage() {
   const nav = useNavigate();
   const qc = useQueryClient();
   const tpl = useQuery({ queryKey: ["container-templates"], queryFn: () => api.get<TemplateView[]>("/containers/templates") });
+  const catalog = useQuery({ queryKey: ["container-catalog"], queryFn: () => api.get<CatalogEntry[]>("/containers/catalog") });
   const existing = useQuery({ queryKey: ["containers"], queryFn: () => api.get<ContainerProject[]>("/containers") });
   const sites = useQuery({ queryKey: ["sites"], queryFn: () => api.get<{ name: string }[]>("/sites") });
   const taken = useMemo(() => new Set([...(existing.data ?? []), ...(sites.data ?? [])].map((x) => x.name)), [existing.data, sites.data]);
-  const [pick, setPick] = useState<Pick>("compose");
+  const [pick, setPick] = useState<Pick>({ kind: "blank" });
+  // agents: false = hardened form (no YAML), true = edit its compose
+  const [asCompose, setAsCompose] = useState(false);
+  const [showCompose, setShowCompose] = useState(false);
   const [domain, setDomain] = useState("");
   const [title, setTitle] = useState("");
   const [compose, setCompose] = useState(SAMPLE);
@@ -104,16 +129,38 @@ export function NewContainerPage() {
   const [tz, setTz] = useState(Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
   const [preset, setPreset] = useState("medium");
   const [start, setStart] = useState(true);
-  const t = tpl.data?.find((x) => x.id === pick);
-  const effTitle = title || domain.split(".")[0] || "";
-  const ident = slugify(effTitle.replace(/[^a-zA-Z0-9]/g, ""), taken);
+  const agent = pick.kind === "agent" ? pick.id : null;
+  const t = tpl.data?.find((x) => x.id === agent);
+  const composeMode = pick.kind !== "agent" || asCompose;
+  const fallback = pick.kind === "blank" ? "" : pick.label.replace(/\(.*\)/, "");
+  const effTitle = title || domain.split(".")[0] || fallback;
+  const ident = slugify(effTitle.replace(/[^a-zA-Z0-9]/g, "").toLowerCase(), taken);
   const identProblem = !effTitle ? "" : !IDENT.test(ident) ? "Use 3-20 lowercase letters or digits." : "";
+  // the compose of a template, with a free port and generated secrets filled in
+  const load = useMutation({
+    mutationFn: (id: string) => api.get<CatalogCompose>(`/containers/catalog/${id}${domain.trim() ? `?domain=${encodeURIComponent(domain.trim().toLowerCase())}` : ""}`),
+    onSuccess: (c) => { setCompose(c.compose); setEnv(c.env); setPort(String(c.port)); },
+  });
+  const preview = useQuery({
+    queryKey: ["container-catalog", agent, "preview"],
+    queryFn: () => api.get<CatalogCompose>(`/containers/catalog/${agent}`),
+    enabled: !!agent && showCompose && !asCompose,
+  });
+  const choose = (p: Pick) => {
+    setPick(p);
+    setAsCompose(false);
+    setShowCompose(false);
+    setPreset(p.kind === "agent" ? "large" : "medium");
+    if (p.kind === "blank") { setCompose(SAMPLE); setEnv(""); setPort(""); }
+    if (p.kind === "compose") load.mutate(p.id);
+  };
+  const editAgentCompose = () => { if (agent) { setAsCompose(true); load.mutate(agent); } };
   const create = useMutation({
     mutationFn: () => {
       const body: Record<string, unknown> = { name: ident, display_name: effTitle, domain: domain.trim(), preset, start };
-      if (pick === "compose") Object.assign(body, { mode: "compose", compose, env, port: port ? Number(port) : null });
+      if (composeMode) Object.assign(body, { mode: "compose", compose, env, port: port ? Number(port) : null });
       else Object.assign(body, {
-        mode: "agent", template: pick, dashboard_password: password,
+        mode: "agent", template: agent, dashboard_password: password,
         settings: [["timezone", tz]],
         secrets: Object.entries(secrets).filter(([, v]) => v.trim()).map(([k, v]) => [k, v.trim()]),
       });
@@ -124,10 +171,12 @@ export function NewContainerPage() {
       nav({ to: "/containers/$name", params: { name: p.name } });
     },
   });
-  const choices: { id: Pick; title: string; text: string }[] = [
-    { id: "compose", title: "Compose app", text: "Your own compose.yml. Checked before it runs: no root access to the server." },
-    ...(tpl.data ?? []).map((x) => ({ id: x.id as Pick, title: x.label, text: `AI agent, pinned version ${x.version}. Hardened template, no YAML.` })),
+  const choices: { pick: Pick; title: string; text: string; icon: React.ReactNode }[] = [
+    { pick: { kind: "blank" }, title: "Your own compose", text: "Write or upload a compose.yml. Checked before it runs: no root access to the server.", icon: <ContainerIcon kind="compose" template={null} /> },
+    ...(catalog.data ?? []).map((c) => ({ pick: { kind: "compose", id: c.id, label: c.label } as Pick, title: c.label, text: `${c.description} Compose you can edit.`, icon: <ContainerIcon kind="compose" template={null} /> })),
+    ...(tpl.data ?? []).map((x) => ({ pick: { kind: "agent", id: x.id, label: x.label } as Pick, title: x.label, text: `AI agent ${x.version}. Hardened template; its compose can be viewed or edited.`, icon: <ContainerIcon kind="agent" template={x.id} /> })),
   ];
+  const testId = (p: Pick) => (p.kind === "blank" ? "pick-compose" : p.kind === "compose" ? `pick-tpl-${p.id}` : `pick-${p.id}`);
   return (
     <>
       <PageHeader title="New container project" subtitle="Rootless Podman. Each project gets its own Linux user, network and data folder." action={<Link to="/projects/new" className="text-sm text-accent">Other project types</Link>} />
@@ -135,41 +184,54 @@ export function NewContainerPage() {
       <form className="grid gap-6 lg:grid-cols-3" onSubmit={(e) => { e.preventDefault(); create.mutate(); }}>
         <div className="space-y-6 lg:col-span-2">
           <Card>
-            <CardTitle>Type</CardTitle>
+            <CardTitle>Start from</CardTitle>
             <div className="grid gap-3 sm:grid-cols-2" role="radiogroup" aria-label="Container type">
-              {choices.map((c) => (
-                <button key={c.id} type="button" role="radio" aria-checked={pick === c.id} onClick={() => { setPick(c.id); setPreset(c.id === "compose" ? "medium" : "large"); }} data-testid={`pick-${c.id}`}
-                  className={cn("flex items-start gap-3 rounded-[var(--r-card)] border p-3.5 text-left transition-[border-color,box-shadow]",
-                    pick === c.id ? "border-accent bg-accent/[0.04] ring-[3px] ring-accent/15" : "border-[var(--border)] hover:border-[color-mix(in_srgb,var(--fg)_20%,var(--border))]")}>
-                  <ContainerIcon kind={c.id === "compose" ? "compose" : "agent"} template={c.id === "compose" ? null : c.id} />
-                  <div className="flex-1"><p className="font-medium">{c.title}</p><p className="text-sm text-[var(--muted)]">{c.text}</p></div>
-                  {pick === c.id && <Check className="size-4.5 text-accent" />}
-                </button>
-              ))}
+              {choices.map((c) => {
+                const on = samePick(pick, c.pick);
+                return (
+                  <button key={testId(c.pick)} type="button" role="radio" aria-checked={on} onClick={() => choose(c.pick)} data-testid={testId(c.pick)}
+                    className={cn("flex items-start gap-3 rounded-[var(--r-card)] border p-3.5 text-left transition-[border-color,box-shadow]",
+                      on ? "border-accent bg-accent/[0.04] ring-[3px] ring-accent/15" : "border-[var(--border)] hover:border-[color-mix(in_srgb,var(--fg)_20%,var(--border))]")}>
+                    {c.icon}
+                    <div className="flex-1"><p className="font-medium">{c.title}</p><p className="text-sm text-[var(--muted)]">{c.text}</p></div>
+                    {on && <Check className="size-4.5 text-accent" />}
+                  </button>
+                );
+              })}
             </div>
+            {catalog.error ? <div className="mt-3"><ErrorBox error={catalog.error} onRetry={() => catalog.refetch()} /></div> : null}
           </Card>
           <Card>
-            <CardTitle>Domain and name</CardTitle>
+            <CardTitle>Name and domain</CardTitle>
             <div className="space-y-4">
-              <Field label="Domain" htmlFor="c-domain" help="Nginx sends this domain to the container. HTTPS can be turned on after creating.">
-                <Input id="c-domain" value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="app.example.com" required autoComplete="off" />
-              </Field>
               <Field label="Title" htmlFor="c-title" help={identProblem || `Path name: ${ident || "-"} (Linux user np_${ident || "..."})`}>
                 <Input id="c-title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder={effTitle || "My app"} autoComplete="off" />
               </Field>
+              <Field label="Domain (optional)" htmlFor="c-domain" help="Can be added later in the project's Domain tab. Nginx sends it to the container; HTTPS is turned on after creating.">
+                <Input id="c-domain" value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="app.example.com" autoComplete="off" />
+              </Field>
             </div>
           </Card>
-          {pick === "compose" ? (
+          {composeMode ? (
             <Card>
               <CardTitle action={
                 <label className="inline-flex cursor-pointer items-center gap-1 text-sm text-accent">
                   <Upload className="size-4" /> Upload
                   <input type="file" accept=".yml,.yaml" className="hidden" onChange={(e) => readFile(e.target.files?.[0], setCompose)} data-testid="upload-compose" />
                 </label>}>compose.yml</CardTitle>
-              <textarea aria-label="compose.yml" value={compose} onChange={(e) => setCompose(e.target.value)} spellCheck={false}
-                className="h-72 w-full rounded-[var(--r-ctl)] border border-[var(--border)] bg-[var(--bg)] p-3 font-mono text-[13px]" />
+              {agent && (
+                <div className="mb-3 rounded-[var(--r-ctl)] border border-amber-500/30 bg-amber-500/[0.06] p-3 text-sm" data-testid="agent-as-compose">
+                  This {pick.kind === "agent" ? pick.label : ""} compose keeps the hardening (read-only, no capabilities, its own user) as lines you can see.
+                  It runs as a normal compose app: the panel still blocks root access, but removing those lines is up to you, and the dashboard has no extra panel password.
+                  <button type="button" className="ml-1 text-accent" onClick={() => setAsCompose(false)}>Back to the hardened template</button>
+                </div>
+              )}
+              {load.error ? <div className="mb-3"><ErrorBox error={load.error} /></div> : null}
+              <textarea aria-label="compose.yml" value={compose} onChange={(e) => setCompose(e.target.value)} spellCheck={false} disabled={load.isPending}
+                className="h-80 w-full rounded-[var(--r-ctl)] border border-[var(--border)] bg-[var(--bg)] p-3 font-mono text-[13px]" />
               <p className="mt-2 text-sm text-[var(--muted)]">
                 Publish ports as <code className="font-mono">127.0.0.1:PORT:CONTAINER_PORT</code>. Folders are relative to the project's data folder.
+                A service with <code className="font-mono">user: "1000:1000"</code> gets its folders handed to that user.
                 Not allowed: privileged, host network/pid/ipc, added capabilities, devices, Docker/Podman sockets, server folders.
               </p>
               <div className="mt-4 grid gap-4 sm:grid-cols-2">
@@ -188,23 +250,35 @@ export function NewContainerPage() {
               </div>
             </Card>
           ) : (
-            <Card>
-              <CardTitle icon={<Lock className="size-4" />}>{t?.label} settings</CardTitle>
-              <div className="space-y-4">
-                <Field label="Dashboard password (user: admin)" htmlFor="c-pass" help="The dashboard is only reachable through the panel's Nginx with this login.">
-                  <Input id="c-pass" value={password} onChange={(e) => setPassword(e.target.value)} className="font-mono" autoComplete="new-password" />
-                </Field>
-                {t?.secrets.filter((s) => !s.generated).map((s) => (
-                  <Field key={s.name} label={s.label} htmlFor={`sec-${s.name}`} help={`${s.name}. Stored encrypted, never shown again.`}>
-                    <Input id={`sec-${s.name}`} type="password" autoComplete="off" value={secrets[s.name] ?? ""} onChange={(e) => setSecrets({ ...secrets, [s.name]: e.target.value })} />
+            <>
+              <Card>
+                <CardTitle icon={<Lock className="size-4" />}>{t?.label} settings</CardTitle>
+                <div className="space-y-4">
+                  <Field label="Dashboard password (user: admin)" htmlFor="c-pass" help="The dashboard is only reachable through the panel's Nginx with this login.">
+                    <Input id="c-pass" value={password} onChange={(e) => setPassword(e.target.value)} className="font-mono" autoComplete="new-password" />
                   </Field>
+                  {t?.secrets.filter((s) => !s.generated).map((s) => (
+                    <Field key={s.name} label={s.label} htmlFor={`sec-${s.name}`} help={`${s.name}. Stored encrypted, never shown again.`}>
+                      <Input id={`sec-${s.name}`} type="password" autoComplete="off" value={secrets[s.name] ?? ""} onChange={(e) => setSecrets({ ...secrets, [s.name]: e.target.value })} />
+                    </Field>
+                  ))}
+                  {t?.secrets.some((s) => s.generated) && (
+                    <p className="text-sm text-[var(--muted)]">{t.secrets.filter((s) => s.generated).map((s) => s.label).join(", ")}: made by the panel automatically.</p>
+                  )}
+                  <Field label="Timezone" htmlFor="c-tz"><Input id="c-tz" value={tz} onChange={(e) => setTz(e.target.value)} /></Field>
+                </div>
+              </Card>
+              <Card>
+                <CardTitle icon={<FileCode2 className="size-4" />} action={
+                  <button type="button" className="text-sm text-accent" onClick={() => setShowCompose(!showCompose)} data-testid="show-agent-compose">{showCompose ? "Hide" : "Show compose"}</button>}>Compose</CardTitle>
+                <p className="text-sm text-[var(--muted)]">The template runs with this compose (secrets stay in the encrypted .env). Edit it to change images, folders or settings the form does not have.</p>
+                {showCompose && (preview.isLoading ? <Skeleton className="mt-3 h-40" /> : preview.error ? <div className="mt-3"><ErrorBox error={preview.error} /></div> : (
+                  <textarea aria-label="Template compose" readOnly value={preview.data?.compose ?? ""} spellCheck={false}
+                    className="mt-3 h-72 w-full rounded-[var(--r-ctl)] border border-[var(--border)] bg-[var(--bg)] p-3 font-mono text-[13px] text-[var(--muted)]" />
                 ))}
-                {t?.secrets.some((s) => s.generated) && (
-                  <p className="text-sm text-[var(--muted)]">{t.secrets.filter((s) => s.generated).map((s) => s.label).join(", ")}: made by the panel automatically.</p>
-                )}
-                <Field label="Timezone" htmlFor="c-tz"><Input id="c-tz" value={tz} onChange={(e) => setTz(e.target.value)} /></Field>
-              </div>
-            </Card>
+                <Button type="button" variant="secondary" className="mt-3" onClick={editAgentCompose} data-testid="edit-agent-compose"><Code2 className="size-4" /> Edit compose and deploy</Button>
+              </Card>
+            </>
           )}
         </div>
         <div className="space-y-6">
@@ -221,7 +295,7 @@ export function NewContainerPage() {
             <div className="mt-3"><Toggle id="c-start" checked={start} onChange={setStart} label="Start right after creating" /></div>
           </Card>
           {create.error ? <ErrorBox error={create.error} /> : null}
-          <Button type="submit" className="w-full" loading={create.isPending} disabled={!domain.trim() || !!identProblem} data-testid="create-container">Create project</Button>
+          <Button type="submit" className="w-full" loading={create.isPending} disabled={!ident || !!identProblem || load.isPending} data-testid="create-container">{composeMode ? "Deploy" : "Create project"}</Button>
         </div>
       </form>
     </>
@@ -255,8 +329,10 @@ export function ContainerProjectPage() {
   const p = q.data!;
   return (
     <>
-      <PageHeader title={p.display_name} subtitle={`${p.template_label ?? p.kind_label}${p.version ? ` ${p.version}` : ""} · ${p.primary_domain}`}
-        action={<a href={`${p.ssl ? "https" : "http"}://${p.primary_domain}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-sm text-accent">Open <ExternalLink className="size-3.5" /></a>} />
+      <PageHeader title={p.display_name} subtitle={`${p.template_label ?? p.kind_label}${p.version ? ` ${p.version}` : ""} · ${p.primary_domain || "no domain yet"}`}
+        action={p.primary_domain
+          ? <a href={`${p.ssl ? "https" : "http"}://${p.primary_domain}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-sm text-accent">Open <ExternalLink className="size-3.5" /></a>
+          : <button type="button" className="text-sm text-accent" onClick={() => setTab("Domain")} data-testid="add-domain">Add a domain</button>} />
       <Tabs items={TAB_NAMES} value={tab} onChange={setTab} className="mb-6" />
       {tab === "Overview" && <Overview p={p} />}
       {tab === "Logs" && <Logs p={p} />}
@@ -452,7 +528,7 @@ function DomainTab({ p }: { p: ContainerProject }) {
       <Card>
         <CardTitle>Domains</CardTitle>
         <textarea aria-label="Domains" value={text} onChange={(e) => setText(e.target.value)} className="h-24 w-full rounded-[var(--r-ctl)] border border-[var(--border)] bg-[var(--bg)] p-3 font-mono text-sm" />
-        <p className="mt-1 text-sm text-[var(--muted)]">One per line; the first is the main domain. Proxied to 127.0.0.1:{p.port}.</p>
+        <p className="mt-1 text-sm text-[var(--muted)]">One per line; the first is the main domain. Proxied to 127.0.0.1:{p.port}. Leave empty for no domain (only while HTTPS is off).</p>
         {save.error ? <div className="mt-3"><ErrorBox error={save.error} /></div> : null}
         <Button className="mt-3" onClick={() => save.mutate()} loading={save.isPending}>Save domains</Button>
       </Card>
@@ -460,7 +536,8 @@ function DomainTab({ p }: { p: ContainerProject }) {
         <CardTitle action={<Badge tone={p.ssl ? "green" : "amber"}>{p.ssl ? "HTTPS" : "HTTP"}</Badge>}>HTTPS</CardTitle>
         <p className="mb-3 text-sm text-[var(--muted)]">Let's Encrypt, the same as for other projects. The domain's DNS must point to this server.</p>
         {ssl.error ? <div className="mb-3"><ErrorBox error={ssl.error} /></div> : null}
-        <Button onClick={() => ssl.mutate()} loading={ssl.isPending} data-testid="container-ssl">{p.ssl ? "Renew certificate" : "Turn on HTTPS"}</Button>
+        {p.domains.length === 0 && <p className="mb-3 text-sm text-[var(--muted)]">Add a domain above first.</p>}
+        <Button onClick={() => ssl.mutate()} loading={ssl.isPending} disabled={p.domains.length === 0} data-testid="container-ssl">{p.ssl ? "Renew certificate" : "Turn on HTTPS"}</Button>
       </Card>
     </div>
   );
@@ -496,7 +573,7 @@ function DeleteTab({ p }: { p: ContainerProject }) {
   const [open, setOpen] = useState(false);
   const del = useMutation({
     mutationFn: () => api.del(`/containers/${p.name}`, { confirm: p.name }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["containers"] }); nav({ to: "/projects" }); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["containers"] }); nav({ to: "/containers" }); },
   });
   return (
     <Card>
@@ -522,7 +599,7 @@ export function ContainerList({ items }: { items: ContainerProject[] }) {
                   <ContainerIcon kind={p.kind} template={p.template} />
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-semibold">{p.display_name}</p>
-                    <p className="truncate font-mono text-xs text-[var(--muted)]">{p.primary_domain}</p>
+                    <p className="truncate font-mono text-xs text-[var(--muted)]">{p.primary_domain || "no domain yet"}</p>
                   </div>
                 </div>
                 <div className="mt-3 flex flex-wrap gap-2">

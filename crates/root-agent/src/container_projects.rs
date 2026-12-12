@@ -95,7 +95,7 @@ pub fn plan_for(spec: &SiteSpec, src: &Sources) -> R<Plan> {
         ContainerMode::Compose => compose::parse(&src.compose, &src.env).map_err(|e| e.to_string())?,
         ContainerMode::Agent { template, settings } => agents::plan(
             *template,
-            &agents::AgentCtx { domain: spec.primary(), https: spec.ssl, port: c.port, settings, secrets: &src.secrets },
+            &agents::AgentCtx { domain: if spec.domains.is_empty() { "localhost" } else { spec.primary() }, https: spec.ssl, port: c.port, settings, secrets: &src.secrets },
         )
         .map_err(|e| e.to_string())?,
     };

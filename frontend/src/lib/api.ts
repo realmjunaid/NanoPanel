@@ -218,6 +218,8 @@ export interface RuntimeStatus {
   delegated_controllers: string[]; userns_restricted: boolean; userns_allowed: boolean; firewall: boolean; problems: string[];
 }
 export interface SecretView { name: string; label: string; set: boolean; generated: boolean; required: boolean }
+export interface CatalogEntry { id: string; label: string; description: string; kind: "compose" | "agent" }
+export interface CatalogCompose { compose: string; env: string; port: number }
 export interface TemplateView { id: AgentTemplate; label: string; version: string; image: string; secrets: SecretView[]; settings: string[] }
 export interface ContainerProject {
   name: string; display_name: string; kind: ContainerKind; kind_label: string;

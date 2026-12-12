@@ -25,7 +25,7 @@ import { DatabasesPage } from "./pages/Databases";
 import { BackupsPage } from "./pages/Backups";
 import { ServerPage } from "./pages/Server";
 import { ServicesPage } from "./pages/Services";
-import { ContainerProjectPage, NewContainerPage } from "./pages/Containers";
+import { ContainerProjectPage, ContainersPage, NewContainerPage } from "./pages/Containers";
 
 applyTheme();
 
@@ -96,6 +96,7 @@ const routes = [
   createRoute({ getParentRoute: () => appRoute, path: "/projects", component: ProjectsPage }),
   createRoute({ getParentRoute: () => appRoute, path: "/projects/new", component: NewProjectPage, validateSearch: (s: Record<string, unknown>): { folder?: string } => (typeof s.folder === "string" ? { folder: s.folder } : {}) }),
   projectRoute,
+  createRoute({ getParentRoute: () => appRoute, path: "/containers", component: ContainersPage }),
   createRoute({ getParentRoute: () => appRoute, path: "/containers/new", component: NewContainerPage }),
   containerRoute,
   createRoute({ getParentRoute: () => appRoute, path: "/databases", component: DatabasesPage }),
