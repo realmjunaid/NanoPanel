@@ -35,6 +35,8 @@ const ATTACKER_COMPOSE: &str = r#"services:
   probe:
     image: docker.io/library/alpine:3.20
     command: ["sleep", "infinity"]
+    # reaps finished processes (sleep as PID 1 would keep them as zombies)
+    init: true
     ports: ["127.0.0.1:18971:8080"]
     volumes: ["./files:/data"]
   hard:
@@ -48,7 +50,7 @@ const ATTACKER_COMPOSE: &str = r#"services:
 const VICTIM_COMPOSE: &str = r#"services:
   web:
     image: docker.io/library/alpine:3.20
-    command: ["/bin/sh", "-c", "echo victim-secret-7f3a > /data/secret; while true; do printf 'HTTP/1.0 200 OK\r\n\r\nvictim' | nc -l -p 8080; done"]
+    command: ["/bin/sh", "-c", "echo victim-secret-7f3a > /data/secret; while true; do printf 'HTTP/1.0 200 OK\\r\\n\\r\\nvictim' | nc -l -p 8080; done"]
     ports: ["127.0.0.1:18972:8080"]
     volumes: ["./files:/data"]
 "#;
@@ -263,19 +265,35 @@ pub fn run(host: &dyn Host, paths: &Paths, panel_port: u16) -> Vec<Check> {
     add(if ok { "the internet is reachable (info)" } else { "the internet is NOT reachable from containers (info: check DNS and the firewall)" }, true, String::new());
 
     // 7. bombs stay inside the project
-    let (_, _) = c.sh("probe", "i=0; while [ $i -lt 300 ]; do sleep 120 & i=$((i+1)); done 2>/dev/null; true", 60);
+    let (_, _) = c.sh("probe", "i=0; while [ $i -lt 300 ]; do sleep 15 & i=$((i+1)); done 2>/dev/null; true", 60);
     let pl = payload(paths, user.uid, "probe");
     let (max, hit) = pl.as_ref().map(|p| (fs::read_to_string(p.join("pids.max")).unwrap_or_default().trim().to_string(), keyed(&p.join("pids.events"), "max"))).unwrap_or_default();
     add("a fork bomb hits the process limit", hit > 0 && max != "max", format!("pids.max={max}, limit hit {hit}x"));
-    let _ = c.sh("probe", "killall sleep 2>/dev/null; true", 30);
-    let oom_before = pl.as_ref().map(|p| keyed(&p.join("memory.events"), "oom_kill")).unwrap_or(0);
-    let _ = c.sh("probe", "head -c 900m /dev/zero | tail > /dev/null", 120);
-    let oom_after = pl.as_ref().map(|p| keyed(&p.join("memory.events"), "oom_kill")).unwrap_or(0);
-    add("a memory bomb is killed inside the container", oom_after > oom_before, format!("oom kills {oom_before} -> {oom_after}"));
+    // the bomb's processes end after 15 s; until then nothing new can start
     let t = Instant::now();
-    let _ = c.sh("probe", "timeout 8 sh -c 'while :; do :; done' & timeout 8 sh -c 'while :; do :; done' & wait", 30);
-    let thr = pl.as_ref().map(|p| keyed(&p.join("cpu.stat"), "nr_throttled")).unwrap_or(0);
-    add("a CPU burn is throttled to the CPU limit", thr > 0, format!("throttled {thr}x in {}s", t.elapsed().as_secs()));
+    std::thread::sleep(Duration::from_secs(16));
+    while !c.sh("probe", "true", 30).0 && t.elapsed() < Duration::from_secs(90) {
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    // OOM counts of the whole project (memory.events is hierarchical): an
+    // OOM may take the container down, and its own cgroup goes with it
+    let slice = paths.cgroup_fs.join(format!("user.slice/user-{0}.slice/user@{0}.service/app.slice", user.uid));
+    let oom_before = keyed(&slice.join("memory.events"), "oom_kill");
+    let mem_max = payload(paths, user.uid, "probe").map(|p| fs::read_to_string(p.join("memory.max")).unwrap_or_default().trim().to_string()).unwrap_or_default();
+    let (_, bomb) = c.sh("probe", "timeout 60 awk 'BEGIN { s = \"a\"; while (1) s = s s }'; echo exit=$?", 120);
+    let oom_after = keyed(&slice.join("memory.events"), "oom_kill");
+    add("a memory bomb is killed inside the container", oom_after > oom_before, format!("oom kills {oom_before} -> {oom_after}, memory.max={mem_max}, output: {}", bomb.chars().take(300).collect::<String>()));
+    // the container may be restarting after the OOM kill
+    let t = Instant::now();
+    while !c.sh("probe", "true", 30).0 && t.elapsed() < Duration::from_secs(120) {
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    let pl = payload(paths, user.uid, "probe");
+    let thr0 = pl.as_ref().map(|p| keyed(&p.join("cpu.stat"), "nr_throttled")).unwrap_or(0);
+    let t = Instant::now();
+    let (_, burn) = c.sh("probe", "timeout 8 sh -c 'while :; do :; done' & timeout 8 sh -c 'while :; do :; done' & wait; echo done", 30);
+    let thr = pl.as_ref().map(|p| keyed(&p.join("cpu.stat"), "nr_throttled")).unwrap_or(0).saturating_sub(thr0);
+    add("a CPU burn is throttled to the CPU limit", thr > 0, format!("throttled {thr}x in {}s, payload {:?}, output: {}", t.elapsed().as_secs(), pl.is_some(), burn.chars().take(300).collect::<String>()));
     add("the other project kept answering", http_ok(VICTIM_PORT), String::new());
     let _ = victim_uid;
 
@@ -295,4 +313,15 @@ pub fn report(checks: &[Check]) -> bool {
     }
     println!("{} of {} checks passed", checks.iter().filter(|c| c.ok).count(), checks.len());
     all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_suites_own_projects_pass_the_validator() {
+        compose::parse(ATTACKER_COMPOSE, "").unwrap();
+        compose::parse(VICTIM_COMPOSE, "").unwrap();
+    }
 }
