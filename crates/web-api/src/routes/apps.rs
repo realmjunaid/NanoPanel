@@ -14,6 +14,7 @@ use crate::audit::{self, Entry};
 use crate::auth::AuthUser;
 use crate::error::{ApiError, ApiResult};
 use crate::routes::sites::{self, AppReq, SiteView};
+use nanopanel_core::site::SiteKind;
 use crate::state::AppState;
 use crate::telegram;
 
@@ -23,6 +24,15 @@ async fn app_site(st: &AppState, name: &str) -> ApiResult<(i64, SiteView)> {
     let (id, v) = sites::load_pub(st, name).await?;
     if !v.kind.is_app() {
         return Err(ApiError::bad_request("This project is not an app."));
+    }
+    Ok((id, v))
+}
+
+/// Apps and Laravel sites: the projects with deploys and releases.
+async fn deploy_site(st: &AppState, name: &str) -> ApiResult<(i64, SiteView)> {
+    let (id, v) = sites::load_pub(st, name).await?;
+    if !v.kind.is_app() && v.kind != SiteKind::Laravel {
+        return Err(ApiError::bad_request("Deploys are for Laravel, Node.js, Python and bot projects."));
     }
     Ok((id, v))
 }
@@ -82,7 +92,7 @@ pub(crate) async fn save_upload(st: &AppState, body: Body, ext: &str, max: u64, 
 
 /// Upload a zip (raw request body) and start a deploy.
 pub async fn deploy(State(st): State<AppState>, user: AuthUser, Path(name): Path<String>, body: Body) -> ApiResult<Json<ReleaseInfo>> {
-    app_site(&st, &name).await?;
+    deploy_site(&st, &name).await?;
     let (id, mut guard, size) = save_upload(&st, body, "zip", MAX_UPLOAD, "The zip is larger than 500 MB.").await?;
     if size < 22 {
         return Err(ApiError::bad_request("Upload a .zip file of your project."));
@@ -123,7 +133,7 @@ pub(crate) fn watch_deploy(st: AppState, name: String, release: String) {
 }
 
 pub async fn deploy_status(State(st): State<AppState>, _u: AuthUser, Path((name, release)): Path<(String, String)>) -> ApiResult<Json<DeployProgress>> {
-    app_site(&st, &name).await?;
+    deploy_site(&st, &name).await?;
     match call_api(&st.cfg.agent_socket, &AgentCommand::DeployStatus { name, release }).await? {
         AgentResponse::Deploy { progress } => Ok(Json(progress)),
         _ => Err(unexpected()),
@@ -131,7 +141,7 @@ pub async fn deploy_status(State(st): State<AppState>, _u: AuthUser, Path((name,
 }
 
 pub async fn releases(State(st): State<AppState>, _u: AuthUser, Path(name): Path<String>) -> ApiResult<Json<Vec<ReleaseInfo>>> {
-    app_site(&st, &name).await?;
+    deploy_site(&st, &name).await?;
     match call_api(&st.cfg.agent_socket, &AgentCommand::ListReleases { name }).await? {
         AgentResponse::Releases { releases } => Ok(Json(releases)),
         _ => Err(unexpected()),
@@ -139,7 +149,7 @@ pub async fn releases(State(st): State<AppState>, _u: AuthUser, Path(name): Path
 }
 
 pub async fn rollback(State(st): State<AppState>, user: AuthUser, Path((name, release)): Path<(String, String)>) -> ApiResult<Json<serde_json::Value>> {
-    app_site(&st, &name).await?;
+    deploy_site(&st, &name).await?;
     let r = call_api(&st.cfg.agent_socket, &AgentCommand::Rollback { name: name.clone(), release: release.clone() }).await;
     audit::record(&st.db, Entry { actor: &user.username, action: "app.rollback", target: &name, ip: &user.ip, ok: r.is_ok(), detail: &release }).await;
     let message = match r? {
@@ -150,7 +160,7 @@ pub async fn rollback(State(st): State<AppState>, user: AuthUser, Path((name, re
 }
 
 pub async fn delete_release(State(st): State<AppState>, user: AuthUser, Path((name, release)): Path<(String, String)>) -> ApiResult<Json<serde_json::Value>> {
-    app_site(&st, &name).await?;
+    deploy_site(&st, &name).await?;
     let r = call_api(&st.cfg.agent_socket, &AgentCommand::DeleteRelease { name: name.clone(), release: release.clone() }).await;
     audit::record(&st.db, Entry { actor: &user.username, action: "app.release.delete", target: &name, ip: &user.ip, ok: r.is_ok(), detail: &release }).await;
     let message = match r? {

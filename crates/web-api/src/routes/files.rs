@@ -108,8 +108,12 @@ pub async fn upload(State(st): State<AppState>, user: AuthUser, Path(name): Path
     // the agent removes the upload either way
     guard.0 = None;
     audit::record(&st.db, Entry { actor: &user.username, action: "file.write", target: &name, ip: &user.ip, ok: r.is_ok(), detail: &format!("{} ({} bytes)", q.path, size) }).await;
-    r?;
-    Ok(Json(serde_json::json!({ "ok": true })))
+    // e.g. "Saved. Laravel's cached settings were refreshed."
+    let message = match r? {
+        AgentResponse::Done { message } => message,
+        _ => "Saved.".into(),
+    };
+    Ok(Json(serde_json::json!({ "ok": true, "message": message })))
 }
 
 /// The file list joins a folder and an empty name as `folder/`. That means

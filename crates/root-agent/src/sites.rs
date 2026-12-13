@@ -195,7 +195,7 @@ pub fn web_stack(host: &dyn Host, paths: &Paths) -> WebStack {
 }
 
 /// The group the web server reads files with.
-fn web_group(kind: SiteKind) -> Option<&'static str> {
+pub(crate) fn web_group(kind: SiteKind) -> Option<&'static str> {
     match kind {
         _ if kind.is_php() => Some("nogroup"),
         SiteKind::Static => Some("www-data"),

@@ -19,6 +19,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::routes::apps::{self, UploadGuard, MAX_UPLOAD};
 use crate::routes::github_app;
 use crate::routes::sites;
+use nanopanel_core::site::SiteKind;
 use crate::state::AppState;
 
 // ---- token ----
@@ -214,8 +215,8 @@ async fn source(st: &AppState, site_id: i64) -> ApiResult<Option<Source>> {
 
 async fn app_site(st: &AppState, name: &str) -> ApiResult<i64> {
     let (id, v) = sites::load_pub(st, name).await?;
-    if !v.kind.is_app() {
-        return Err(ApiError::bad_request("GitHub deploys are for Node.js, Python and bot projects."));
+    if !v.kind.is_app() && v.kind != SiteKind::Laravel {
+        return Err(ApiError::bad_request("GitHub deploys are for Laravel, Node.js, Python and bot projects."));
     }
     Ok(id)
 }

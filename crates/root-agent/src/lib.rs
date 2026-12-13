@@ -6,6 +6,7 @@
 
 pub mod app_admin;
 pub mod apps;
+pub mod laravel_deploy;
 pub mod clone;
 pub mod components;
 pub mod container_projects;
