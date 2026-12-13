@@ -1,13 +1,13 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Bell, Bot, CheckCircle2, Globe, KeyRound, Lock, Palette, ShieldCheck, Award, XCircle } from "lucide-react";
+import { Bell, Bot, Check, CheckCircle2, Globe, KeyRound, Lock, Palette, ShieldCheck, Award, XCircle } from "lucide-react";
 import { GithubSettings } from "./GitHub";
 import { UpdateCard } from "./Update";
 import { api, type AcmeView, type Me, type PanelDomainView, type TelegramView, type TotpSetup } from "../lib/api";
 import { Badge, Button, Card, CardTitle, ErrorBox, Field, Input, Skeleton, Toggle, useToast } from "../components/ui";
 import { PageHeader } from "../components/Layout";
-import { getTheme, setTheme, type Theme } from "../lib/theme";
+import { ACCENTS, getAccent, getTheme, setAccent, setTheme, type Accent, type Theme } from "../lib/theme";
 
 function TwoFactor({ me }: { me: Me }) {
   const qc = useQueryClient();
@@ -268,8 +268,9 @@ function AiAccessLink() {
 
 function Appearance() {
   const [t, setT] = useState<Theme>(getTheme());
+  const [acc, setAcc] = useState<Accent>(getAccent());
   useEffect(() => {
-    const sync = () => setT(getTheme());
+    const sync = () => { setT(getTheme()); setAcc(getAccent()); };
     window.addEventListener("np-theme", sync);
     return () => window.removeEventListener("np-theme", sync);
   }, []);
@@ -283,6 +284,18 @@ function Appearance() {
           </Button>
         ))}
       </div>
+      <p className="mt-5 mb-2 text-[13px] font-medium">Theme colour</p>
+      <div className="flex flex-wrap gap-2.5" role="radiogroup" aria-label="Theme colour" data-testid="accent-picker">
+        {ACCENTS.map((a) => (
+          <button key={a.id} type="button" role="radio" aria-checked={acc === a.id} aria-label={a.label} title={a.label}
+            onClick={() => { setAccent(a.id); setAcc(a.id); }}
+            className="relative flex size-9 items-center justify-center rounded-full border border-[var(--border)] transition-transform duration-150 hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--fg)]"
+            style={{ background: `linear-gradient(135deg, ${a.light} 50%, ${a.dark} 50%)` }}>
+            {acc === a.id && <Check className="size-4 text-white drop-shadow" aria-hidden />}
+          </button>
+        ))}
+      </div>
+      <p className="mt-2 text-xs text-[var(--muted)]">Buttons, links and highlights use this colour. Saved in this browser.</p>
     </Card>
   );
 }

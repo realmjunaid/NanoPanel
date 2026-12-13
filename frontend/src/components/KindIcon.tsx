@@ -7,7 +7,7 @@ import { kindColor } from "../lib/brand";
 export function Logo({ name, className, title }: { name: LogoName; className?: string; title?: string }) {
   const l = LOGOS[name];
   // very dark marks (MariaDB) switch to a light tone in dark mode
-  const dark = name === "mariadb";
+  const dark = name === "mariadb" || l.hex === "#000000";
   return (
     <svg viewBox="0 0 24 24" role="img" aria-label={title} aria-hidden={title ? undefined : true} className={cn("size-5", dark && "dark:!fill-slate-200", className)} style={{ fill: l.hex }}>
       {title && <title>{title}</title>}
@@ -43,6 +43,11 @@ export function KindIcon({ kind, platform, node, className }: { kind: SiteKind; 
 }
 
 /** Logo for a managed service name as the panel shows it. */
+/** The official OpenLiteSpeed mark (openlitespeed.org; used only to name the software). */
+export function OlsLogo({ className }: { className?: string }) {
+  return <img src="/logos/openlitespeed.png" alt="" aria-hidden className={cn("size-5 object-contain", className)} />;
+}
+
 export function serviceLogo(name: string): LogoName | null {
   const n = name.toLowerCase();
   if (n.includes("nginx")) return "nginx";

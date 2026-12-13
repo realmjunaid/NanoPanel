@@ -16,6 +16,7 @@ pub mod routes;
 pub mod state;
 pub mod stats;
 pub mod telegram;
+pub mod traffic;
 pub mod web;
 
 use axum::routing::{delete, get, post};
@@ -137,6 +138,10 @@ pub fn router(st: AppState) -> Router {
         .route("/sites/{name}/metrics", get(mon::site))
         .route("/monitoring/server", get(mon::server))
         .route("/monitoring/sites", get(mon::sites))
+        .route("/traffic", get(crate::traffic::overview))
+        .route("/settings/bandwidth", axum::routing::put(crate::traffic::put_plan))
+        .route("/sites/{name}/bandwidth", get(crate::traffic::get_site).put(crate::traffic::put_site))
+        .route("/containers/{name}/bandwidth", get(crate::traffic::get_container).put(crate::traffic::put_container))
         .route("/databases", get(dbs::all).post(dbs::create_standalone))
         .route("/databases/postgres", get(dbs::pg_server).post(dbs::pg_install))
         .route("/databases/standalone/{db}", delete(dbs::sa_delete))

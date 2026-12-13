@@ -1,11 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Clock, Cpu, HardDrive, MemoryStick, ShieldAlert, Activity, Server } from "lucide-react";
-import { api, type Me, type ServerStats, type ServicesResp, type ServiceState } from "../lib/api";
+import { api, type Me, type ServerStats, type ServicesResp, type ServiceState, type TrafficOverview } from "../lib/api";
 import { Card, CardTitle, Dot, ErrorBox, Meter, Skeleton } from "../components/ui";
 import { PageHeader } from "../components/Layout";
-import { Logo, serviceLogo } from "../components/KindIcon";
-import { cn, formatBytes, formatUptime, pct } from "../lib/utils";
+import { Logo, OlsLogo, serviceLogo } from "../components/KindIcon";
+import { cn, formatBytes, formatQuota, formatTraffic, formatUptime, pct } from "../lib/utils";
 import { METRIC, serviceColor } from "../lib/brand";
 
 /** One cell of the KPI strip. */
@@ -33,6 +33,10 @@ const stateLabel: Record<ServiceState, string> = {
 export function HomePage({ me }: { me: Me }) {
   const stats = useQuery({ queryKey: ["stats"], queryFn: () => api.get<ServerStats>("/server/stats"), refetchInterval: 5000 });
   const services = useQuery({ queryKey: ["services"], queryFn: () => api.get<ServicesResp>("/server/services"), refetchInterval: 15000 });
+  const traffic = useQuery({ queryKey: ["traffic"], queryFn: () => api.get<TrafficOverview>("/traffic"), refetchInterval: 60000 });
+  const tr = traffic.data;
+  const used = tr ? tr.rx + tr.tx : 0;
+  const resets = tr ? new Date(tr.period_end * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", timeZone: "UTC" }) : "";
   const s = stats.data;
 
   return (
@@ -63,7 +67,11 @@ export function HomePage({ me }: { me: Me }) {
             sub={`${formatBytes(s.mem_used)} of ${formatBytes(s.mem_total)}${s.swap_total ? ` · swap ${formatBytes(s.swap_used)}` : " · no swap"}`} />
           <StatCard color={METRIC.disk} icon={<HardDrive />} label="Disk" value={`${pct(s.disk_used, s.disk_total)}%`} percent={pct(s.disk_used, s.disk_total)}
             sub={`${formatBytes(s.disk_used)} of ${formatBytes(s.disk_total)}`} />
-          <StatCard color={METRIC.network} icon={<Activity />} label="Load" value={s.load[0].toFixed(2)} sub={`5m ${s.load[1].toFixed(2)} · 15m ${s.load[2].toFixed(2)}`} />
+          <Link to="/monitoring" className="contents" data-testid="stat-bandwidth">
+            <StatCard color={METRIC.network} icon={<Activity />} label="Bandwidth this month" value={tr ? formatTraffic(used) : "…"}
+              percent={tr && tr.plan.quota_gb ? Math.min(100, (used / (tr.plan.quota_gb * 1e9)) * 100) : undefined}
+              sub={!tr ? "" : tr.plan.quota_gb ? `of ${formatQuota(tr.plan.quota_gb)} · resets ${resets}` : `in ${formatTraffic(tr.rx)} · out ${formatTraffic(tr.tx)} · resets ${resets}`} />
+          </Link>
         </Card>
       )}
 
@@ -90,7 +98,7 @@ export function HomePage({ me }: { me: Me }) {
                       <Link to="/services" className={cn("flex items-center gap-2.5 rounded-[var(--r-card)] border border-[var(--border)] px-2.5 py-2 transition-[border-color,transform] duration-150 hover:-translate-y-px hover:border-[color-mix(in_srgb,var(--c)_45%,var(--border))]", x.state === "not_installed" && "opacity-70")}
                         style={{ "--c": c } as React.CSSProperties}>
                         <span className="np-tint flex size-7 shrink-0 items-center justify-center rounded-[6px] text-[11px] font-bold">
-                          {logo ? <Logo name={logo} className="size-4" /> : x.label.slice(0, 1)}
+                          {logo ? <Logo name={logo} className="size-4" /> : x.service === "open_lite_speed" ? <OlsLogo className="size-4" /> : x.label.slice(0, 1)}
                         </span>
                         <span className="min-w-0">
                           <span className="block truncate text-[13px] font-medium">{x.label}</span>

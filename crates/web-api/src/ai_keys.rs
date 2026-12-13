@@ -189,39 +189,45 @@ pub async fn list(State(st): State<AppState>, u: AuthUser) -> ApiResult<Json<Vec
 
 pub async fn create(State(st): State<AppState>, u: AuthUser, Json(req): Json<CreateReq>) -> ApiResult<Json<Created>> {
     human_only(&u)?;
-    let name = req.name.trim().to_string();
+    let (view, key) = insert_key(&st.db, &req.name, req.scope, u.user_id, req.expires_in_days, &u.username, &u.ip).await?;
+    Ok(Json(Created { view, key }))
+}
+
+/// Make a key (the panel page and `nanopanel ai-key create` both use this).
+/// Returns the stored view and the key, which is never shown again.
+pub async fn insert_key(db: &sqlx::SqlitePool, name: &str, scope: Scope, user_id: i64, expires_in_days: Option<u32>, actor: &str, ip: &str) -> Result<(KeyView, String), ApiError> {
+    let name = name.trim().to_string();
     valid_name(&name)?;
-    if let Some(d) = req.expires_in_days {
+    if let Some(d) = expires_in_days {
         if !(1..=3650).contains(&d) {
             return Err(ApiError::bad_request("Expiry must be between 1 and 3650 days."));
         }
     }
-    let n: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM ai_keys").fetch_one(&st.db).await?;
+    let n: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM ai_keys").fetch_one(db).await?;
     if n.0 >= 50 {
         return Err(ApiError::bad_request("You have 50 AI keys. Revoke one first."));
     }
-    let taken: Option<(i64,)> = sqlx::query_as("SELECT id FROM ai_keys WHERE name = ?").bind(&name).fetch_optional(&st.db).await?;
+    let taken: Option<(i64,)> = sqlx::query_as("SELECT id FROM ai_keys WHERE name = ?").bind(&name).fetch_optional(db).await?;
     if taken.is_some() {
         return Err(ApiError::bad_request("A key with this name exists. Pick another name."));
     }
     let key = new_key();
     let prefix: String = key.chars().take(KEY_PREFIX.len() + 6).collect();
     let t = now();
-    let expires = req.expires_in_days.map(|d| t + d as i64 * 86_400);
+    let expires = expires_in_days.map(|d| t + d as i64 * 86_400);
     let id = sqlx::query("INSERT INTO ai_keys (name, prefix, key_hash, scope, user_id, created_at, expires_at) VALUES (?,?,?,?,?,?,?)")
         .bind(&name)
         .bind(&prefix)
         .bind(sha256_hex(&key))
-        .bind(req.scope.as_str())
-        .bind(u.user_id)
+        .bind(scope.as_str())
+        .bind(user_id)
         .bind(t)
         .bind(expires)
-        .execute(&st.db)
+        .execute(db)
         .await?
         .last_insert_rowid();
-    audit::record(&st.db, Entry { actor: &u.username, action: "ai_key.create", target: &name, ip: &u.ip, ok: true, detail: &format!("scope {}", req.scope.as_str()) }).await;
-    let view = KeyView { id, name, prefix, scope: req.scope.as_str().into(), created_at: t, last_used_at: None, expires_at: expires };
-    Ok(Json(Created { view, key }))
+    audit::record(db, Entry { actor, action: "ai_key.create", target: &name, ip, ok: true, detail: &format!("scope {}", scope.as_str()) }).await;
+    Ok((KeyView { id, name, prefix, scope: scope.as_str().into(), created_at: t, last_used_at: None, expires_at: expires }, key))
 }
 
 pub async fn revoke(State(st): State<AppState>, u: AuthUser, Path(id): Path<i64>) -> ApiResult<Json<serde_json::Value>> {

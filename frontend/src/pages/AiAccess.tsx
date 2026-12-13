@@ -5,6 +5,8 @@ import { api, type AiKey, type AiKeyCreated, type AiScope } from "../lib/api";
 import { Badge, Button, Card, CardTitle, ConfirmDialog, Dialog, EmptyState, ErrorBox, Field, Input, Select, Skeleton, Tabs, useToast } from "../components/ui";
 import { PageHeader } from "../components/Layout";
 import { formatTime, timeAgo } from "../lib/utils";
+import { Logo } from "../components/KindIcon";
+import type { LogoName } from "../components/logos";
 
 const SCOPES: { value: AiScope; label: string; text: string }[] = [
   { value: "read", label: "Read", text: "Look only: projects, logs, metrics, status. No secrets, no changes." },
@@ -16,6 +18,16 @@ const scopeTone = (s: string) => (s === "full" ? "red" : s === "operate" ? "ambe
 
 const CLIENTS = ["Claude Code", "Cursor", "Codex", "OpenCode", "Hermes Agent", "Other"] as const;
 type Client = (typeof CLIENTS)[number];
+
+const CLIENT_LOGO: Partial<Record<Client, LogoName>> = { "Claude Code": "claude", Cursor: "cursor", Codex: "openai", OpenCode: "opencode" };
+
+/** Each agent's own mark next to its name (Hermes ships as an image). */
+function ClientLogo({ c }: { c: Client }) {
+  const l = CLIENT_LOGO[c];
+  if (l) return <Logo name={l} className="size-4" />;
+  if (c === "Hermes Agent") return <img src="/logos/hermes.svg" alt="" aria-hidden className="size-4 object-contain" />;
+  return <Plug className="size-4" aria-hidden />;
+}
 
 function snippet(client: Client, url: string, key: string): { file?: string; code: string; note?: string } {
   switch (client) {
@@ -177,7 +189,7 @@ export function AiAccessPage() {
             <Field label="MCP URL" htmlFor="mcp-url" help="Streamable HTTP. The key goes in the Authorization header.">
               <Input id="mcp-url" readOnly value={url} onFocus={(e) => e.currentTarget.select()} />
             </Field>
-            <Tabs items={CLIENTS} value={client} onChange={setClient} />
+            <Tabs items={CLIENTS} value={client} onChange={setClient} icon={(c) => <ClientLogo c={c} />} />
             {s.file && <p className="text-sm text-[var(--muted)]">Put this in <code className="font-mono">{s.file}</code>:</p>}
             <CopyBlock code={s.code} label={`Copy ${client} setup`} testId="client-snippet" />
             {s.note && <p className="text-sm text-[var(--muted)]">{s.note}</p>}

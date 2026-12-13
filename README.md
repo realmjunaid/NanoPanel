@@ -124,6 +124,28 @@ app from **Containers**.
 | **AI agents** | One-click **n8n**, **Hermes Agent** and **OpenClaw**, hardened by default: read-only system, no extra privileges, secrets generated and stored encrypted. You can view and edit their compose before deploying. |
 | **Smart domains** | Add a domain later and the app's address updates by itself (`${NP_DOMAIN}` and `${NP_URL}` in your compose file). |
 
+### Manage the panel with AI (MCP)
+
+| | |
+|---|---|
+| **Built-in MCP server** | AI agents such as **Claude Code**, **Cursor**, **Codex**, **OpenCode** and **Hermes Agent** can run the panel for you: create sites, deploy Node.js and Python apps and bots, set env vars, read logs, start containers, add domains and SSL, make backups. |
+| **Scoped AI keys** | **Settings → Manage AI keys** makes a key with one of three levels: `read` (look only), `operate` (create, deploy, restart) or `full` (also delete). A key is shown once, can expire, and can be revoked at any time. Every AI action is in the audit log as `ai:<key name>`. |
+| **Same safety checks** | The AI goes through the same checks as you: name and path whitelists, compose file checks, and the same confirmation word for deletes. |
+
+**Connect Claude Code in 3 steps**
+
+1. In the panel, open **Settings → Manage AI keys**, give the key a name, pick a level, press **Create key**, and copy it.
+2. On your computer, run the command the page shows, for example:
+   ```bash
+   claude mcp add --transport http nanopanel https://panel.example.com/mcp --header "Authorization: Bearer npk_..."
+   ```
+3. Ask Claude Code: *"List my NanoPanel projects"*.
+
+The page also shows ready setup for Cursor, Codex, OpenCode and Hermes Agent. Over SSH you can make a key with
+`sudo -u nanopanel nanopanel ai-key create --name laptop --scope operate`.
+
+> Keep the panel port private (Tailscale or an IP allowlist) and give each AI its own key with the lowest level it needs.
+
 ### Domains, data and backups
 
 | | |
@@ -139,10 +161,12 @@ app from **Containers**.
 | | |
 |---|---|
 | **Monitoring** | CPU, memory, disk and traffic charts for the server and each project, with crash and downtime alerts on Telegram. |
+| **Bandwidth** | This month's bandwidth for the server and every site, app, bot and container, with daily bars. Enter your provider's monthly quota to see what is left. Give a project a monthly limit: alerts at 80% and 100%, and optionally pause it until next month. |
 | **Services** | See what's running and install OpenLiteSpeed, PHP, Node.js, Python, MariaDB, PostgreSQL, Redis and Fail2ban with one click. Podman installs with one click on the Containers page. |
 | **Server** | Firewall (UFW), Fail2ban, swap, OS security updates, service restarts. |
 | **Security** | Two-factor sign-in, audit log of every action, IP allowlist, login rate limits. |
 | **Updates** | One-click panel update from GitHub releases, with automatic rollback if the new version fails to start. |
+| **Folders & themes** | Group projects in folders (one card per folder), light or dark mode and your own theme colour. |
 | **Phone friendly** | The whole panel works on a phone, with a command palette (<kbd>Ctrl</kbd> + <kbd>K</kbd>) on desktop. |
 
 ---

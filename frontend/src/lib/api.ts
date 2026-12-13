@@ -237,3 +237,14 @@ export interface ServiceStatus {
   pids: number; pids_limit: number; oom_kills: number; cpu_throttled_usec: number;
 }
 export interface ProjectStatus { running: boolean; services: ServiceStatus[]; disk_bytes: number }
+
+// ---- bandwidth ----
+export interface BandwidthPlan { quota_gb: number; reset_day: number }
+export interface TrafficDay { ts: number; rx: number; tx: number }
+export interface ProjectTraffic { name: string; kind: "site" | "container"; sent: number; limit_gb: number; stop: boolean; paused: boolean }
+export interface TrafficOverview {
+  plan: BandwidthPlan; period_start: number; period_end: number; port_mbps: number | null;
+  rx: number; tx: number; today_rx: number; today_tx: number; daily: TrafficDay[]; projects: ProjectTraffic[];
+}
+export interface BandwidthLimit { monthly_gb: number; stop: boolean }
+export interface ProjectBandwidth { limit: BandwidthLimit; paused: boolean; sent: number; period_start: number; period_end: number; daily: TrafficDay[] }

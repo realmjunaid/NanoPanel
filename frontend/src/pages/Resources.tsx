@@ -6,6 +6,7 @@ import { api, isApp, type LimitsView, type Preset, type ResourceLimits, type Res
 import { Badge, Button, Card, CardTitle, ErrorBox, Field, Input, Meter, Skeleton, useToast } from "../components/ui";
 import { cn, formatBytes, timeAgo } from "../lib/utils";
 import { SiteCharts } from "./Monitoring";
+import { ProjectBandwidthCard } from "../components/Bandwidth";
 
 const PRESET_LABEL: Record<Preset, string> = { tiny: "Tiny", small: "Small", medium: "Medium", large: "Large", unlimited: "Unlimited", custom: "Custom" };
 
@@ -89,6 +90,7 @@ export function Resources({ site }: { site: Site }) {
     <div className="grid gap-6 lg:grid-cols-2">
       <SiteCharts site={site} />
       <Usage site={site} />
+      <ProjectBandwidthCard name={site.name} />
       <Card>
         <CardTitle>Limits</CardTitle>
         {q.error ? <ErrorBox error={q.error} onRetry={() => q.refetch()} /> : !q.data || !cur ? <Skeleton className="h-64" /> : (

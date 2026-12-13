@@ -273,6 +273,9 @@ pub enum AgentCommand {
     ContainerStatus { name: String },
     /// Last lines of one service (container output and its start errors).
     ContainerLogs { name: String, service: String, lines: u32 },
+    /// Pause a project that used up its monthly bandwidth (509 page, bot or
+    /// containers stopped), or bring it back.
+    TrafficPause { name: String, paused: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -474,7 +477,7 @@ impl AgentCommand {
             AgentCommand::ContainerRuntimeStatus => 30,
             AgentCommand::InstallContainerRuntime => 1800,
             AgentCommand::ApplyContainer { .. } => 600,
-            AgentCommand::ContainerControl { .. } => 3600,
+            AgentCommand::ContainerControl { .. } | AgentCommand::TrafficPause { .. } => 3600,
             AgentCommand::ContainerStatus { .. } | AgentCommand::ContainerLogs { .. } => 60,
             AgentCommand::RedisStatus | AgentCommand::SetRedisSite { .. } => 30,
             AgentCommand::SetupRedis { .. } | AgentCommand::WpRedis { .. } => 900,
@@ -537,6 +540,10 @@ pub struct SiteSample {
     pub cpu_periods: u64,
     #[serde(default)]
     pub cpu_throttled: u64,
+    /// Bytes the project's Linux user sent to other hosts (not loopback),
+    /// cumulative since the counter was loaded; None if not counted.
+    #[serde(default)]
+    pub net_out: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

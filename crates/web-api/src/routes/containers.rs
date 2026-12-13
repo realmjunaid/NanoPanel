@@ -810,6 +810,8 @@ pub async fn delete(State(st): State<AppState>, user: AuthUser, Path(name): Path
     r?;
     sqlx::query("DELETE FROM metrics WHERE site_id = ?").bind(-l.row.id).execute(&st.db).await?;
     sqlx::query("DELETE FROM metrics_hourly WHERE site_id = ?").bind(-l.row.id).execute(&st.db).await?;
+    sqlx::query("DELETE FROM traffic_daily WHERE project_id = ?").bind(-l.row.id).execute(&st.db).await?;
+    sqlx::query("DELETE FROM traffic_limits WHERE project_id = ?").bind(-l.row.id).execute(&st.db).await?;
     sqlx::query("DELETE FROM containers WHERE id = ?").bind(l.row.id).execute(&st.db).await?;
     crate::routes::backups::forget(&st, &name).await;
     telegram::alert(&st, format!("Container project {name} was deleted by {}. A backup was taken first.", user.username));

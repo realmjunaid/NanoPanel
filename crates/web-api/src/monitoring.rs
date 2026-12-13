@@ -36,6 +36,8 @@ struct Prev {
     cpu_periods: HashMap<String, (u64, u64)>,
     services: HashMap<String, ServiceState>,
     rolled_hour: i64,
+    /// Bytes each project's user had sent at the last sample.
+    net_out: HashMap<String, u64>,
 }
 
 /// Latest sample of one project, for the overview table.
@@ -156,6 +158,8 @@ pub async fn tick(st: &AppState) {
 
     let mut events = Vec::new();
     let mut rows = Vec::new();
+    // bytes since the last sample: (project id, received, sent); 0 = server
+    let mut traffic: Vec<(i64, u64, u64)> = Vec::new();
     {
         let mut p = st.monitor.prev.lock().unwrap();
         let dt = p.at.map(|a| now_i.duration_since(a).as_secs_f64()).filter(|d| *d > 0.5);
@@ -168,6 +172,11 @@ pub async fn tick(st: &AppState) {
                 (Some((r0, t0)), Some((r1, t1))) => (r1.saturating_sub(r0) as f64 / dt, t1.saturating_sub(t0) as f64 / dt),
                 _ => (0.0, 0.0),
             };
+            if let (Some((r0, t0)), Some((r1, t1))) = (p.net, net) {
+                // counters only go down if a card was removed: count from 0
+                let d = |a: u64, b: u64| if b >= a { b - a } else { b };
+                traffic.push((0, d(r0, r1), d(t0, t1)));
+            }
             rows.push(Row { site_id: 0, cpu: cpu_pct.clamp(0.0, 100.0), mem: snap.mem_used as i64, disk: Some(snap.disk_used as i64), net_rx: rx, net_tx: tx, load1: snap.load[0], ..Default::default() });
         }
         let mut latest = st.monitor.latest.lock().unwrap();
@@ -187,6 +196,23 @@ pub async fn tick(st: &AppState) {
                 p.cpu_periods.insert(s.name.clone(), (s.cpu_periods, s.cpu_throttled));
             }
             p.site_cpu.insert(s.name.clone(), s.cpu_usec);
+            // what the project sent: Nginx responses since the last sample,
+            // plus its user's outbound bytes (a smaller counter = reloaded)
+            let out_delta = match (s.net_out, p.net_out.get(&s.name)) {
+                (Some(now_b), Some(&before)) => if now_b >= before { now_b - before } else { now_b },
+                _ => 0,
+            };
+            match s.net_out {
+                Some(b) => {
+                    p.net_out.insert(s.name.clone(), b);
+                }
+                None => {
+                    p.net_out.remove(&s.name);
+                }
+            }
+            if dt.is_some() {
+                traffic.push((id, 0, s.bytes_out + out_delta));
+            }
             if s.app_state.is_some() {
                 p.restarts.insert(s.name.clone(), s.restarts);
             } else {
@@ -220,6 +246,9 @@ pub async fn tick(st: &AppState) {
             .execute(&st.db)
             .await;
     }
+
+    crate::traffic::record(st, t, &traffic).await;
+    crate::traffic::enforce(st).await;
 
     for e in events {
         let (key, name, repeat) = match &e {
@@ -280,6 +309,7 @@ async fn rollup_if_due(st: &AppState, t: i64) {
         p.rolled_hour = hour;
     }
     rollup(st, hour).await;
+    crate::traffic::prune(st).await;
 }
 
 /// Hourly rows for the two whole hours before `hour`, then old rows go.

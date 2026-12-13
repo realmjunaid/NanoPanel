@@ -29,7 +29,7 @@ pub const MAX_BODY: usize = 36 * 1024 * 1024;
 /// Largest tool result text sent back to the AI.
 const MAX_RESULT: usize = 256 * 1024;
 
-const INSTRUCTIONS: &str = "NanoPanel hosting panel for one VPS. Projects are websites, apps and bots (static, WordPress, Laravel, Node.js, Python, bots); container projects are Compose apps and AI agents (rootless Podman). Use list_projects / list_containers first. Deploys run in the background: after deploy_zip or git_deploy, poll deploy_status. Delete tools need a 'full' key and a confirm value that repeats the name. Every call is written to the panel's audit log.";
+const INSTRUCTIONS: &str = "NanoPanel hosting panel for one VPS. Projects are websites, apps and bots (static, WordPress, Laravel, Node.js, Python, bots); container projects are Compose apps and AI agents (rootless Podman). Use list_projects / list_containers first. To find a problem, read app_logs, site_log (Nginx/PHP) or container_logs. Deploys run in the background: after deploy_zip or git_deploy, poll deploy_status. Delete tools need a 'full' key and a confirm value that repeats the name. Every call is written to the panel's audit log.";
 
 /// The panel's `/api` router with state applied, used for internal calls.
 #[derive(Clone)]
@@ -198,7 +198,7 @@ async fn call_tool(st: &AppState, internal: &Internal, caller: &McpCaller, tool:
     if tool.scope > caller.scope {
         log(false, format!("refused: needs the '{}' scope", tool.scope.as_str())).await;
         return tool_error(format!(
-            "Refused: this AI key has the '{}' scope, and {} needs '{}'. The panel owner can make a key with a wider scope in Settings > AI access.",
+            "Refused: this AI key has the '{}' scope, and {} needs '{}'. The panel owner can make a key with a wider scope in Settings > Manage AI keys.",
             caller.scope.as_str(),
             tool.name,
             tool.scope.as_str()

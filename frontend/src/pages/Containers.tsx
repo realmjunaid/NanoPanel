@@ -6,6 +6,7 @@ import {
   api, type AgentTemplate, type CatalogCompose, type CatalogEntry, type ContainerAction, type ContainerProject, type ProjectStatus, type ResourceLimits, type RuntimeStatus, type TemplateView,
 } from "../lib/api";
 import { Badge, Button, Card, CardTitle, ConfirmDialog, EmptyState, ErrorBox, Field, Input, Meter, Select, Skeleton, Tabs, Toggle, useToast } from "../components/ui";
+import { ProjectBandwidthCard } from "../components/Bandwidth";
 import { PageHeader } from "../components/Layout";
 import { Logo } from "../components/KindIcon";
 import type { LogoName } from "../components/logos";
@@ -582,6 +583,7 @@ function ResourcesTab({ p }: { p: ContainerProject }) {
     onSuccess: () => { toast("ok", "Limits saved."); qc.invalidateQueries({ queryKey: ["container", p.name] }); },
   });
   return (
+    <div className="grid gap-6 lg:grid-cols-2">
     <Card>
       <CardTitle>Limits (whole project)</CardTitle>
       <div className="grid gap-4 sm:grid-cols-3">
@@ -593,6 +595,8 @@ function ResourcesTab({ p }: { p: ContainerProject }) {
       {save.error ? <div className="mt-3"><ErrorBox error={save.error} /></div> : null}
       <Button className="mt-4" onClick={() => save.mutate()} loading={save.isPending} data-testid="save-limits">Save limits</Button>
     </Card>
+    <ProjectBandwidthCard name={p.name} container />
+    </div>
   );
 }
 

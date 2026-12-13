@@ -24,6 +24,7 @@ pub mod remote;
 pub mod sites;
 pub mod system;
 pub mod testing;
+pub mod traffic;
 pub mod update;
 pub mod usage;
 pub mod wordpress;
@@ -348,6 +349,10 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
         AgentCommand::ContainerControl { name, action } => {
             let a = agent.clone();
             blocking(move || done(container_projects::control_locked(a.host.as_ref(), &a.paths, &name, action))).await
+        }
+        AgentCommand::TrafficPause { name, paused } => {
+            let a = agent.clone();
+            blocking(move || done(traffic::set_paused(a.host.as_ref(), &a.paths, &name, paused))).await
         }
         AgentCommand::Unban { jail, ip } => {
             let a = agent.clone();

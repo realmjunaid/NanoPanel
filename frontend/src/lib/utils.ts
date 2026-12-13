@@ -12,6 +12,20 @@ export function formatBytes(n: number): string {
   return `${(n / 1024 ** i).toFixed(i >= 3 ? 1 : 0)} ${u[i]}`;
 }
 
+/** Traffic in decimal units, as hosting providers count it (1 GB = 10^9 bytes). */
+export function formatTraffic(n: number): string {
+  if (!n || n < 0) return "0 B";
+  const u = ["B", "KB", "MB", "GB", "TB", "PB"];
+  const i = Math.min(Math.floor(Math.log10(n) / 3), u.length - 1);
+  const v = n / 1000 ** i;
+  return `${v >= 100 || i === 0 ? v.toFixed(0) : v.toFixed(1)} ${u[i]}`;
+}
+
+/** A quota in GB as text: 16000 -> "16 TB". */
+export function formatQuota(gb: number): string {
+  return formatTraffic(gb * 1e9);
+}
+
 export function formatUptime(s: number): string {
   const d = Math.floor(s / 86400);
   const h = Math.floor((s % 86400) / 3600);

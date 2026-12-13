@@ -9,6 +9,7 @@ import { Badge, Card, CardTitle, ErrorBox, Skeleton } from "../components/ui";
 import { PageHeader } from "../components/Layout";
 import { LineChart, RangePicker, type Range } from "../components/Chart";
 import { formatBytes, formatUptime } from "../lib/utils";
+import { ProjectsBandwidth, ServerBandwidth } from "../components/Bandwidth";
 
 export const fmtPct = (v: number) => `${Math.round(v * 10) / 10}%`;
 /** Bytes with one decimal below 10 units, so axis steps stay distinct. */
@@ -46,6 +47,7 @@ export function ServerCharts() {
             limit={s ? { value: s.disk_total, label: `Size ${formatBytes(s.disk_total)}` } : undefined} />
           <LineChart testId="chart-load" title="Load (1 min)" ts={d.ts} step={d.step} format={(v) => v.toFixed(2)} series={[{ name: "Load", values: d.load1, slot: 4 }]}
             limit={s ? { value: s.cpu_cores, label: `${s.cpu_cores} cores` } : undefined} />
+          <ServerBandwidth />
         </div>
       )}
     </Card>
@@ -115,6 +117,7 @@ export function MonitoringPage() {
       <PageHeader title="Monitoring" subtitle="History of the last hour up to 30 days" />
       <div className="space-y-6">
         <ServerCharts />
+        <ProjectsBandwidth />
         <SitesTable />
       </div>
     </>

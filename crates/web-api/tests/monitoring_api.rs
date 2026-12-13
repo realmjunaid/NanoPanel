@@ -137,3 +137,74 @@ async fn samples_ranges_and_rollup() {
     t.cookie.clear();
     assert_eq!(t.call("GET", "/api/monitoring/sites", None).await.0, StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bandwidth_month_limits_pause_and_resume() {
+    let mut t = T::new().await;
+    let (s, v) = t.call("POST", "/api/sites", Some(json!({"name": "mon", "kind": "static", "domain": "mon.example.com"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    // two samples: 3 x 1000 bytes sent to visitors are counted (the
+    // first sample only notes where the log ends)
+    t.hit(200, 5, 1);
+    monitoring::tick(&t.st).await;
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    t.hit(200, 1000, 3);
+    monitoring::tick(&t.st).await;
+
+    let (s, v) = t.call("GET", "/api/traffic", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["plan"], json!({"quota_gb": 0, "reset_day": 1}), "{v}");
+    let p = v["projects"].as_array().unwrap().iter().find(|p| p["name"] == "mon").unwrap().clone();
+    assert_eq!((p["sent"].as_u64(), p["kind"].as_str(), p["paused"].as_bool()), (Some(3000), Some("site"), Some(false)), "{v}");
+    assert!(v["period_end"].as_i64().unwrap() > v["period_start"].as_i64().unwrap());
+    assert!(!v["daily"].as_array().unwrap().is_empty());
+
+    let (s, v) = t.call("GET", "/api/sites/mon/bandwidth", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!((v["sent"].as_u64(), v["limit"]["monthly_gb"].as_u64()), (Some(3000), Some(0)), "{v}");
+
+    // server quota: checked values, then saved and audited
+    assert_eq!(t.call("PUT", "/api/settings/bandwidth", Some(json!({"quota_gb": 1000, "reset_day": 31}))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(t.call("PUT", "/api/settings/bandwidth", Some(json!({"quota_gb": 99_000_000, "reset_day": 1}))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(t.call("PUT", "/api/settings/bandwidth", Some(json!({"quota_gb": 1000, "reset_day": 1, "x": 1}))).await.0.is_client_error(), true);
+    let (s, v) = t.call("PUT", "/api/settings/bandwidth", Some(json!({"quota_gb": 16000, "reset_day": 1}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, v) = t.call("GET", "/api/traffic", None).await;
+    assert_eq!(v["plan"]["quota_gb"], 16000);
+
+    // limits: pausing without a limit is refused
+    assert_eq!(t.call("PUT", "/api/sites/mon/bandwidth", Some(json!({"monthly_gb": 0, "stop": true}))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(t.call("PUT", "/api/sites/nope/bandwidth", Some(json!({"monthly_gb": 5, "stop": false}))).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(t.call("PUT", "/api/sites/..%2Fx/bandwidth", Some(json!({"monthly_gb": 5, "stop": false}))).await.0, StatusCode::NOT_FOUND);
+
+    // a project over its limit with stop: paused right away, site shows the 509 page
+    let id: (i64,) = sqlx::query_as("SELECT id FROM sites WHERE name = 'mon'").fetch_one(&t.st.db).await.unwrap();
+    nanopanel_web_api::traffic::record(&t.st, nanopanel_web_api::db::now(), &[(id.0, 0, 2 * nanopanel_web_api::traffic::GB)]).await;
+    let (s, v) = t.call("PUT", "/api/sites/mon/bandwidth", Some(json!({"monthly_gb": 1, "stop": true}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["paused"], true, "{v}");
+    let conf = std::fs::read_to_string(t.paths.nginx_conf("mon")).unwrap();
+    assert!(conf.contains("return 509") && !conf.contains("try_files"), "{conf}");
+    let (_, v) = t.call("GET", "/api/audit?limit=20", None).await;
+    let actions: Vec<&str> = v.as_array().unwrap().iter().filter_map(|e| e["action"].as_str()).collect();
+    for a in ["bandwidth.limit", "bandwidth.pause", "bandwidth.plan", "monitor.alert"] {
+        assert!(actions.contains(&a), "{a} missing in {actions:?}");
+    }
+
+    // raising the limit brings it back
+    let (s, v) = t.call("PUT", "/api/sites/mon/bandwidth", Some(json!({"monthly_gb": 100, "stop": true}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["paused"], false, "{v}");
+    let conf = std::fs::read_to_string(t.paths.nginx_conf("mon")).unwrap();
+    assert!(!conf.contains("return 509") && conf.contains("try_files"), "{conf}");
+
+    // deleting the project removes its bandwidth rows
+    let (s, v) = t.call("DELETE", "/api/sites/mon", Some(json!({"confirm": "mon"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let n: (i64,) = sqlx::query_as("SELECT (SELECT COUNT(*) FROM traffic_daily WHERE project_id = ?) + (SELECT COUNT(*) FROM traffic_limits)").bind(id.0).fetch_one(&t.st.db).await.unwrap();
+    assert_eq!(n.0, 0);
+
+    t.cookie.clear();
+    assert_eq!(t.call("GET", "/api/traffic", None).await.0, StatusCode::UNAUTHORIZED);
+}

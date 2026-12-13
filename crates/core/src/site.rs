@@ -375,6 +375,15 @@ pub const NGINX_COMMON: &str = "# Managed by NanoPanel.\nmap $http_upgrade $np_c
 
 /// Nginx server blocks for one site.
 pub fn render_nginx(spec: &SiteSpec) -> String {
+    render_nginx_as(spec, false)
+}
+
+/// Page shown while a project is paused for using up its monthly bandwidth.
+pub const PAUSED_PAGE: &str = "<!doctype html><meta charset=utf-8><title>Bandwidth limit reached</title><body style=\"font-family:system-ui,sans-serif;max-width:32rem;margin:15vh auto;padding:0 1rem;color:#333\"><h1>Bandwidth limit reached</h1><p>This site used its monthly bandwidth. It will be back at the start of the next billing month.</p></body>";
+
+/// The Nginx config of `spec`; `paused`: every request gets a 509 page
+/// (monthly bandwidth used up) and nothing reaches the app.
+pub fn render_nginx_as(spec: &SiteSpec, paused: bool) -> String {
     let name = &spec.name;
     let home = spec.home();
     let hosts = spec.domains.join(" ");
@@ -409,6 +418,13 @@ pub fn render_nginx(spec: &SiteSpec) -> String {
         "server {{\n{listen}    server_name {hosts};\n\n    access_log /var/log/nginx/np-{name}.access.log;\n    error_log /var/log/nginx/np-{name}.error.log warn;\n    client_max_body_size {up}m;\n\n    # never serve hidden files (.env, .git, .htaccess)\n    location ~ /\\.(?!well-known/) {{\n        deny all;\n    }}\n",
         up = spec.upload_mb
     );
+    if paused {
+        out += &format!(
+            "\n    location / {{\n        default_type text/html;\n        add_header Retry-After 86400 always;\n        return 509 '{}';\n    }}\n}}\n",
+            PAUSED_PAGE
+        );
+        return out;
+    }
     match spec.kind {
         SiteKind::Static => {
             out += &format!(
@@ -637,6 +653,19 @@ mod tests {
         let mut s = spec(SiteKind::Static);
         s.upload_mb = 0;
         assert!(s.validate().is_err());
+    }
+
+    #[test]
+    fn paused_site_answers_509_and_never_reaches_the_app() {
+        let mut s = spec(SiteKind::Wordpress);
+        s.ssl = false;
+        let c = render_nginx_as(&s, true);
+        assert!(c.contains("return 509 '<!doctype html>"), "{c}");
+        assert!(c.contains("access_log /var/log/nginx/np-"), "traffic still logged");
+        assert!(!c.contains("proxy_pass"), "{c}");
+        assert!(!PAUSED_PAGE.contains('\''), "single quotes would end the nginx string");
+        assert_eq!(c.matches('{').count(), c.matches('}').count());
+        assert_eq!(render_nginx(&s), render_nginx_as(&s, false));
     }
 
     #[test]

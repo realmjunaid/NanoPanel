@@ -1,11 +1,11 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Bot, Download, ShieldCheck, Square, Trash2, Zap } from "lucide-react";
+import { Bot, Download, ShieldCheck, Square, Trash2 } from "lucide-react";
 import { api, type DbServer, type Fail2banStatus, type NodeVersion, type PhpVersion, type RedisStatus, type ServicesResp, type ServiceState, type WebStackResp } from "../lib/api";
 import { Badge, Button, Card, ConfirmDialog, Dialog, ErrorBox, Skeleton, Toggle, useToast } from "../components/ui";
 import { PageHeader } from "../components/Layout";
-import { Logo } from "../components/KindIcon";
+import { Logo, OlsLogo } from "../components/KindIcon";
 import { serviceColor } from "../lib/brand";
 import type { LogoName } from "../components/logos";
 
@@ -107,7 +107,7 @@ export function ServicesPage() {
               <Row logo="nginx" name="Nginx" text="Front web server: every domain, HTTPS and redirects." status={fromState(state("nginx")) === "unknown" ? (stack.nginx ? "installed" : "missing") : fromState(state("nginx"))}>
                 <Link to="/server" className="text-sm font-medium text-accent">Restart or reload on the Server page</Link>
               </Row>
-              <Row icon={<Zap className="size-6 text-sky-500" />} name="OpenLiteSpeed" text="Runs PHP sites (WordPress, Laravel) behind Nginx, on 127.0.0.1 only." status={ols ? (fromState(state("open_lite_speed")) === "unknown" ? "installed" : fromState(state("open_lite_speed"))) : "missing"}>
+              <Row icon={<OlsLogo />} name="OpenLiteSpeed" text="Runs PHP sites (WordPress, Laravel) behind Nginx, on 127.0.0.1 only." status={ols ? (fromState(state("open_lite_speed")) === "unknown" ? "installed" : fromState(state("open_lite_speed"))) : "missing"}>
                 {!ols && <Button onClick={() => ask("Install OpenLiteSpeed?", "Adds LiteSpeed's package repository, installs OpenLiteSpeed and locks it to 127.0.0.1 behind Nginx. Takes a few minutes.", comp({ component: "openlitespeed" }))}><Download className="size-4" /> Install</Button>}
                 {ols && power("ols", "open_lite_speed", "OpenLiteSpeed", fromState(state("open_lite_speed")) === "running", "Every WordPress and Laravel site goes offline while OpenLiteSpeed is stopped.")}
                 {ols && uninstallBtn("OpenLiteSpeed", "openlitespeed", "Removes OpenLiteSpeed and every PHP version from the server. This is only possible when no WordPress or Laravel project is left.", { component: "openlitespeed" })}

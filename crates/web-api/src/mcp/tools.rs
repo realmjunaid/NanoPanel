@@ -158,6 +158,33 @@ fn pairs_json(p: &[(String, String)]) -> Value { Value::Array(p.iter().map(|(k, 
 fn one(method: Method, path: String, payload: Payload) -> Result<Plan, String> { Ok(Plan::One(Call { method, path, payload })) }
 fn get(path: String) -> Result<Plan, String> { one(Method::GET, path, Payload::None) }
 
+/// Percent-encode a query value (RFC 3986 unreserved characters stay).
+fn qv(v: &str) -> String {
+    let mut out = String::with_capacity(v.len());
+    for b in v.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// A path inside a project folder: relative, no `..`, no NUL, at most 1024 chars.
+/// The root agent checks it again (canonicalize, confine, no symlinks).
+fn rel_path(a: &Map<String, Value>, k: &str) -> Result<String, String> {
+    let p = match a.get(k) {
+        None | Some(Value::Null) => return Ok(String::new()),
+        Some(Value::String(p)) => p.trim_matches('/').to_string(),
+        Some(_) => return Err(format!("'{k}' must be a text path.")),
+    };
+    if p.len() > 1024 || p.contains('\0') || p.split('/').any(|x| x == ".." ) {
+        return Err(format!("'{k}' must be a path inside the project folder, without '..'."));
+    }
+    Ok(p)
+}
+
 fn range(a: &Map<String, Value>) -> Result<String, String> {
     match a.get("range").and_then(Value::as_str).unwrap_or("1h") {
         r @ ("1h" | "6h" | "24h" | "7d" | "30d") => Ok(r.to_string()),
@@ -216,6 +243,9 @@ fn build_all() -> Vec<Tool> {
             "Recent entries of the panel's audit log (who did what, when).",
             obj(json!({ "limit": n(1, 200, "How many entries. Default 50.") }), &[]),
             |a| get(format!("/audit?limit={}", opt_u64(a, "limit", 200)?.unwrap_or(50).max(1)))),
+        tool!("bandwidth", "Bandwidth this month", Read, false,
+            "Bandwidth of the current billing month: the server's received and sent bytes per day, its monthly quota (if the owner entered one) and reset day, the port speed if the card reports it, and every project's sent bytes with its monthly limit and whether it is paused.",
+            none(), |_| get("/traffic".into())),
         // ----- read: projects -----
         tool!("list_projects", "List projects", Read, false,
             "All website, app and bot projects (static, WordPress, Laravel, Node.js, Python, bots) with domains and state.",
@@ -253,6 +283,30 @@ fn build_all() -> Vec<Tool> {
         tool!("list_databases", "List databases", Read, false,
             "All MySQL/MariaDB and PostgreSQL databases (per project and standalone). No passwords.",
             none(), |_| get("/databases".into())),
+        tool!("site_log", "Website logs", Read, false,
+            "Last lines of a project's web server logs: nginx_access, nginx_error, php_error (WordPress, Laravel), php_access, or app (same as app_logs). Use 'filter' to keep only lines that contain a text, e.g. ' 500 ' or 'Fatal'.",
+            obj(json!({ "name": proj(), "source": e(&["nginx_access", "nginx_error", "php_error", "php_access", "app"], "Which log."), "lines": n(1, 2000, "How many lines. Default 200."), "filter": s("Optional text a line must contain.") }), &["name", "source"]),
+            |a| {
+                let src = match req_str(a, "source")? {
+                    x @ ("nginx_access" | "nginx_error" | "php_error" | "php_access" | "app") => x,
+                    _ => return Err("'source' must be nginx_access, nginx_error, php_error, php_access or app.".into()),
+                };
+                let mut url = format!("/sites/{}/log?source={src}&lines={}", path_arg(a, "name")?, opt_u64(a, "lines", 2000)?.unwrap_or(200).max(1));
+                if let Some(f) = a.get("filter").and_then(Value::as_str).filter(|f| !f.is_empty()) {
+                    if f.len() > 200 {
+                        return Err("'filter' is at most 200 characters.".into());
+                    }
+                    url.push_str(&format!("&filter={}", qv(f)));
+                }
+                get(url)
+            }),
+        tool!("list_files", "List files", Read, false,
+            "Files and folders in a project's folder (or a sub-folder of it). Node.js, Python and bot projects keep each deploy in releases/<release id>/ (see list_releases); the 'current' link is not followed.",
+            obj(json!({ "name": proj(), "path": s("Folder inside the project, e.g. 'public' or 'wp-content/plugins'. Empty for the top.") }), &["name"]),
+            |a| get(format!("/sites/{}/files?path={}", path_arg(a, "name")?, qv(&rel_path(a, "path")?)))),
+        tool!("list_cron", "List cron jobs", Read, false,
+            "Scheduled (cron) jobs of a project, with their schedule, command and last run.",
+            obj(json!({ "name": proj() }), &["name"]), |a| get(format!("/sites/{}/cron", path_arg(a, "name")?))),
         // ----- read: containers -----
         tool!("container_runtime", "Container runtime", Read, false,
             "Whether Podman (rootless containers) is installed and ready.",
@@ -268,8 +322,8 @@ fn build_all() -> Vec<Tool> {
             obj(json!({ "name": ctr() }), &["name"]), |a| get(format!("/containers/{}/status", path_arg(a, "name")?))),
         tool!("container_logs", "Container logs", Read, false,
             "Last lines of one service's log in a container project.",
-            obj(json!({ "name": ctr(), "service": s("Service name from compose.yml (see container_status)."), "lines": n(1, 2000, "Default 200.") }), &["name", "service"]),
-            |a| get(format!("/containers/{}/logs?service={}&lines={}", path_arg(a, "name")?, path_arg(a, "service")?, opt_u64(a, "lines", 2000)?.unwrap_or(200).max(1)))),
+            obj(json!({ "name": ctr(), "service": s("Service name from compose.yml (see container_status)."), "lines": n(10, 2000, "How many lines, at least 10. Default 200.") }), &["name", "service"]),
+            |a| get(format!("/containers/{}/logs?service={}&lines={}", path_arg(a, "name")?, path_arg(a, "service")?, opt_u64(a, "lines", 2000)?.unwrap_or(200).max(10)))),
         tool!("container_templates", "AI agent templates", Read, false,
             "The AI-agent templates (Hermes Agent, OpenClaw, n8n) with the settings and secrets each one needs. Read this before container_create with mode 'agent'.",
             none(), |_| get("/containers/templates".into())),
@@ -385,6 +439,30 @@ fn build_all() -> Vec<Tool> {
                     return Err("Give 'set' or 'unset'.".into());
                 }
                 Ok(Plan::Special(Special::MergeEnv { name, set, unset }))
+            }),
+        tool!("read_file", "Read a file", Operate, false,
+            "Text of one file in a project's folder (up to the panel's editor limit). Config files can hold secrets. For Node.js, Python and bot projects read releases/<release id>/<file>, not current/<file> (links are not followed).",
+            obj(json!({ "name": proj(), "path": s("File inside the project, e.g. 'package.json' or 'wp-config.php'.") }), &["name", "path"]),
+            |a| {
+                let p = rel_path(a, "path")?;
+                if p.is_empty() {
+                    return Err("Give the 'path' of a file.".into());
+                }
+                get(format!("/sites/{}/files/read?path={}", path_arg(a, "name")?, qv(&p)))
+            }),
+        tool!("create_cron", "Add a cron job", Operate, false,
+            "Add a scheduled job that runs as the project's own Linux user. schedule is a 5-field cron line, e.g. '*/15 * * * *'.",
+            obj(json!({ "name": proj(), "schedule": s("Cron schedule, 5 fields, e.g. '0 3 * * *'."), "command": s("Command, run in the project folder as the project user."), "timeout_secs": n(10, 86400, "Stop the job after this long. Default 3600."), "enabled": b("Default true.") }), &["name", "schedule", "command"]),
+            |a| one(Method::POST, format!("/sites/{}/cron", path_arg(a, "name")?), Payload::Json(pick(a, &["schedule", "command", "timeout_secs", "enabled"])))),
+        tool!("set_bandwidth_limit", "Set a bandwidth limit", Operate, false,
+            "Set a project's monthly bandwidth limit in GB (0 removes it). Alerts go out at 80% and 100%. stop true pauses the project when the limit is reached (its website shows a 'limit reached' page, a bot or container project stops) until the next billing month or until the limit is raised.",
+            obj(json!({ "name": proj(), "container": b("true for a container project. Default false."), "monthly_gb": n(0, 1_000_000, "GB per billing month; 0 = no limit."), "stop": b("Pause the project when the limit is reached. Default false.") }), &["name", "monthly_gb"]),
+            |a| {
+                let name = path_arg(a, "name")?;
+                let gb = opt_u64(a, "monthly_gb", 1_000_000)?.ok_or("Give 'monthly_gb'.")?;
+                let stop = opt_bool(a, "stop")?.unwrap_or(false);
+                let base = if opt_bool(a, "container")?.unwrap_or(false) { "containers" } else { "sites" };
+                one(Method::PUT, format!("/{base}/{name}/bandwidth"), Payload::Json(json!({ "monthly_gb": gb, "stop": stop && gb > 0 })))
             }),
         tool!("rollback_release", "Roll back to a release", Operate, false,
             "Make an earlier release of an app project live again.",
@@ -526,6 +604,13 @@ fn build_all() -> Vec<Tool> {
             "Remove a domain from a project.",
             obj(json!({ "name": proj(), "domain": s("Domain to remove.") }), &["name", "domain"]),
             |a| one(Method::DELETE, format!("/sites/{}/domains/{}", path_arg(a, "name")?, path_arg(a, "domain")?), Payload::None)),
+        tool!("delete_cron", "Delete a cron job", Full, true,
+            "Delete one scheduled job of a project (see list_cron for the id).",
+            obj(json!({ "name": proj(), "job": n(1, 1_000_000, "Job id from list_cron.") }), &["name", "job"]),
+            |a| {
+                let job = opt_u64(a, "job", 1_000_000)?.ok_or("Give the 'job' id from list_cron.")?;
+                one(Method::DELETE, format!("/sites/{}/cron/{job}", path_arg(a, "name")?), Payload::None)
+            }),
         tool!("delete_release", "Delete a release", Full, true,
             "Delete an old (not live) release of an app project.",
             obj(json!({ "name": proj(), "release": s("Release id.") }), &["name", "release"]),
@@ -586,6 +671,15 @@ mod tests {
         assert!((t.build)(&args(json!({}))).is_err());
         let t = find("container_logs").unwrap();
         assert!((t.build)(&args(json!({"name": "a", "service": "x&lines=999999"}))).is_err());
+        let t = find("read_file").unwrap();
+        for bad in ["../etc/passwd", "a/../../b", "", "x\0y"] {
+            assert!((t.build)(&args(json!({"name": "a", "path": bad}))).is_err(), "{bad:?}");
+        }
+        let Ok(Plan::One(c)) = (t.build)(&args(json!({"name": "a", "path": "/wp content/a&b=c.php"}))) else { panic!() };
+        assert_eq!(c.path, "/sites/a/files/read?path=wp%20content%2Fa%26b%3Dc.php");
+        let Ok(Plan::One(c)) = (find("site_log").unwrap().build)(&args(json!({"name": "a", "source": "nginx_error", "filter": "x&source=cron"}))) else { panic!() };
+        assert!(c.path.ends_with("&filter=x%26source%3Dcron"), "{}", c.path);
+        assert!((find("site_log").unwrap().build)(&args(json!({"name": "a", "source": "cron"}))).is_err());
     }
 
     #[test]

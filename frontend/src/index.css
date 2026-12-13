@@ -65,6 +65,24 @@
   --series-5: #f87171;
   color-scheme: dark;
 }
+
+/* accent colour chosen in Settings > Appearance (blue is the default above) */
+html[data-accent="violet"] { --accent: #7c3aed; }
+html.dark[data-accent="violet"] { --accent: #8b5cf6; }
+html[data-accent="indigo"] { --accent: #4f46e5; }
+html.dark[data-accent="indigo"] { --accent: #6366f1; }
+html[data-accent="teal"] { --accent: #0d9488; }
+html.dark[data-accent="teal"] { --accent: #14b8a6; }
+html[data-accent="green"] { --accent: #16a34a; }
+html.dark[data-accent="green"] { --accent: #22c55e; }
+html[data-accent="orange"] { --accent: #ea580c; }
+html.dark[data-accent="orange"] { --accent: #f97316; }
+html[data-accent="rose"] { --accent: #e11d48; }
+html.dark[data-accent="rose"] { --accent: #f43f5e; }
+html[data-accent="pink"] { --accent: #db2777; }
+html.dark[data-accent="pink"] { --accent: #ec4899; }
+html[data-accent="slate"] { --accent: #3f3f46; }
+html.dark[data-accent="slate"] { --accent: #a1a1aa; }
 @media (pointer: coarse) {
   :root { --ctl-h: 44px; }
 }

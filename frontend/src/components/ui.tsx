@@ -283,16 +283,17 @@ export function TCell({ className, ...rest }: React.TdHTMLAttributes<HTMLTableCe
 
 // ---- tabs ----
 /** Underlined tabs (role tablist/tab). */
-export function Tabs<T extends string>({ items, value, onChange, className }: { items: readonly T[] | T[]; value: T; onChange: (v: T) => void; className?: string }) {
+export function Tabs<T extends string>({ items, value, onChange, className, icon }: { items: readonly T[] | T[]; value: T; onChange: (v: T) => void; className?: string; icon?: (t: T) => React.ReactNode }) {
   return (
     <div className={cn("flex gap-1 overflow-x-auto border-b border-[var(--border)]", className)} role="tablist">
       {items.map((t) => (
         <button key={t} type="button" role="tab" aria-selected={value === t} onClick={() => onChange(t)}
           className={cn(
-            "relative min-h-[var(--ctl-h)] shrink-0 rounded-t-[var(--r-ctl)] px-3 text-sm font-medium transition-colors",
+            "relative inline-flex min-h-[var(--ctl-h)] shrink-0 items-center gap-1.5 rounded-t-[var(--r-ctl)] px-3 text-sm font-medium transition-colors",
             "after:absolute after:inset-x-2 after:-bottom-px after:h-0.5 after:rounded-full after:transition-colors",
             value === t ? "text-[var(--fg)] after:bg-accent" : "text-[var(--muted)] hover:text-[var(--fg)] after:bg-transparent",
           )}>
+          {icon?.(t)}
           {t}
         </button>
       ))}

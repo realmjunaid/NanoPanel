@@ -110,11 +110,18 @@ fn parse_state(v: &str) -> ServiceState {
 pub fn sample_all(host: &dyn Host, paths: &Paths, disk: &DiskCache, cursors: &LogCursors) -> Vec<SiteSample> {
     let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as u64;
     let mut out = Vec::new();
-    for spec in sites::load_specs(paths) {
+    let specs = sites::load_specs(paths);
+    let uids: std::collections::HashMap<String, u32> = specs.iter().filter_map(|s| host.user_ids(&s.linux_user()).map(|(u, _)| (s.name.clone(), u))).collect();
+    let counters = crate::traffic::sample(host, paths, &uids.values().copied().collect());
+    for spec in specs {
         let mut s = SiteSample { name: spec.name.clone(), ..Default::default() };
+        s.net_out = uids.get(&spec.name).and_then(|u| counters.get(u)).copied();
         if spec.container.is_some() {
             crate::container_projects::sample_into(host, paths, &spec, &mut s);
             s.disk_bytes = Some(usage::cached_disk(paths, disk, &spec.name, &spec.linux_user(), false).0);
+            // a container project with a domain is served by Nginx too
+            let t = read_traffic(paths, cursors, &spec.name);
+            (s.requests, s.bytes_out, s.errors_5xx) = (t.requests, t.bytes_out, t.errors_5xx);
             out.push(s);
             continue;
         }

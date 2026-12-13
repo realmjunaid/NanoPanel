@@ -5,7 +5,7 @@ import { createRootRoute, createRoute, createRouter, lazyRouteComponent, Outlet,
 import "@fontsource-variable/inter";
 import "./index.css";
 import { api, ApiError, type Me, type SetupStatus } from "./lib/api";
-import { applyTheme } from "./lib/theme";
+import { applyAccent, applyTheme } from "./lib/theme";
 
 // A page-change animation is cancelled when the viewport changes mid-way (phone
 // keyboard, rotation). The navigation itself still happens, so this is not an error.
@@ -29,6 +29,7 @@ import { ServicesPage } from "./pages/Services";
 import { ContainerProjectPage, ContainersPage, NewContainerPage } from "./pages/Containers";
 
 applyTheme();
+applyAccent();
 
 const qc = new QueryClient({
   defaultOptions: {
@@ -76,6 +77,15 @@ function MePage({ page: Page }: { page: React.ComponentType<{ me: Me }> }) {
 
 const rootRoute = createRootRoute({ component: () => <Outlet /> });
 const appRoute = createRoute({ getParentRoute: () => rootRoute, id: "app", component: Gate });
+const projectsRoute = createRoute({
+  getParentRoute: () => appRoute,
+  path: "/projects",
+  validateSearch: (s: Record<string, unknown>): { folder?: string } => (typeof s.folder === "string" && s.folder ? { folder: s.folder } : {}),
+  component: function ProjectsRouteView() {
+    const { folder } = projectsRoute.useSearch();
+    return <ProjectsPage folder={folder} />;
+  },
+});
 const projectRoute = createRoute({
   getParentRoute: () => appRoute,
   path: "/projects/$name",
@@ -94,7 +104,7 @@ const containerRoute = createRoute({
 });
 const routes = [
   createRoute({ getParentRoute: () => appRoute, path: "/", component: () => <MePage page={HomePage} /> }),
-  createRoute({ getParentRoute: () => appRoute, path: "/projects", component: ProjectsPage }),
+  projectsRoute,
   createRoute({ getParentRoute: () => appRoute, path: "/projects/new", component: NewProjectPage, validateSearch: (s: Record<string, unknown>): { folder?: string } => (typeof s.folder === "string" ? { folder: s.folder } : {}) }),
   projectRoute,
   createRoute({ getParentRoute: () => appRoute, path: "/containers", component: ContainersPage }),

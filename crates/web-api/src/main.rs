@@ -9,6 +9,11 @@ const USAGE: &str = "usage:
   nanopanel [serve] [--config PATH]     start the panel (default)
   nanopanel reset-admin [--config PATH] reset the admin password, turn off 2FA,
                                         sign out all sessions (run as the nanopanel user)
+  nanopanel ai-key create --name NAME --scope read|operate|full [--days N] [--config PATH]
+                                        make an AI access key for MCP (printed once)
+  nanopanel ai-key list [--config PATH]   list AI access keys (never the keys themselves)
+  nanopanel ai-key revoke --name NAME [--config PATH]
+  (run the commands as the nanopanel user: sudo -u nanopanel nanopanel ...)
   nanopanel --version";
 
 fn main() -> anyhow::Result<()> {
@@ -19,6 +24,13 @@ fn main() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1).peekable();
     let cmd = match args.peek().map(String::as_str) {
         Some("serve") | Some("reset-admin") => args.next().unwrap(),
+        Some("ai-key") => {
+            args.next();
+            match args.next().as_deref() {
+                Some(sub @ ("create" | "list" | "revoke")) => format!("ai-key-{sub}"),
+                _ => anyhow::bail!("{USAGE}"),
+            }
+        }
         Some("--version") => {
             println!("{} {}", nanopanel_core::PRODUCT_NAME, env!("CARGO_PKG_VERSION"));
             return Ok(());
@@ -30,9 +42,14 @@ fn main() -> anyhow::Result<()> {
         _ => "serve".into(),
     };
     let mut config = PathBuf::from(nanopanel_core::paths::CONFIG_FILE);
+    let mut key = KeyArgs::default();
+    let need = |v: Option<String>| v.ok_or_else(|| anyhow::anyhow!(USAGE));
     while let Some(a) = args.next() {
         match a.as_str() {
             "--config" => config = PathBuf::from(args.next().ok_or_else(|| anyhow::anyhow!(USAGE))?),
+            "--name" if cmd.starts_with("ai-key") => key.name = Some(need(args.next())?),
+            "--scope" if cmd == "ai-key-create" => key.scope = Some(need(args.next())?),
+            "--days" if cmd == "ai-key-create" => key.days = Some(need(args.next())?.parse().map_err(|_| anyhow::anyhow!("--days must be a number from 1 to 3650"))?),
             _ => anyhow::bail!("unknown argument {a:?}\n{USAGE}"),
         }
     }
@@ -45,6 +62,7 @@ fn main() -> anyhow::Result<()> {
     rt.block_on(async move {
         match cmd.as_str() {
             "reset-admin" => reset_admin(cfg).await,
+            "ai-key-create" | "ai-key-list" | "ai-key-revoke" => ai_key(cfg, &cmd, key).await,
             _ => serve(cfg).await,
         }
     })
@@ -96,6 +114,51 @@ async fn shutdown_signal() {
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {},
         _ = term.recv() => {},
+    }
+}
+
+#[derive(Default)]
+struct KeyArgs {
+    name: Option<String>,
+    scope: Option<String>,
+    days: Option<u32>,
+}
+
+/// AI access keys from the command line (for setting up an AI over SSH).
+async fn ai_key(cfg: Config, cmd: &str, a: KeyArgs) -> anyhow::Result<()> {
+    use nanopanel_web_api::ai_keys;
+    let st = AppState::new(cfg).await?;
+    match cmd {
+        "ai-key-list" => {
+            let rows: Vec<(String, String, String, Option<i64>)> = sqlx::query_as("SELECT name, prefix, scope, expires_at FROM ai_keys ORDER BY id").fetch_all(&st.db).await?;
+            if rows.is_empty() {
+                println!("No AI access keys.");
+            }
+            for (name, prefix, scope, exp) in rows {
+                let exp = exp.map(|e| if e < db::now() { " (expired)".to_string() } else { String::new() }).unwrap_or_default();
+                println!("{name}\t{scope}\t{prefix}...{exp}");
+            }
+            Ok(())
+        }
+        "ai-key-create" => {
+            let name = a.name.ok_or_else(|| anyhow::anyhow!("--name is required\n{USAGE}"))?;
+            let scope = a.scope.as_deref().and_then(ai_keys::Scope::parse).ok_or_else(|| anyhow::anyhow!("--scope must be read, operate or full"))?;
+            let row: Option<(i64,)> = sqlx::query_as("SELECT id FROM users ORDER BY id LIMIT 1").fetch_optional(&st.db).await?;
+            let Some((user_id,)) = row else { anyhow::bail!("No admin account exists yet. Open the panel to run first-time setup.") };
+            let (view, key) = ai_keys::insert_key(&st.db, &name, scope, user_id, a.days, "cli", "local").await.map_err(|e| anyhow::anyhow!("{}", e.message))?;
+            println!("AI key '{}' ({}) was created. It is shown only now:\n{key}", view.name, view.scope);
+            Ok(())
+        }
+        _ => {
+            let name = a.name.ok_or_else(|| anyhow::anyhow!("--name is required\n{USAGE}"))?;
+            let n = sqlx::query("DELETE FROM ai_keys WHERE name = ?").bind(&name).execute(&st.db).await?.rows_affected();
+            if n == 0 {
+                anyhow::bail!("No AI key is named '{name}'.");
+            }
+            audit::record(&st.db, audit::Entry { actor: "cli", action: "ai_key.revoke", target: &name, ip: "local", ok: true, detail: "" }).await;
+            println!("AI key '{name}' was revoked.");
+            Ok(())
+        }
     }
 }
 

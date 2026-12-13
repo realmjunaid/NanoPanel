@@ -272,7 +272,8 @@ pub(crate) fn mkdir(host: &dyn Host, p: &Path, uid: u32, gid: u32, mode: u32) ->
 /// Write (or for bots, remove) the Nginx config of `spec`.
 pub(crate) fn apply_nginx_for(host: &dyn Host, paths: &Paths, spec: &SiteSpec) -> R<()> {
     // a container project without a domain has no Nginx site (yet)
-    let content = (spec.kind.is_web() && !spec.domains.is_empty()).then(|| site::render_nginx(spec));
+    let paused = crate::traffic::is_paused(paths, &spec.name);
+    let content = (spec.kind.is_web() && !spec.domains.is_empty()).then(|| site::render_nginx_as(spec, paused));
     apply_nginx(host, paths, &paths.nginx_conf(&spec.name), content.as_deref())
 }
 
@@ -567,6 +568,7 @@ pub fn remove_site(host: &dyn Host, paths: &Paths, name: &str) -> R<String> {
     }
 
     apply_nginx(host, paths, &paths.nginx_conf(name), None)?;
+    let _ = fs::remove_file(paths.state.join(format!("{name}.paused")));
     if spec.kind.is_php() {
         let rest: Vec<SiteSpec> = all.into_iter().filter(|s| s.name != name).collect();
         apply_ols(host, paths, &rest, Some(name))?;
