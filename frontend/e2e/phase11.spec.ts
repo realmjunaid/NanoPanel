@@ -15,6 +15,8 @@ test("server page: firewall, fail2ban, swap, updates, logs, services", async ({ 
   await page.getByRole("link", { name: "Server" }).first().click();
   await expect(page.getByRole("heading", { name: "Server", exact: true })).toBeVisible();
 
+  // firewall and fail2ban moved to the Security page
+  await page.goto("/security");
   // firewall: allow my IP plus one extra port
   const fw = page.getByTestId("firewall");
   await fw.getByRole("button", { name: "Add my IP" }).click();
@@ -28,8 +30,9 @@ test("server page: firewall, fail2ban, swap, updates, logs, services", async ({ 
   await expect(page.getByTestId("firewall").getByLabel("Port", { exact: true })).toHaveValue("25565");
 
   // fail2ban
-  await page.getByTestId("fail2ban").getByRole("button", { name: /Set up fail2ban|Re-apply/ }).click();
-  await expect(page.getByText("Fail2ban is set up.")).toBeVisible();
+  await page.getByTestId("brute-force").getByRole("button", { name: /Turn on|Save/ }).click();
+  await expect(page.getByText("Brute-force protection saved.")).toBeVisible();
+  await page.goto("/server");
 
   // swap: 1 GB
   const swap = page.getByTestId("swap");
@@ -49,7 +52,7 @@ test("server page: firewall, fail2ban, swap, updates, logs, services", async ({ 
 
   // the audit log has every change
   await page.goto("/security");
-  for (const a of ["server.firewall", "server.fail2ban", "server.swap", "server.auto_updates", "server.journal"]) {
+  for (const a of ["server.firewall", "security.brute_force", "server.swap", "server.auto_updates", "server.journal"]) {
     await expect(page.getByText(a).first()).toBeVisible();
   }
   expect(errors).toEqual([]);

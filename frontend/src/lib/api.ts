@@ -188,6 +188,24 @@ export interface FirewallView {
 }
 export interface Jail { name: string; currently_failed: number; total_banned: number; banned: string[] }
 export interface Fail2banStatus { installed: boolean; running: boolean; jails: Jail[] }
+export interface BruteForce { ban_minutes: number; find_minutes: number; max_retry: number; ignore: string[]; repeat_offenders: boolean }
+export interface WebShield {
+  cloudflare_real_ip: boolean; rate_limit: boolean; requests_per_second: number; burst: number; logins_per_minute: number; block_bad_bots: boolean;
+}
+export interface SshKey { kind: string; comment: string; fingerprint: string }
+export interface SshStatus {
+  ports: number[]; password_login: boolean; root_login: string; keys: SshKey[];
+  pending: { old_port: number; new_port: number; deadline: number } | null;
+}
+export type WafMode = "off" | "detect" | "on";
+export interface SecurityView {
+  settings: { brute_force: BruteForce; web: WebShield };
+  ssh: SshStatus;
+  waf: { installed: boolean; sites: [string, WafMode][] };
+  alerts: { ssh_login: boolean; bans: boolean };
+  panel_port: number; your_ip: string; behind_cloudflare: boolean;
+  sites: { name: string; kind: string; waf: WafMode }[];
+}
 export interface SwapStatus { total_bytes: number; used_bytes: number; panel_swap_bytes: number | null; other: string[]; swappiness: number; disk_free_bytes: number }
 export interface UpdatesStatus {
   auto_enabled: boolean; unattended_installed: boolean; pending: number; security: number; packages: string[];

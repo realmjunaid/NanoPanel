@@ -21,6 +21,7 @@ pub mod netguard;
 pub mod pkg;
 pub mod redis;
 pub mod remote;
+pub mod security;
 pub mod sites;
 pub mod system;
 pub mod testing;
@@ -135,6 +136,13 @@ pub struct Agent {
 impl Agent {
     pub fn new(ops: Arc<dyn SystemOps>, host: Arc<dyn host::Host>, paths: sites::Paths) -> Arc<Agent> {
         Arc::new(Agent { ops, host, paths, lock: tokio::sync::Mutex::new(()), deploys: Default::default(), disk_cache: Default::default(), log_cursors: Default::default() })
+    }
+}
+
+fn ssh(r: sites::R<nanopanel_core::security::SshStatus>) -> AgentResponse {
+    match r {
+        Ok(info) => AgentResponse::Ssh { info },
+        Err(message) => AgentResponse::Error { message },
     }
 }
 
@@ -354,6 +362,14 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
             let a = agent.clone();
             blocking(move || done(traffic::set_paused(a.host.as_ref(), &a.paths, &name, paused))).await
         }
+        AgentCommand::SecurityStatus => {
+            let a = agent.clone();
+            blocking(move || AgentResponse::Security { info: security::status(a.host.as_ref(), &a.paths) }).await
+        }
+        AgentCommand::SecurityEvents => {
+            let a = agent.clone();
+            blocking(move || AgentResponse::SecurityEvents { events: security::take_events(a.host.as_ref(), &a.paths) }).await
+        }
         AgentCommand::Unban { jail, ip } => {
             let a = agent.clone();
             blocking(move || done(system::unban(a.host.as_ref(), &jail, &ip))).await
@@ -447,7 +463,15 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
                     AgentCommand::UninstallComponent { component } => done(components::uninstall(h, p, component)),
                     AgentCommand::SetCronJobs { name, jobs } => done(files::set_cron(h, p, &name, &jobs)),
                     AgentCommand::SetFirewall { config } => done(system::set_firewall(h, p, &config)),
-                    AgentCommand::SetupFail2ban { panel_port } => done(system::setup_fail2ban(h, p, panel_port)),
+                    AgentCommand::SetupFail2ban { panel_port, brute_force } => done(security::setup_fail2ban(h, p, panel_port, brute_force.as_ref())),
+                    AgentCommand::SetWebShield { web } => done(security::set_web(h, p, &web)),
+                    AgentCommand::SetWaf { name, mode } => done(security::set_waf(h, p, &name, mode)),
+                    AgentCommand::SshSetPort { port, panel_port } => ssh(security::ssh_set_port(h, p, port, panel_port)),
+                    AgentCommand::SshConfirmPort => ssh(security::ssh_confirm_port(h, p)),
+                    AgentCommand::SshCancelPort => ssh(security::ssh_cancel_port(h, p)),
+                    AgentCommand::SshSetPassword { enabled } => ssh(security::ssh_set_password(h, p, enabled)),
+                    AgentCommand::SshAddKey { key } => ssh(security::ssh_add_key(h, p, &key)),
+                    AgentCommand::SshRemoveKey { fingerprint } => ssh(security::ssh_remove_key(h, p, &fingerprint)),
                     AgentCommand::SetSwap { size_mb, swappiness } => done(system::set_swap(h, p, size_mb, swappiness)),
                     // apt-get update and installs hold the dpkg lock: one at a time
                     AgentCommand::UpdatesStatus { refresh } => match system::updates_status(h, p, refresh) {

@@ -249,6 +249,7 @@ pub async fn tick(st: &AppState) {
 
     crate::traffic::record(st, t, &traffic).await;
     crate::traffic::enforce(st).await;
+    crate::routes::security::tick(st).await;
 
     for e in events {
         let (key, name, repeat) = match &e {

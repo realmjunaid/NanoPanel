@@ -126,11 +126,11 @@ pub fn write_atomic(path: &Path, content: &str, mode: u32) -> R<()> {
 }
 
 /// Previous content of a file, to roll back to.
-fn snapshot(path: &Path) -> Option<String> {
+pub(crate) fn snapshot(path: &Path) -> Option<String> {
     fs::read_to_string(path).ok()
 }
 
-fn restore(path: &Path, old: Option<String>) {
+pub(crate) fn restore(path: &Path, old: Option<String>) {
     match old {
         Some(c) => {
             let _ = write_atomic(path, &c, 0o644);
@@ -292,10 +292,11 @@ fn ensure_common_nginx(paths: &Paths) -> R<()> {
     if snapshot(&f).as_deref() != Some(site::NGINX_COMMON) {
         write_atomic(&f, site::NGINX_COMMON, 0o644)?;
     }
-    Ok(())
+    // the maps and includes every site config now uses
+    crate::security::ensure_nginx(paths)
 }
 
-fn nginx_test_and_reload(host: &dyn Host) -> R<()> {
+pub(crate) fn nginx_test_and_reload(host: &dyn Host) -> R<()> {
     let t = host.run(Prog::Nginx, &["-t", "-q"]).map_err(io("nginx -t"))?;
     if !t.ok {
         return Err(format!("Nginx rejected the config: {}", first_lines(&t.stderr, 3)));
@@ -569,6 +570,7 @@ pub fn remove_site(host: &dyn Host, paths: &Paths, name: &str) -> R<String> {
 
     apply_nginx(host, paths, &paths.nginx_conf(name), None)?;
     let _ = fs::remove_file(paths.state.join(format!("{name}.paused")));
+    crate::security::forget_site(host, paths, name);
     if spec.kind.is_php() {
         let rest: Vec<SiteSpec> = all.into_iter().filter(|s| s.name != name).collect();
         apply_ols(host, paths, &rest, Some(name))?;

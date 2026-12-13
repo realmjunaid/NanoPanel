@@ -55,6 +55,9 @@ fn managed_files(paths: &Paths) -> Vec<(std::path::PathBuf, u32)> {
         (paths.etc.join("fail2ban/jail.d/nanopanel.local"), 0o644),
         (paths.etc.join("fail2ban/filter.d/nanopanel.conf"), 0o644),
         (paths.etc.join("fail2ban/filter.d/nanopanel-wordpress.conf"), 0o644),
+        (paths.etc.join("fail2ban/filter.d/nanopanel-flood.conf"), 0o644),
+        (paths.etc.join("fail2ban/filter.d/nanopanel-scan.conf"), 0o644),
+        (paths.etc.join("fail2ban/action.d/nanopanel.conf"), 0o644),
         (paths.etc.join("sysctl.d/60-nanopanel.conf"), 0o644),
         (paths.etc.join("apt/apt.conf.d/20auto-upgrades"), 0o644),
         (journald_dropin(paths), 0o644),
@@ -105,6 +108,11 @@ pub fn repair_on_start(host: &dyn Host, paths: &Paths) -> Vec<String> {
     if under(&paths.mariadb_conf) {
         let _ = host.run(Prog::Systemctl, &["try-restart", "mariadb.service"]);
         notes.push("MariaDB restarted".into());
+    }
+    match crate::security::upgrade_sites(host, paths) {
+        Ok(0) => {}
+        Ok(n) => notes.push(format!("added the security include to {n} site config(s)")),
+        Err(e) => notes.push(format!("site configs kept without the security include: {e}")),
     }
     notes
 }
@@ -157,7 +165,7 @@ pub fn ssh_port(paths: &Paths) -> u16 {
 // ---------------- firewall ----------------
 
 pub fn firewall_status(host: &dyn Host, paths: &Paths) -> FirewallStatus {
-    let mut s = FirewallStatus { ssh_port: ssh_port(paths), ..Default::default() };
+    let mut s = FirewallStatus { ssh_port: crate::security::ssh_ports(paths).last().copied().unwrap_or(22), ..Default::default() };
     if !host.exists(Prog::Ufw) {
         return s;
     }
@@ -172,13 +180,13 @@ pub fn firewall_status(host: &dyn Host, paths: &Paths) -> FirewallStatus {
 }
 
 pub fn set_firewall(host: &dyn Host, paths: &Paths, cfg: &FirewallConfig) -> R<String> {
-    let ssh = ssh_port(paths);
-    cfg.validate(ssh).map_err(|e| e.to_string())?;
+    let ssh = crate::security::ssh_ports(paths);
+    cfg.validate(&ssh).map_err(|e| e.to_string())?;
     if !host.exists(Prog::Ufw) {
         run_ok(host, Prog::AptGet, &["install", "-y", "-q", "ufw"], "install ufw")?;
     }
     let shown = run_ok(host, Prog::Ufw, &["show", "added"], "ufw")?;
-    let wanted = cfg.ufw_rules(ssh);
+    let wanted = cfg.ufw_rules(&ssh);
     let (add, del) = sys::plan_ufw(&shown, &wanted);
     for r in &add {
         let args: Vec<&str> = r.split_whitespace().skip(1).collect();
@@ -192,7 +200,8 @@ pub fn set_firewall(host: &dyn Host, paths: &Paths, cfg: &FirewallConfig) -> R<S
     run_ok(host, Prog::Ufw, &["default", "deny", "incoming"], "ufw default")?;
     run_ok(host, Prog::Ufw, &["default", "allow", "outgoing"], "ufw default")?;
     run_ok(host, Prog::Ufw, &["--force", "enable"], "ufw enable")?;
-    Ok(format!("Firewall on: {} rule(s) added, {} removed. SSH stays open on port {ssh}.", add.len(), del.len()))
+    let ssh: Vec<String> = ssh.iter().map(|p| p.to_string()).collect();
+    Ok(format!("Firewall on: {} rule(s) added, {} removed. SSH stays open on port {}.", add.len(), del.len(), ssh.join(", ")))
 }
 
 // ---------------- fail2ban ----------------
@@ -219,31 +228,8 @@ pub fn fail2ban_status(host: &dyn Host) -> Fail2banStatus {
     s
 }
 
-pub fn jail_conf(panel_port: u16) -> String {
-    format!(
-        "# Managed by NanoPanel\n[DEFAULT]\nbantime = 1h\nfindtime = 10m\nignoreip = 127.0.0.1/8 ::1\n\n[sshd]\nenabled = true\nbackend = systemd\n\n\
-         [nanopanel]\nenabled = true\nbackend = systemd\njournalmatch = _SYSTEMD_UNIT=nanopanel.service\nfilter = nanopanel\nport = {panel_port}\nmaxretry = 5\n\n\
-         [nanopanel-wordpress]\nenabled = true\nfilter = nanopanel-wordpress\nlogpath = /var/log/nginx/np-*.access.log\nport = http,https\nmaxretry = 10\n"
-    )
-}
-
-pub const PANEL_FILTER: &str = "# Managed by NanoPanel: failed panel sign-ins\n[Definition]\nfailregex = nanopanel login failed from <HOST>$\nignoreregex =\n";
-pub const WP_FILTER: &str = "# Managed by NanoPanel: WordPress login and XML-RPC attempts\n[Definition]\nfailregex = ^<HOST> \\S+ \\S+ \\[[^\\]]+\\] \"POST /(?:wp-login\\.php|xmlrpc\\.php)\nignoreregex =\n";
-
 pub fn setup_fail2ban(host: &dyn Host, paths: &Paths, panel_port: u16) -> R<String> {
-    if panel_port == 0 {
-        return Err("bad panel port".into());
-    }
-    if !host.exists(Prog::Fail2banClient) {
-        run_ok(host, Prog::AptGet, &["install", "-y", "-q", "fail2ban"], "install fail2ban")?;
-    }
-    let f = paths.etc.join("fail2ban");
-    write_conf(&f.join("jail.d/nanopanel.local"), &jail_conf(panel_port), 0o644)?;
-    write_conf(&f.join("filter.d/nanopanel.conf"), PANEL_FILTER, 0o644)?;
-    write_conf(&f.join("filter.d/nanopanel-wordpress.conf"), WP_FILTER, 0o644)?;
-    run_ok(host, Prog::Systemctl, &["enable", "fail2ban"], "enable fail2ban")?;
-    run_ok(host, Prog::Systemctl, &["restart", "fail2ban"], "restart fail2ban")?;
-    Ok("fail2ban is on with jails for SSH, panel sign-ins and WordPress logins.".into())
+    crate::security::setup_fail2ban(host, paths, panel_port, None)
 }
 
 pub fn unban(host: &dyn Host, jail: &str, ip: &str) -> R<String> {
@@ -449,9 +435,9 @@ mod tests {
 
     #[test]
     fn configs() {
-        assert!(jail_conf(8443).contains("port = 8443"));
+        assert!(nanopanel_core::security::jail_conf(8443, &[22], &Default::default()).contains("port = 8443"));
         assert!(logrotate_conf(Path::new("/home/np_shop"), "np_shop").contains("su np_shop np_shop"));
         let re_line = "203.0.113.9 - - [09/Dec/2026:10:00:00 +0000] \"POST /wp-login.php HTTP/1.1\" 200 12 \"-\" \"x\"";
-        assert!(re_line.starts_with("203.0.113.9 - - ["), "{WP_FILTER}");
+        assert!(re_line.starts_with("203.0.113.9 - - ["), "{}", nanopanel_core::security::WP_FILTER);
     }
 }

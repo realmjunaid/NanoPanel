@@ -168,3 +168,79 @@ async fn uninstall_blocked_while_in_use() {
     let (_, v) = t.call("GET", "/api/audit", None).await;
     assert!(v.to_string().contains("server.uninstall"), "{v}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn security_page_routes() {
+    let mut t = T::new().await;
+    let (s, v) = t.call("GET", "/api/security", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["settings"]["brute_force"]["max_retry"], 5);
+    assert_eq!(v["alerts"], json!({"ssh_login": true, "bans": false}));
+    assert_eq!(v["ssh"]["ports"], json!([22]));
+    assert_eq!(v["behind_cloudflare"], false);
+
+    // brute force: validated, saved, written to the jail
+    let (s, _) = t.call("PUT", "/api/security/brute-force", Some(json!({"ban_minutes": 0, "find_minutes": 10, "max_retry": 5}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = t.call("PUT", "/api/security/brute-force", Some(json!({"ban_minutes": 60, "find_minutes": 10, "max_retry": 5, "ignore": ["1.2.3.4; reboot"]}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, v) = t.call("PUT", "/api/security/brute-force", Some(json!({"ban_minutes": 1440, "find_minutes": 30, "max_retry": 3, "ignore": [" 10.0.0.9 "], "repeat_offenders": true}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["settings"]["brute_force"]["ignore"], json!(["10.0.0.9"]));
+    let jail = std::fs::read_to_string(t.paths.etc.join("fail2ban/jail.d/nanopanel.local")).unwrap();
+    assert!(jail.contains("bantime = 1440m") && jail.contains("ignoreip = 127.0.0.1/8 ::1 10.0.0.9"));
+
+    // web protection
+    let (s, _) = t.call("PUT", "/api/security/web", Some(json!({"cloudflare_real_ip": true, "rate_limit": true, "requests_per_second": 0, "burst": 10, "logins_per_minute": 5, "block_bad_bots": true}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, v) = t.call("PUT", "/api/security/web", Some(json!({"cloudflare_real_ip": true, "rate_limit": true, "requests_per_second": 15, "burst": 60, "logins_per_minute": 5, "block_bad_bots": true}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["settings"]["web"]["requests_per_second"], 15);
+
+    // SSH: port change needs confirming; bad ports refused
+    let (s, _) = t.call("POST", "/api/security/ssh/port", Some(json!({"port": 8443}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, v) = t.call("POST", "/api/security/ssh/port", Some(json!({"port": 2222}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["ports"], json!([22, 2222]));
+    assert_eq!(v["pending"]["new_port"], 2222);
+    let (_, v) = t.call("POST", "/api/security/ssh/confirm", None).await;
+    assert_eq!((v["ports"].clone(), v["pending"].clone()), (json!([2222]), Value::Null));
+    let (s, _) = t.call("POST", "/api/security/ssh/cancel", None).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+
+    // keys only after a key exists
+    let (s, v) = t.call("PUT", "/api/security/ssh/password", Some(json!({"enabled": false}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGyL9BjEn8bXHQ7c3EzTxkRZ8L8o4YvZ0sP4m1Yq2J9k owner@laptop";
+    let (s, _) = t.call("POST", "/api/security/ssh/keys", Some(json!({"key": "-----BEGIN OPENSSH PRIVATE KEY-----"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, v) = t.call("POST", "/api/security/ssh/keys", Some(json!({"key": key}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let fp = v["keys"][0]["fingerprint"].as_str().unwrap().to_string();
+    let (s, v) = t.call("PUT", "/api/security/ssh/password", Some(json!({"enabled": false}))).await;
+    assert_eq!((s, v["password_login"].clone()), (StatusCode::OK, json!(false)));
+    let (s, _) = t.call("POST", "/api/security/ssh/keys/remove", Some(json!({"fingerprint": "SHA256:x;y"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, v) = t.call("POST", "/api/security/ssh/keys/remove", Some(json!({"fingerprint": fp}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "last key with passwords off: {v}");
+
+    // WAF: only for existing sites; alerts saved
+    let (s, _) = t.call("PUT", "/api/sites/nosuch/waf", Some(json!({"mode": "on"}))).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, _) = t.call("PUT", "/api/sites/x/waf", Some(json!({"mode": "loud"}))).await;
+    assert!(s.is_client_error());
+    let (s, v) = t.call("PUT", "/api/security/alerts", Some(json!({"ssh_login": false, "bans": true}))).await;
+    assert_eq!((s, v["alerts"].clone()), (StatusCode::OK, json!({"ssh_login": false, "bans": true})));
+
+    let (_, v) = t.call("GET", "/api/audit", None).await;
+    let text = v.to_string();
+    for a in ["security.brute_force", "security.web", "security.ssh_port", "security.ssh_key_add", "security.ssh_password", "security.alerts"] {
+        assert!(text.contains(a), "{a} missing from audit");
+    }
+
+    // signed out: refused
+    t.cookie = "nope".into();
+    let (s, _) = t.call("GET", "/api/security", None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+}

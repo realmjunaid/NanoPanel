@@ -252,7 +252,9 @@ impl FakeHost {
     }
 
     fn fake_journal(&self, args: &[&str]) -> std::io::Result<CmdOut> {
-        let jdir = self.journal_dir.lock().unwrap().clone().unwrap();
+        let Some(jdir) = self.journal_dir.lock().unwrap().clone() else {
+            return Ok(CmdOut { ok: true, stdout: String::new(), stderr: String::new() });
+        };
         let mut text = String::new();
         for w in args.windows(2).filter(|w| w[0] == "-u") {
             text += &std::fs::read_to_string(jdir.join(format!("{}.log", w[1]))).unwrap_or_default();

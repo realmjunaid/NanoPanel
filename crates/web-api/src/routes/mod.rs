@@ -12,6 +12,7 @@ pub mod github_app;
 pub mod limits;
 pub mod monitoring;
 pub mod redis;
+pub mod security;
 pub mod server;
 pub mod settings;
 pub mod setup;

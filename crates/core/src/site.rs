@@ -418,6 +418,7 @@ pub fn render_nginx_as(spec: &SiteSpec, paused: bool) -> String {
         "server {{\n{listen}    server_name {hosts};\n\n    access_log /var/log/nginx/np-{name}.access.log;\n    error_log /var/log/nginx/np-{name}.error.log warn;\n    client_max_body_size {up}m;\n\n    # never serve hidden files (.env, .git, .htaccess)\n    location ~ /\\.(?!well-known/) {{\n        deny all;\n    }}\n",
         up = spec.upload_mb
     );
+    out += &crate::security::site_includes(name);
     if paused {
         out += &format!(
             "\n    location / {{\n        default_type text/html;\n        add_header Retry-After 86400 always;\n        return 509 '{}';\n    }}\n}}\n",

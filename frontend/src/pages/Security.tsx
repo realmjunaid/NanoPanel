@@ -5,6 +5,7 @@ import { api, type AuditRow, type Session } from "../lib/api";
 import { Badge, Button, Card, CardTitle, EmptyState, ErrorBox, Skeleton, useToast } from "../components/ui";
 import { PageHeader } from "../components/Layout";
 import { formatTime, timeAgo } from "../lib/utils";
+import { AlertsCard, BruteForceCard, FirewallCard, SecurityOverview, SshCard, WafCard, WebShieldCard } from "../components/SecurityCards";
 
 function deviceName(ua: string) {
   const os = /Android/.test(ua) ? "Android" : /iPhone|iPad/.test(ua) ? "iOS" : /Windows/.test(ua) ? "Windows" : /Mac OS/.test(ua) ? "macOS" : /Linux/.test(ua) ? "Linux" : "Unknown device";
@@ -55,6 +56,7 @@ const FILTERS = [
   { v: "", label: "All" },
   { v: "auth.", label: "Sign-in" },
   { v: "settings.", label: "Settings" },
+  { v: "security.", label: "Security" },
   { v: "session.", label: "Sessions" },
 ];
 
@@ -103,8 +105,14 @@ function AuditLog() {
 export function SecurityPage() {
   return (
     <>
-      <PageHeader title="Security" subtitle="Who is signed in, and everything that happened in the panel." />
+      <PageHeader title="Security" subtitle="Firewall, brute-force protection, SSH, the WAF, who is signed in and everything that happened." />
       <div className="grid gap-6">
+        <SecurityOverview />
+        <div className="grid items-start gap-6 lg:grid-cols-2">
+          <div className="grid gap-6"><FirewallCard /><WebShieldCard /><AlertsCard /></div>
+          <div className="grid gap-6"><BruteForceCard /><SshCard /></div>
+        </div>
+        <WafCard />
         <Sessions />
         <AuditLog />
       </div>

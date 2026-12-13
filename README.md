@@ -163,8 +163,8 @@ The page also shows ready setup for Cursor, Codex, OpenCode and Hermes Agent. Ov
 | **Monitoring** | CPU, memory, disk and traffic charts for the server and each project, with crash and downtime alerts on Telegram. |
 | **Bandwidth** | This month's bandwidth for the server and every site, app, bot and container, with daily bars. Enter your provider's monthly quota to see what is left. Give a project a monthly limit: alerts at 80% and 100%, and optionally pause it until next month. |
 | **Services** | See what's running and install OpenLiteSpeed, PHP, Node.js, Python, MariaDB, PostgreSQL, Redis and Fail2ban with one click. Podman installs with one click on the Containers page. |
-| **Server** | Firewall (UFW), Fail2ban, swap, OS security updates, service restarts. |
-| **Security** | Two-factor sign-in, audit log of every action, IP allowlist, login rate limits. |
+| **Server** | Swap, OS security updates, logs, service restarts. |
+| **Security** | Firewall (UFW), brute-force protection (Fail2ban with your own limits, ban list, unban), web rate limits and bad-bot blocking, Cloudflare real IP, SSH port change with automatic rollback, SSH keys and keys-only login, a WAF per site (ModSecurity + OWASP CRS), Telegram alerts for SSH logins and bans, two-factor sign-in and the audit log. |
 | **Updates** | One-click panel update from GitHub releases, with automatic rollback if the new version fails to start. |
 | **Folders & themes** | Group projects in folders (one card per folder), light or dark mode and your own theme colour. |
 | **Phone friendly** | The whole panel works on a phone, with a command palette (<kbd>Ctrl</kbd> + <kbd>K</kbd>) on desktop. |

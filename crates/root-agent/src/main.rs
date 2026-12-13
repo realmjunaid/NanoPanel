@@ -38,6 +38,14 @@ async fn main() -> anyhow::Result<()> {
                 Err(e) => anyhow::bail!(e),
             }
         }
+        // run by fail2ban's "nanopanel" action: nanopanel-agent f2b ban|unban <jail> <ip>
+        Some("f2b") => {
+            let rest: Vec<String> = argv.iter().skip(2).cloned().collect();
+            match nanopanel_root_agent::security::f2b_cli(&RealHost, &Paths::system(), &rest) {
+                Ok(_) => return Ok(()),
+                Err(e) => anyhow::bail!(e),
+            }
+        }
         Some("escape-test") => {
             let port = argv.get(2).and_then(|p| p.parse().ok()).unwrap_or(8443);
             if unsafe { libc::geteuid() } != 0 {

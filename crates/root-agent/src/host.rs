@@ -49,6 +49,7 @@ pub enum Prog {
     ApparmorParser,
     Ip,
     Podman,
+    Sshd,
 }
 
 impl Prog {
@@ -94,6 +95,7 @@ impl Prog {
             Prog::ApparmorParser => "/usr/sbin/apparmor_parser",
             Prog::Ip => "/usr/sbin/ip",
             Prog::Podman => "/usr/bin/podman",
+            Prog::Sshd => "/usr/sbin/sshd",
         }
     }
 }

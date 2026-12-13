@@ -102,7 +102,23 @@ pub enum AgentCommand {
     SetFirewall { config: crate::system::FirewallConfig },
     Fail2banStatus,
     /// Install fail2ban with jails for SSH, panel logins and wp-login.
-    SetupFail2ban { panel_port: u16 },
+    SetupFail2ban {
+        panel_port: u16,
+        /// New brute-force settings; None keeps the saved ones.
+        #[serde(default)]
+        brute_force: Option<crate::security::BruteForce>,
+    },
+    SecurityStatus,
+    SetWebShield { web: crate::security::WebShield },
+    SshSetPort { port: u16, panel_port: u16 },
+    SshConfirmPort,
+    SshCancelPort,
+    SshSetPassword { enabled: bool },
+    SshAddKey { key: String },
+    SshRemoveKey { fingerprint: String },
+    SetWaf { name: String, mode: crate::security::WafMode },
+    /// New bans and SSH logins since the last call (for alerts).
+    SecurityEvents,
     Unban { jail: String, ip: String },
     SwapStatus,
     /// size_mb 0 removes NanoPanel's swap file.
@@ -485,6 +501,10 @@ impl AgentCommand {
             AgentCommand::UpdateStatus | AgentCommand::UpdateHealthy { .. } => 15,
             AgentCommand::ApplyUpdate { .. } | AgentCommand::RollbackUpdate => 300,
             AgentCommand::SetupFail2ban { .. } | AgentCommand::UpdatesStatus { .. } => 900,
+            AgentCommand::SecurityStatus | AgentCommand::SecurityEvents => 30,
+            AgentCommand::SetWebShield { .. } | AgentCommand::SshSetPort { .. } | AgentCommand::SshConfirmPort | AgentCommand::SshCancelPort
+            | AgentCommand::SshSetPassword { .. } | AgentCommand::SshAddKey { .. } | AgentCommand::SshRemoveKey { .. } => 120,
+            AgentCommand::SetWaf { .. } => 900,
             AgentCommand::Remote { op, .. } => match op {
                 crate::backup::RemoteOp::Upload { .. } | crate::backup::RemoteOp::Download { .. } | crate::backup::RemoteOp::Verify { .. } => 6 * 3600,
                 _ => 180,
@@ -578,6 +598,9 @@ pub enum AgentResponse {
     RemoteFiles { files: Vec<crate::backup::RemoteFile> },
     Firewall { info: crate::system::FirewallStatus },
     Fail2ban { info: crate::system::Fail2banStatus },
+    Security { info: crate::security::SecurityInfo },
+    Ssh { info: crate::security::SshStatus },
+    SecurityEvents { events: Vec<crate::security::SecurityEvent> },
     Swap { info: crate::system::SwapStatus },
     Updates { info: crate::system::UpdatesStatus },
     Journal { info: crate::system::JournalStatus },

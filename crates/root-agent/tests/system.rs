@@ -69,12 +69,25 @@ async fn swap_fail2ban_updates_journal_services() {
     assert!(msg(handle(AgentCommand::SetSwap { size_mb: 10, swappiness: 10 }, &a).await).contains("256 MB"));
     assert!(msg(handle(AgentCommand::SetSwap { size_mb: 10_000_000, swappiness: 10 }, &a).await).contains("32 GB"));
 
-    msg(handle(AgentCommand::SetupFail2ban { panel_port: 8443 }, &a).await);
+    msg(handle(AgentCommand::SetupFail2ban { panel_port: 8443, brute_force: None }, &a).await);
     let jail = std::fs::read_to_string(paths.etc.join("fail2ban/jail.d/nanopanel.local")).unwrap();
     assert!(jail.contains("[nanopanel]") && jail.contains("port = 8443") && jail.contains("[sshd]"));
     assert!(std::fs::read_to_string(paths.etc.join("fail2ban/filter.d/nanopanel.conf")).unwrap().contains("login failed from <HOST>"));
     assert!(msg(handle(AgentCommand::Unban { jail: "sshd".into(), ip: "1.2.3.4; reboot".into() }, &a).await).contains("not an IP"));
     assert!(msg(handle(AgentCommand::Unban { jail: "../x".into(), ip: "1.2.3.4".into() }, &a).await).contains("jail"));
+
+    // Security page commands through the socket protocol
+    let bf = nanopanel_core::security::BruteForce { max_retry: 3, ..Default::default() };
+    msg(handle(AgentCommand::SetupFail2ban { panel_port: 8443, brute_force: Some(bf.clone()) }, &a).await);
+    assert!(std::fs::read_to_string(paths.etc.join("fail2ban/jail.d/nanopanel.local")).unwrap().contains("maxretry = 3"));
+    let web = nanopanel_core::security::WebShield { rate_limit: true, ..Default::default() };
+    msg(handle(AgentCommand::SetWebShield { web: web.clone() }, &a).await);
+    let AgentResponse::Security { info } = handle(AgentCommand::SecurityStatus, &a).await else { panic!() };
+    assert_eq!((info.settings.brute_force, info.settings.web), (bf, web));
+    assert!(msg(handle(AgentCommand::SshSetPassword { enabled: false }, &a).await).contains("Add an SSH key"));
+    assert!(msg(handle(AgentCommand::SshAddKey { key: "ssh-ed25519 AAAA; reboot".into() }, &a).await).contains("base64"));
+    assert!(msg(handle(AgentCommand::SetWaf { name: "../etc".into(), mode: nanopanel_core::security::WafMode::On }, &a).await).len() > 3);
+    let AgentResponse::SecurityEvents { .. } = handle(AgentCommand::SecurityEvents, &a).await else { panic!() };
 
     msg(handle(AgentCommand::SetAutoUpdates { enabled: true }, &a).await);
     let AgentResponse::Updates { info } = handle(AgentCommand::UpdatesStatus { refresh: false }, &a).await else { panic!() };

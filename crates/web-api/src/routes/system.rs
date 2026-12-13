@@ -99,7 +99,7 @@ pub async fn get_fail2ban(State(st): State<AppState>, _u: AuthUser) -> ApiResult
 }
 
 pub async fn setup_fail2ban(State(st): State<AppState>, user: AuthUser) -> ApiResult<Json<Fail2banStatus>> {
-    let r = call_api(&st.cfg.agent_socket, &AgentCommand::SetupFail2ban { panel_port: st.cfg.listen.port() }).await;
+    let r = call_api(&st.cfg.agent_socket, &AgentCommand::SetupFail2ban { panel_port: st.cfg.listen.port(), brute_force: None }).await;
     audit::record(&st.db, Entry { actor: &user.username, action: "server.fail2ban", target: "", ip: &user.ip, ok: r.is_ok(), detail: "" }).await;
     r?;
     get_fail2ban(State(st), user).await

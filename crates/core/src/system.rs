@@ -61,7 +61,7 @@ pub fn cidr(s: &str) -> Result<(), ValidationError> {
 }
 
 impl FirewallConfig {
-    pub fn validate(&self, ssh_port: u16) -> Result<(), ValidationError> {
+    pub fn validate(&self, ssh_ports: &[u16]) -> Result<(), ValidationError> {
         if self.panel_port == 0 {
             return Err(other("bad panel port"));
         }
@@ -72,7 +72,7 @@ impl FirewallConfig {
             cidr(c)?;
         }
         for p in &self.extra {
-            if p.port == 0 || [80, 443, ssh_port, self.panel_port].contains(&p.port) {
+            if p.port == 0 || [80, 443, self.panel_port].contains(&p.port) || ssh_ports.contains(&p.port) {
                 return Err(other(&format!("Port {} cannot be added here.", p.port)));
             }
             if p.note.len() > 60 || p.note.chars().any(|c| c.is_control()) {
@@ -83,8 +83,9 @@ impl FirewallConfig {
     }
 
     /// Rules in the form `ufw show added` prints them.
-    pub fn ufw_rules(&self, ssh_port: u16) -> Vec<String> {
-        let mut r = vec!["ufw allow 80/tcp".to_string(), "ufw allow 443/tcp".to_string(), format!("ufw limit {ssh_port}/tcp")];
+    pub fn ufw_rules(&self, ssh_ports: &[u16]) -> Vec<String> {
+        let mut r = vec!["ufw allow 80/tcp".to_string(), "ufw allow 443/tcp".to_string()];
+        r.extend(ssh_ports.iter().map(|p| format!("ufw limit {p}/tcp")));
         if self.panel_from.is_empty() {
             r.push(format!("ufw allow {}/tcp", self.panel_port));
         } else {
@@ -292,8 +293,8 @@ mod tests {
     #[test]
     fn firewall_rules_and_plan() {
         let c = cfg();
-        c.validate(22).unwrap();
-        let r = c.ufw_rules(2222);
+        c.validate(&[22]).unwrap();
+        let r = c.ufw_rules(&[2222]);
         assert_eq!(r[2], "ufw limit 2222/tcp");
         assert!(r.contains(&"ufw allow from 10.0.0.0/8 to any port 8443 proto tcp".to_string()));
         assert!(r.contains(&"ufw allow in on tailscale0".to_string()));
@@ -305,10 +306,10 @@ mod tests {
         assert_eq!(del, vec!["ufw allow 22/tcp".to_string(), "ufw allow 3306/tcp".to_string()]);
         let mut bad = cfg();
         bad.panel_from = vec!["1.2.3.4; rm -rf /".into()];
-        assert!(bad.validate(22).is_err());
+        assert!(bad.validate(&[22]).is_err());
         let mut bad = cfg();
         bad.extra[0].port = 22;
-        assert!(bad.validate(22).is_err());
+        assert!(bad.validate(&[22]).is_err());
         assert!(cidr("1.2.3.0/33").is_err());
         assert!(cidr("2001:db8::/32").is_ok());
         assert_eq!(ssh_port("# Port 1\nPort 2222\n"), 2222);

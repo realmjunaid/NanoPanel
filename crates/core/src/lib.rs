@@ -13,6 +13,7 @@ pub mod git;
 pub mod limits;
 pub mod protocol;
 pub mod redis;
+pub mod security;
 pub mod site;
 pub mod system;
 pub mod update;
