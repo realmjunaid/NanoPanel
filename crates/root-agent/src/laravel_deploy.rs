@@ -107,15 +107,26 @@ fn write_owned(host: &dyn Host, p: &Path, data: &[u8], uid: u32, gid: u32) -> R<
 }
 
 /// Give the tree to the site user and the web server group; folders get setgid
-/// so files PHP creates later keep the group.
-fn hand_over(host: &dyn Host, dir: &Path, uid: u32, web_gid: u32) -> R<()> {
+/// so files PHP creates later keep the group. Files get group read set here:
+/// the agent runs with umask 0077, so they were written 0600 and the web
+/// server answered 403 for CSS and JS (found on the real VPS). The caller sets
+/// .env back to 0600.
+pub(crate) fn hand_over(host: &dyn Host, dir: &Path, uid: u32, web_gid: u32) -> R<()> {
     apps::chown_tree(host, dir, uid, web_gid)?;
     fn setgid_dirs(dir: &Path) -> R<()> {
         fs::set_permissions(dir, fs::Permissions::from_mode(0o2750)).map_err(io("chmod"))?;
         for e in fs::read_dir(dir).map_err(io("read folder"))? {
             let e = e.map_err(io("read folder"))?;
-            if e.file_type().map_err(io("stat"))?.is_dir() {
+            let t = e.file_type().map_err(io("stat"))?;
+            if t.is_dir() {
                 setgid_dirs(&e.path())?;
+            } else if t.is_file() {
+                let mode = e.metadata().map_err(io("stat"))?.permissions().mode() & 0o777;
+                let exec = if mode & 0o100 != 0 { 0o010 } else { 0 };
+                let want = (mode | 0o640 | exec) & 0o750;
+                if want != mode {
+                    fs::set_permissions(e.path(), fs::Permissions::from_mode(want)).map_err(io("chmod"))?;
+                }
             }
         }
         Ok(())
@@ -461,6 +472,25 @@ pub fn refresh_config(host: &dyn Host, paths: &Paths, spec: &SiteSpec) -> String
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn hand_over_makes_files_readable_for_the_web_server() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("rel");
+        fs::create_dir_all(root.join("public/build")).unwrap();
+        for (f, m) in [("public/build/app.css", 0o600), ("artisan", 0o700), ("public/index.php", 0o666)] {
+            fs::write(root.join(f), "x").unwrap();
+            fs::set_permissions(root.join(f), fs::Permissions::from_mode(m)).unwrap();
+        }
+        hand_over(&crate::testing::FakeHost::default(), &root, 0, 0).unwrap();
+        let mode = |f: &str| fs::metadata(root.join(f)).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode("public/build/app.css"), 0o640);
+        assert_eq!(mode("artisan"), 0o750);
+        assert_eq!(mode("public/index.php"), 0o640);
+        assert_eq!(mode("public/build"), 0o2750);
+    }
+
     use super::*;
 
     fn env(pairs: &[(&str, &str)]) -> Vec<(String, String)> {

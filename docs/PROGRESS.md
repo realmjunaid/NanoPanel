@@ -437,6 +437,10 @@ still to do.
 - Security fix found while testing: a MariaDB import ran the dump through `mariadb` as root, so a dump line like `\! command` ran as root. Imports and restores now use `--sandbox`. PostgreSQL imports run as the unprivileged `nobody` user over 127.0.0.1 with the role's own login (password in a file only `nobody` can read) and in one transaction, so a failed import changes nothing. psql has no sandbox switch: only import dumps you trust.
 - Tests: db_api `postgres_databases_connect_to_projects` (real PostgreSQL), MariaDB shell-escape test, e2e phase19.
 
+## v0.3.5 (2026-12-13): Laravel deploys no longer break CSS and JS
+- Found on the real VPS after a GitHub deploy: every file of the new release was 0600, so OpenLiteSpeed (web server group) answered 403 for `public/build` CSS and JS and the site showed without its design. The root agent runs with umask 0077, which cut the 0640 the deploy asked for. The hand-over step now sets group read on every file itself (executables get group execute), whatever the umask; `.env` is put back to 0600 right after.
+- Test: `hand_over_makes_files_readable_for_the_web_server`.
+
 ## v0.3.4 (2026-12-13): Security page
 - Everything security is on the sidebar Security page now. It opens with a checklist score (firewall, fail2ban, SSH keys only, SSH off port 22, rate limits, Cloudflare real IP, WAF). The Firewall and Fail2ban cards moved here from the Server page.
 - Brute-force protection: failed tries, time window and ban length are settings; a never-ban list with "Add my IP"; optional week-long bans for repeat offenders (recidive); a banned-now list with Unban. New jails: `nanopanel-flood` (sites hammered past the rate limit) and `nanopanel-scan` (probes for `.env`, `.git`, `phpmyadmin` and so on), next to sshd (every SSH port), the panel and WordPress logins.
