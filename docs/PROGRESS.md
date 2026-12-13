@@ -437,6 +437,9 @@ still to do.
 - Security fix found while testing: a MariaDB import ran the dump through `mariadb` as root, so a dump line like `\! command` ran as root. Imports and restores now use `--sandbox`. PostgreSQL imports run as the unprivileged `nobody` user over 127.0.0.1 with the role's own login (password in a file only `nobody` can read) and in one transaction, so a failed import changes nothing. psql has no sandbox switch: only import dumps you trust.
 - Tests: db_api `postgres_databases_connect_to_projects` (real PostgreSQL), MariaDB shell-escape test, e2e phase19.
 
+## v0.3.1 (2026-12-13): Home bandwidth tile colour
+- The "Bandwidth this month" tile on Home was grey: it is a link to Monitoring, and the white tile background was set on the link's child instead of the cell. Now white like the other tiles, light grey on hover, focus ring for the keyboard.
+
 ## v0.3.0 (2026-12-13): bandwidth, folder cards, theme colours, MCP tested live
 - Bandwidth. Home: the Load tile became "Bandwidth this month" (used, quota bar if set, reset date). Monitoring: a bandwidth card next to the Load chart (month total, in/out, today, daily bars, port speed when the network card reports it) and "Bandwidth by project this month". Every project's Resources tab (sites, apps, bots, container projects) has a Bandwidth card with daily bars and a monthly limit (No limit, 10 GB to 5 TB, or custom), alerts at 80% and 100% on Telegram, and optionally pause when reached: the website answers with a 509 "Bandwidth limit reached" page, a bot or container project stops, until the next billing month or until the limit is raised (checked every sample).
 - The server's own quota: VPS providers do not expose it to the server (this VPS's virtio card reports no speed either), so the owner enters it (TB per month and the reset day) on Monitoring; without it the panel shows usage only.

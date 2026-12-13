@@ -67,7 +67,7 @@ export function HomePage({ me }: { me: Me }) {
             sub={`${formatBytes(s.mem_used)} of ${formatBytes(s.mem_total)}${s.swap_total ? ` · swap ${formatBytes(s.swap_used)}` : " · no swap"}`} />
           <StatCard color={METRIC.disk} icon={<HardDrive />} label="Disk" value={`${pct(s.disk_used, s.disk_total)}%`} percent={pct(s.disk_used, s.disk_total)}
             sub={`${formatBytes(s.disk_used)} of ${formatBytes(s.disk_total)}`} />
-          <Link to="/monitoring" className="contents" data-testid="stat-bandwidth">
+          <Link to="/monitoring" className="block min-w-0 transition-colors duration-150 hover:!bg-[var(--hover)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--accent)]" data-testid="stat-bandwidth">
             <StatCard color={METRIC.network} icon={<Activity />} label="Bandwidth this month" value={tr ? formatTraffic(used) : "…"}
               percent={tr && tr.plan.quota_gb ? Math.min(100, (used / (tr.plan.quota_gb * 1e9)) * 100) : undefined}
               sub={!tr ? "" : tr.plan.quota_gb ? `of ${formatQuota(tr.plan.quota_gb)} · resets ${resets}` : `in ${formatTraffic(tr.rx)} · out ${formatTraffic(tr.tx)} · resets ${resets}`} />
