@@ -204,3 +204,45 @@ async fn deploys_are_refused_for_static_and_wordpress_sites() {
     let r = handle(AgentCommand::Deploy { name: "plain".into(), upload: up, commit: None }, &agent).await;
     assert!(matches!(r, AgentResponse::Error { .. }), "{r:?}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn saving_the_env_refreshes_a_cached_laravel_config() {
+    use nanopanel_core::files::FileOp;
+    let (_d, agent, host) = setup();
+    sites::apply_site(agent.host.as_ref(), &agent.paths, &spec("conf")).unwrap();
+    let app = agent.paths.home_root.join("np_conf/app");
+    let put = |body: &str| {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static N: AtomicUsize = AtomicUsize::new(1);
+        let id = format!("{:064x}", N.fetch_add(1, Ordering::SeqCst) + 7_000_000 + std::process::id() as usize);
+        std::fs::write(agent.paths.uploads.join(format!("{id}.put")), body).unwrap();
+        id
+    };
+    let save = |path: &str, body: &str| {
+        let op = FileOp::Write { path: path.into(), upload: put(body) };
+        let a = agent.clone();
+        async move {
+            match handle(AgentCommand::Files { name: "conf".into(), op }, &a).await {
+                AgentResponse::Done { message } => message,
+                r => panic!("{r:?}"),
+            }
+        }
+    };
+    let cache_calls = || host.calls.lock().unwrap().iter().filter(|c| c.contains("artisan config:")).count();
+
+    // no cached config: nothing to refresh
+    assert_eq!(save("app/.env", "APP_ENV=production\n").await, "Saved.");
+    assert_eq!(cache_calls(), 0);
+
+    // cached config (after a deploy or `artisan optimize`): rebuilt from the new .env
+    std::fs::create_dir_all(app.join("bootstrap/cache")).unwrap();
+    std::fs::write(app.join("bootstrap/cache/config.php"), "<?php return [];").unwrap();
+    let msg = save("app/.env", "APP_ENV=production\nAPP_DEBUG=false\n").await;
+    assert!(msg.contains("refreshed"), "{msg}");
+    assert!(host.calls.lock().unwrap().iter().any(|c| c.ends_with("artisan config:cache")), "{:?}", host.calls.lock().unwrap());
+
+    // other files never trigger it
+    let before = cache_calls();
+    assert_eq!(save("app/routes.txt", "x").await, "Saved.");
+    assert_eq!(cache_calls(), before);
+}

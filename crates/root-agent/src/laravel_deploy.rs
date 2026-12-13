@@ -434,6 +434,31 @@ pub fn rollback(agent: &Arc<Agent>, spec: &SiteSpec, id: &str) -> R<String> {
     Ok(format!("Release {id} is live again. The database was not rolled back; restore its backup from Backups if needed."))
 }
 
+/// After the .env was saved: a cached config (from a deploy or `artisan
+/// optimize`) would keep the old values, so rebuild it. If the new .env does
+/// not load, drop the cache so Laravel reads the file directly.
+pub fn refresh_config(host: &dyn Host, paths: &Paths, spec: &SiteSpec) -> String {
+    let app = apps::home(paths, &spec.name).join("app");
+    if !matches!(fs::symlink_metadata(app.join("bootstrap/cache/config.php")), Ok(m) if m.is_file()) {
+        return "Saved.".into();
+    }
+    let Ok(php) = crate::wordpress::php_cli_pub(paths, spec) else {
+        return "Saved. Run `php artisan config:clear` so Laravel uses the new values.".into();
+    };
+    let run = |cmd: &str| {
+        let argv = vec![php.to_string_lossy().into_owned(), "artisan".into(), cmd.into()];
+        crate::wordpress::run_captured(host, paths, spec, argv, app.clone(), vec![], None)
+    };
+    match run("config:cache") {
+        Ok((true, _)) => "Saved. Laravel's cached settings were refreshed.".into(),
+        Ok((false, out)) | Err(out) => {
+            let _ = run("config:clear");
+            let why = out.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
+            format!("Saved, but Laravel could not load the new .env, so its settings cache was cleared: {why}")
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

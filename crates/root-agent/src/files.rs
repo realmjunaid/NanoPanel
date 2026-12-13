@@ -66,6 +66,11 @@ pub fn file_op(host: &dyn Host, paths: &Paths, name: &str, op: &FileOp) -> R<Fil
             if !o.ok {
                 return Err(fail(o));
             }
+            if let FileOp::Write { path, .. } = op {
+                if spec.kind == nanopanel_core::site::SiteKind::Laravel && path.trim_matches('/') == "app/.env" {
+                    return Ok(FileResult::Done(crate::laravel_deploy::refresh_config(host, paths, &spec)));
+                }
+            }
             Ok(FileResult::Done("Saved.".into()))
         }
         FileOp::Download { .. } => {

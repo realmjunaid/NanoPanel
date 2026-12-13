@@ -73,6 +73,13 @@ test("laravel: zip deploy keeps .env, restore, refuses non-Laravel code", async 
   await page.getByRole("tab", { name: "Environment" }).click();
   await expect(page.getByLabel("File content")).toHaveValue(/APP_KEY=base64:e2e/);
 
+  // with Laravel's settings cached (as after a deploy), saving the .env refreshes the cache
+  mkdirSync(`${SYS}/home/np_store/app/bootstrap/cache`, { recursive: true });
+  writeFileSync(`${SYS}/home/np_store/app/bootstrap/cache/config.php`, "<?php return [];");
+  await page.getByLabel("File content").fill("APP_KEY=base64:e2e\nDB_CONNECTION=sqlite\nAPP_DEBUG=false\n");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByText("cached settings were refreshed")).toBeVisible();
+
   // a zip that is not Laravel fails and the live code stays
   await page.getByRole("tab", { name: "Deploy" }).click();
   await page.getByTestId("zip-input").setInputFiles(makeZip("notlara.zip", { "index.html": "hi" }));

@@ -26,8 +26,9 @@ function Editor({ site, path, onClose }: { site: string; path: string; onClose: 
   const cur = text ?? q.data?.text ?? "";
   const dirty = text !== null && text !== q.data?.text;
   const save = useMutation({
-    mutationFn: () => upload(`/sites/${site}/files/upload?path=${enc(path)}`, new Blob([cur], { type: "text/plain" }), undefined, "application/octet-stream"),
-    onSuccess: () => { q.refetch().then(() => setText(null)); toast("ok", "Saved."); },
+    mutationFn: () => upload<{ message?: string }>(`/sites/${site}/files/upload?path=${enc(path)}`, new Blob([cur], { type: "text/plain" }), undefined, "application/octet-stream"),
+    // the agent may add a note, e.g. that Laravel's cached settings were refreshed
+    onSuccess: (r) => { q.refetch().then(() => setText(null)); toast("ok", r?.message || "Saved."); },
   });
   const [askClose, setAskClose] = useState(false);
   const close = () => (dirty ? setAskClose(true) : onClose());

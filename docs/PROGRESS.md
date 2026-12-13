@@ -437,6 +437,11 @@ still to do.
 - Security fix found while testing: a MariaDB import ran the dump through `mariadb` as root, so a dump line like `\! command` ran as root. Imports and restores now use `--sandbox`. PostgreSQL imports run as the unprivileged `nobody` user over 127.0.0.1 with the role's own login (password in a file only `nobody` can read) and in one transaction, so a failed import changes nothing. psql has no sandbox switch: only import dumps you trust.
 - Tests: db_api `postgres_databases_connect_to_projects` (real PostgreSQL), MariaDB shell-escape test, e2e phase19.
 
+## v0.3.3 (2026-12-13): saving a Laravel .env takes effect right away
+- After a deploy (or `artisan optimize`) Laravel reads its settings from `bootstrap/cache/config.php`, so a changed `.env` had no effect. Saving `app/.env` in the panel (Environment tab or the file editor) now runs `artisan config:cache` as the site user when a cache exists; if the new .env does not load, the cache is cleared so Laravel reads the file directly, and the save message says why. No cache: nothing runs. The editor shows the agent's message.
+- Found on the owner VPS: the first Laravel site's `.env` had `APP_NAME` with spaces and no quotes, so Laravel could not read it at all (500 on every page).
+- Tests: `saving_the_env_refreshes_a_cached_laravel_config`; Playwright `phase23` saves the .env with a cached config.
+
 ## v0.3.2 (2026-12-13): Laravel deploys from GitHub or a zip; the panel's .env is kept
 - Laravel sites get a Deploy tab, like Node.js and Python apps: connect a GitHub repo and branch (private repos through the GitHub connection in Settings) or upload a .zip. Uploading single files in the Files tab still works.
 - Steps: Unpack (into `releases/<id>`, next to the live `app/`), Runtime (the site's lsphp; Composer 2.11.4 is downloaded once and checked against its SHA-256), Install (`composer install --no-dev --optimize-autoloader` as the site user), Backup (the MariaDB database named in `.env` is dumped to Backups first; only panel databases are accepted), Migrate (`artisan migrate --force`), Switch (live `storage/` moves to the new code, `app` becomes `releases/<old id>`, the new tree becomes `app`), Optimize (`artisan optimize`, OpenLiteSpeed reload). If any step before Switch fails, the live site is untouched and the half-built folder is removed.
