@@ -470,6 +470,53 @@ pub fn refresh_config(host: &dyn Host, paths: &Paths, spec: &SiteSpec) -> String
     }
 }
 
+fn last_line(out: &str) -> String {
+    out.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string()
+}
+
+/// "Clear cache & reload" on the project page, for Laravel and WordPress.
+pub fn clear_cache_site(host: &dyn Host, paths: &Paths, name: &str) -> R<String> {
+    nanopanel_core::site::site_name(name).map_err(|e| e.to_string())?;
+    let spec = sites::load_specs(paths).into_iter().find(|s| s.name == name).ok_or("project not found")?;
+    match spec.kind {
+        nanopanel_core::site::SiteKind::Laravel => clear_cache(host, paths, &spec),
+        nanopanel_core::site::SiteKind::Wordpress => crate::wordpress::clear_cache(host, paths, &spec),
+        _ => Err("Clear cache & reload is for Laravel and WordPress projects.".into()),
+    }
+}
+
+/// Laravel: drop every cache (config, routes, views, events, app cache),
+/// build them again like a deploy does, then reload OpenLiteSpeed so OPcache
+/// forgets PHP files edited by hand.
+pub fn clear_cache(host: &dyn Host, paths: &Paths, spec: &SiteSpec) -> R<String> {
+    let app = apps::home(paths, &spec.name).join("app");
+    if !app.join("artisan").is_file() {
+        return Err("There is no Laravel app here yet. Deploy it first.".into());
+    }
+    let php = crate::wordpress::php_cli_pub(paths, spec)?;
+    let run = |cmd: &str| {
+        let argv = vec![php.to_string_lossy().into_owned(), "artisan".into(), cmd.into(), "--no-interaction".into()];
+        crate::wordpress::run_captured(host, paths, spec, argv, app.clone(), vec![], None)
+    };
+    match run("optimize:clear") {
+        Ok((true, _)) => {}
+        Ok((false, out)) | Err(out) => return Err(format!("php artisan optimize:clear failed: {}", last_line(&out))),
+    }
+    let warn = match run("optimize") {
+        Ok((true, _)) => None,
+        Ok((false, out)) | Err(out) => {
+            // a half-built cache is worse than none
+            let _ = run("optimize:clear");
+            Some(last_line(&out))
+        }
+    };
+    sites::restart_ols(host, paths)?;
+    Ok(match warn {
+        None => "Laravel's caches were cleared and built again, and PHP was reloaded.".into(),
+        Some(w) => format!("Caches cleared and PHP reloaded. Building the caches again failed, so the site runs without them: {w}"),
+    })
+}
+
 #[cfg(test)]
 mod tests {
 

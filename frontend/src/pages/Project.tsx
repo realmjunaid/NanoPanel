@@ -14,7 +14,7 @@ import { CronTab, EnvFileTab, FilesTab, LogsTab, type LogSel } from "./Files";
 import { type BackupTarget, SiteBackupSchedule, SiteRemoteBackups, UploadBackupButton } from "./Backups";
 import { DatabaseTab, WordPressTab } from "./Databases";
 import { AppAdminTab } from "./AppAdmin";
-import { CopyCard, RedisCard, StagingBanner } from "./ProjectExtras";
+import { ClearCacheCard, CopyCard, RedisCard, StagingBanner } from "./ProjectExtras";
 
 const Resources = lazy(() => import("./Resources").then((m) => ({ default: m.Resources })));
 
@@ -366,6 +366,7 @@ export function ProjectPage({ name }: { name: string }) {
       <StagingBanner site={site} />
       <Tabs className="mb-6" items={tabsFor(site)} value={tab} onChange={setTab} />
       {tab === "Overview" && (site.app ? <AppOverview site={site} onDeploy={goDeploy} /> : <Overview site={site} />)}
+      {tab === "Overview" && (site.kind === "laravel" || site.kind === "wordpress") && <div className="mt-6"><ClearCacheCard site={site} /></div>}
       {tab === "Deploy" && (site.app || site.kind === "laravel") && <Deploy site={site} />}
       {tab === "Environment" && (site.app ? <Environment site={site} /> : <EnvFileTab site={site} />)}
       {tab === "Files" && <FilesTab site={site} />}

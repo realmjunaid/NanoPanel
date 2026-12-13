@@ -2,12 +2,32 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { Copy, GitBranch, Upload } from "lucide-react";
+import { Copy, GitBranch, RotateCw, Upload } from "lucide-react";
 import { api, type Site, type SiteRedis, type RedisStatus } from "../lib/api";
 import { Badge, Button, Card, CardTitle, ConfirmDialog, ErrorBox, Field, Input, useToast } from "../components/ui";
 import { Logo } from "../components/KindIcon";
 
 const canCopy = (s: Site) => s.kind === "static" || s.kind === "wordpress" || s.kind === "laravel";
+
+/** Laravel/WordPress: clear the app's caches and reload PHP (OPcache). */
+export function ClearCacheCard({ site }: { site: Site }) {
+  const toast = useToast();
+  const m = useMutation({
+    mutationFn: () => api.post<{ message: string }>(`/sites/${site.name}/clear-cache`),
+    onSuccess: (r) => toast("ok", r.message),
+  });
+  const what = site.kind === "laravel"
+    ? "Clears Laravel's config, route, view and app caches and builds them again, then reloads PHP."
+    : "Flushes the WordPress object cache (Redis too) and the LiteSpeed Cache pages, then reloads PHP.";
+  return (
+    <Card data-testid="clear-cache">
+      <CardTitle icon={<RotateCw className="size-4" />}>Clear cache &amp; reload</CardTitle>
+      <p className="mb-3 text-sm text-[var(--muted)]">{what} Use it when a change does not show up, for example after editing a PHP file in Files. Other sites keep running.</p>
+      {m.error && <div className="mb-3"><ErrorBox error={m.error} /></div>}
+      <Button variant="secondary" loading={m.isPending} onClick={() => m.mutate()}><RotateCw className="size-4" />Clear cache &amp; reload</Button>
+    </Card>
+  );
+}
 
 export function RedisCard({ site }: { site: Site }) {
   const qc = useQueryClient();

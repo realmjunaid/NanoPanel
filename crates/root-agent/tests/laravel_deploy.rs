@@ -246,3 +246,40 @@ async fn saving_the_env_refreshes_a_cached_laravel_config() {
     assert_eq!(save("app/routes.txt", "x").await, "Saved.");
     assert_eq!(cache_calls(), before);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn clear_cache_rebuilds_laravel_caches_and_reloads_php() {
+    let (_d, agent, host) = setup();
+    sites::apply_site(agent.host.as_ref(), &agent.paths, &spec("ccache")).unwrap();
+    let clear = |name: &str| {
+        let a = agent.clone();
+        let name = name.to_string();
+        async move { handle(AgentCommand::ClearCache { name }, &a).await }
+    };
+    // nothing deployed yet
+    match clear("ccache").await {
+        AgentResponse::Error { message } => assert!(message.contains("Deploy it first"), "{message}"),
+        r => panic!("{r:?}"),
+    }
+    let app = agent.paths.home_root.join("np_ccache/app");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(app.join("artisan"), "<?php").unwrap();
+    match clear("ccache").await {
+        AgentResponse::Done { message } => assert!(message.contains("cleared and built again"), "{message}"),
+        r => panic!("{r:?}"),
+    }
+    let calls = host.calls.lock().unwrap().clone();
+    let clear_at = calls.iter().position(|c| c.ends_with("artisan optimize:clear --no-interaction")).expect("optimize:clear");
+    let build_at = calls.iter().position(|c| c.ends_with("artisan optimize --no-interaction")).expect("optimize");
+    assert!(clear_at < build_at);
+    assert!(calls[build_at..].iter().any(|c| c.starts_with("Systemctl reload")), "{calls:?}");
+
+    // other kinds, bad and unknown names are refused
+    let mut s = spec("plain");
+    s.kind = SiteKind::Static;
+    s.php = None;
+    sites::apply_site(agent.host.as_ref(), &agent.paths, &s).unwrap();
+    for name in ["plain", "nosuch", "../etc"] {
+        assert!(matches!(clear(name).await, AgentResponse::Error { .. }), "{name}");
+    }
+}

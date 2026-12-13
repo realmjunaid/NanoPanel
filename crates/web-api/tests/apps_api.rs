@@ -675,3 +675,24 @@ async fn github_app_connects_like_dokploy() {
     let (s, _) = t.call("DELETE", "/api/sites/ghapp2", Some(json!({"confirm": "ghapp2"}))).await;
     assert_eq!(s, StatusCode::OK);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn clear_cache_for_laravel_and_wordpress_only() {
+    let t = T::build_with(|_| {}, None, true).await;
+    let (s, v) = t.call("POST", "/api/sites", Some(json!({"name": "larc", "kind": "laravel", "domain": "larc.example.com", "php": "8.3"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    std::fs::write(t.paths.home_root.join("np_larc/app/artisan"), "<?php").unwrap();
+    let (s, v) = t.call("POST", "/api/sites/larc/clear-cache", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(v["message"].as_str().unwrap().contains("cleared"), "{v}");
+
+    let (s, v) = t.call("POST", "/api/sites", Some(json!({"name": "plainc", "kind": "static", "domain": "plainc.example.com"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, _) = t.call("POST", "/api/sites/plainc/clear-cache", None).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = t.call("POST", "/api/sites/nosuch/clear-cache", None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    let (_, v) = t.call("GET", "/api/audit", None).await;
+    assert!(v.to_string().contains("site.clear_cache"));
+}

@@ -93,6 +93,27 @@ fn wp(host: &dyn Host, paths: &Paths, spec: &SiteSpec, args: &[&str], stdin: Opt
     run_captured(host, paths, spec, argv, docroot, env, stdin)
 }
 
+/// "Clear cache & reload": WordPress's object cache (Redis too), the
+/// LiteSpeed Cache plugin's pages when it is active, then reload OpenLiteSpeed
+/// so OPcache forgets PHP files changed by hand or by an update.
+pub fn clear_cache(host: &dyn Host, paths: &Paths, spec: &SiteSpec) -> R<String> {
+    let last = |out: &str| out.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string();
+    let mut done = vec!["object cache flushed"];
+    match wp(host, paths, spec, &["cache", "flush"], None) {
+        Ok((true, _)) => {}
+        Ok((false, out)) | Err(out) => return Err(format!("wp cache flush failed: {}", last(&out))),
+    }
+    if matches!(wp(host, paths, spec, &["plugin", "is-active", "litespeed-cache"], None), Ok((true, _))) {
+        match wp(host, paths, spec, &["litespeed-purge", "all"], None) {
+            Ok((true, _)) => done.push("LiteSpeed Cache pages purged"),
+            _ => done.push("LiteSpeed Cache could not be purged"),
+        }
+    }
+    sites::restart_ols(host, paths)?;
+    done.push("PHP reloaded");
+    Ok(format!("Done: {}.", done.join(", ")))
+}
+
 /// Run a program as the site user (memory/CPU capped, 10 minutes max) and
 /// return (ok, the last 32 KB of its output). The output file lives in a
 /// root-only folder, never in the site user's folders.

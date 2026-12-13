@@ -87,6 +87,12 @@ test("laravel: zip deploy keeps .env, restore, refuses non-Laravel code", async 
   await expect(page.getByTestId("deploy-log")).toContainText("no `artisan` file", { timeout: 60_000 });
   await expect(page.getByText("The previous version keeps running.")).toBeVisible();
 
+  // clear cache & reload on the Overview tab
+  await page.getByRole("tab", { name: "Overview" }).click();
+  await page.getByTestId("clear-cache").getByRole("button", { name: "Clear cache & reload" }).click();
+  await expect(page.getByText("Laravel's caches were cleared and built again, and PHP was reloaded.")).toBeVisible({ timeout: 60_000 });
+  await page.getByRole("tab", { name: "Deploy" }).click();
+
   // restore the code from before the first deploy
   await releases.locator("li").filter({ hasText: "Code before the first deploy" }).getByRole("button", { name: "Restore" }).click();
   await expect(page.getByRole("dialog")).toContainText("the database is not rolled back");

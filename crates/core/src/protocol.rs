@@ -191,6 +191,9 @@ pub enum AgentCommand {
     ListReleases { name: String },
     /// Switch back to an earlier good release.
     Rollback { name: String, release: String },
+    /// Laravel/WordPress: clear the app's caches and reload OpenLiteSpeed so
+    /// PHP drops old code (OPcache).
+    ClearCache { name: String },
     /// Delete a kept release that is not live (its files and log, for good).
     DeleteRelease { name: String, release: String },
     AppControl { name: String, action: AppAction },
@@ -470,6 +473,7 @@ impl AgentCommand {
             | AgentCommand::PanelCertStatus => 15,
             AgentCommand::DeployStatus { .. } | AgentCommand::ListReleases { .. } | AgentCommand::AppStatus { .. }
             | AgentCommand::AppLogs { .. } | AgentCommand::GetEnv { .. } | AgentCommand::Deploy { .. } => 30,
+            AgentCommand::ClearCache { .. } => 900,
             AgentCommand::AppControl { .. } | AgentCommand::SetEnv { .. } | AgentCommand::Rollback { .. } | AgentCommand::DeleteRelease { .. } => 180,
             AgentCommand::ResourceUsage { .. } | AgentCommand::MetricsSample => 120,
             AgentCommand::DbServerStatus | AgentCommand::ListDatabases { .. } | AgentCommand::DbTables { .. } | AgentCommand::PgServerStatus | AgentCommand::PgList | AgentCommand::PgTables { .. } => 30,

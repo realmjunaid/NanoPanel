@@ -159,6 +159,22 @@ pub async fn rollback(State(st): State<AppState>, user: AuthUser, Path((name, re
     Ok(Json(serde_json::json!({ "ok": true, "message": message })))
 }
 
+/// "Clear cache & reload" on a Laravel or WordPress project.
+pub async fn clear_cache(State(st): State<AppState>, user: AuthUser, Path(name): Path<String>) -> ApiResult<Json<serde_json::Value>> {
+    let (_, v) = sites::load_pub(&st, &name).await?;
+    if v.kind != SiteKind::Laravel && v.kind != SiteKind::Wordpress {
+        return Err(ApiError::bad_request("Clear cache & reload is for Laravel and WordPress projects."));
+    }
+    let r = call_api(&st.cfg.agent_socket, &AgentCommand::ClearCache { name: name.clone() }).await;
+    let why = r.as_ref().err().map(|e| e.message.clone()).unwrap_or_default();
+    audit::record(&st.db, Entry { actor: &user.username, action: "site.clear_cache", target: &name, ip: &user.ip, ok: r.is_ok(), detail: &why }).await;
+    let message = match r? {
+        AgentResponse::Done { message } => message,
+        _ => return Err(unexpected()),
+    };
+    Ok(Json(serde_json::json!({ "ok": true, "message": message })))
+}
+
 pub async fn delete_release(State(st): State<AppState>, user: AuthUser, Path((name, release)): Path<(String, String)>) -> ApiResult<Json<serde_json::Value>> {
     deploy_site(&st, &name).await?;
     let r = call_api(&st.cfg.agent_socket, &AgentCommand::DeleteRelease { name: name.clone(), release: release.clone() }).await;

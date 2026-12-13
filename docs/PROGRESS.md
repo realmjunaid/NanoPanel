@@ -437,6 +437,12 @@ still to do.
 - Security fix found while testing: a MariaDB import ran the dump through `mariadb` as root, so a dump line like `\! command` ran as root. Imports and restores now use `--sandbox`. PostgreSQL imports run as the unprivileged `nobody` user over 127.0.0.1 with the role's own login (password in a file only `nobody` can read) and in one transaction, so a failed import changes nothing. psql has no sandbox switch: only import dumps you trust.
 - Tests: db_api `postgres_databases_connect_to_projects` (real PostgreSQL), MariaDB shell-escape test, e2e phase19.
 
+## v0.3.6 (2026-12-13): Clear cache & reload
+- Laravel and WordPress projects have a "Clear cache & reload" card on the Overview tab, for a change that does not show up (a PHP file edited in Files, an update, a setting).
+- Laravel: `php artisan optimize:clear`, then `optimize` again like a deploy (if that fails the caches stay cleared and the message says why), then a graceful OpenLiteSpeed reload so OPcache drops old code.
+- WordPress: `wp cache flush` (Redis object cache too), `wp litespeed-purge all` when the LiteSpeed Cache plugin is active, then the same reload. Other sites keep running.
+- Audit: `site.clear_cache`. Tests: `clear_cache_rebuilds_laravel_caches_and_reloads_php` (agent), `clear_cache_for_laravel_and_wordpress_only` (API: other kinds 400, unknown 404), Playwright phase23 presses the button.
+
 ## v0.3.5 (2026-12-13): Laravel deploys no longer break CSS and JS
 - Found on the real VPS after a GitHub deploy: every file of the new release was 0600, so OpenLiteSpeed (web server group) answered 403 for `public/build` CSS and JS and the site showed without its design. The root agent runs with umask 0077, which cut the 0640 the deploy asked for. The hand-over step now sets group read on every file itself (executables get group execute), whatever the umask; `.env` is put back to 0600 right after.
 - Test: `hand_over_makes_files_readable_for_the_web_server`.
