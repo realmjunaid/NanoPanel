@@ -18,6 +18,7 @@ import { LoginPage, SetupPage } from "./pages/Auth";
 import { HomePage } from "./pages/Home";
 import { SecurityPage } from "./pages/Security";
 import { SettingsPage } from "./pages/Settings";
+import { AiAccessPage } from "./pages/AiAccess";
 import { ProjectsPage } from "./pages/Projects";
 import { NewProjectPage } from "./pages/NewProject";
 import { ProjectPage } from "./pages/Project";
@@ -106,6 +107,7 @@ const routes = [
   createRoute({ getParentRoute: () => appRoute, path: "/services", component: ServicesPage }),
   createRoute({ getParentRoute: () => appRoute, path: "/security", component: SecurityPage }),
   createRoute({ getParentRoute: () => appRoute, path: "/settings", component: () => <MePage page={SettingsPage} /> }),
+  createRoute({ getParentRoute: () => appRoute, path: "/ai-access", component: AiAccessPage }),
 ];
 const router = createRouter({
   defaultViewTransition: true,

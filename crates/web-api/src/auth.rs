@@ -187,6 +187,22 @@ impl FromRequestParts<AppState> for AuthUser {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, st: &AppState) -> Result<Self, Self::Rejection> {
+        // An internal request made by the MCP endpoint for an AI key. Only
+        // code in this process can add this extension; HTTP clients cannot.
+        if let Some(c) = parts.extensions.get::<crate::ai_keys::McpCaller>() {
+            use crate::ai_keys::Scope;
+            // second line of defense behind the per-tool scope check
+            let m = &parts.method;
+            let allowed = match c.scope {
+                Scope::Read => *m == axum::http::Method::GET,
+                Scope::Operate => *m != axum::http::Method::DELETE,
+                Scope::Full => true,
+            };
+            if !allowed {
+                return Err(ApiError::forbidden("This AI key's scope does not allow this action."));
+            }
+            return Ok(AuthUser { user_id: c.user_id, username: c.actor(), session_id: format!("mcp:{}", c.key_id), ip: c.ip.clone() });
+        }
         let token = cookie_value(&parts.headers, SESSION_COOKIE).ok_or_else(ApiError::unauthorized)?;
         if token.len() != 64 || !token.chars().all(|c| c.is_ascii_hexdigit()) {
             return Err(ApiError::unauthorized());
