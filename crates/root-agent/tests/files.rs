@@ -137,6 +137,21 @@ async fn file_manager_stays_inside_the_home() {
     assert!(home.join("symout/real.txt").is_file());
     assert!(std::fs::symlink_metadata(home.join("symout/link")).is_err());
 
+    // a .env set in the panel survives unzipping code that brings its own
+    std::fs::create_dir_all(home.join("site")).unwrap();
+    std::fs::write(home.join("site/.env"), "APP_KEY=from-the-panel\n").unwrap();
+    let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (n, b) in [(".env", "APP_KEY=from-the-zip\n"), ("index.php", "<?php"), ("config/.env", "nested")] {
+        z.start_file(n, zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(b.as_bytes()).unwrap();
+    }
+    std::fs::write(home.join("code.zip"), z.finish().unwrap().into_inner()).unwrap();
+    ok(op(&a, FileOp::Unzip { path: "code.zip".into(), dest: "site".into() }).await);
+    assert_eq!(std::fs::read_to_string(home.join("site/.env")).unwrap(), "APP_KEY=from-the-panel\n");
+    assert!(home.join("site/index.php").is_file());
+    // a .env that is not there yet is unpacked as usual
+    assert_eq!(std::fs::read_to_string(home.join("site/config/.env")).unwrap(), "nested");
+
     // binary or big files are not opened in the editor
     std::fs::write(home.join("bin.dat"), [0u8, 159, 146, 150]).unwrap();
     assert!(err(op(&a, FileOp::Read { path: "bin.dat".into() }).await).contains("not a text file"));

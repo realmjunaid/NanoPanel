@@ -40,8 +40,12 @@ impl T {
     }
 
     async fn build(f: impl FnOnce(&mut Config), github: Option<String>) -> T {
+        T::build_with(f, github, false).await
+    }
+
+    async fn build_with(f: impl FnOnce(&mut Config), github: Option<String>, ols: bool) -> T {
         let dir = tempfile::tempdir().unwrap();
-        let paths = temp_paths(&dir.path().join("sys"), false);
+        let paths = temp_paths(&dir.path().join("sys"), ols);
         link_system_node(&paths);
         let mut cfg = Config::for_tests(dir.path().join("data"));
         cfg.uploads_dir = Some(paths.uploads.clone());
@@ -51,7 +55,7 @@ impl T {
             Some(u) => st.with_github_api(u),
             None => st,
         };
-        let host = Arc::new(FakeHost::with_paths(false, &paths));
+        let host = Arc::new(FakeHost::with_paths(ols, &paths));
         let me = unsafe { libc::getuid() };
         let acfg = nanopanel_root_agent::AgentConfig { socket: st.cfg.agent_socket.clone(), allowed_uids: vec![me], socket_gid: None };
         let l = nanopanel_root_agent::bind(&acfg).unwrap();
@@ -425,6 +429,67 @@ async fn github_deploys() {
     assert_eq!(v["connected"], false);
     let (s, v) = t.call("DELETE", "/api/sites/ghapp", Some(json!({"confirm": "ghapp"}))).await;
     assert_eq!(s, StatusCode::OK, "{v}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn laravel_github_and_zip_deploys() {
+    let gh = fake_github(zip(&[
+        ("octocat-app-2222222/artisan", "<?php"),
+        ("octocat-app-2222222/composer.json", "{}"),
+        ("octocat-app-2222222/public/index.php", "from github"),
+    ]))
+    .await;
+    let t = T::build_with(|_| {}, Some(gh), true).await;
+    // Composer counts as installed (no network in tests)
+    let c = nanopanel_root_agent::laravel_deploy::composer_path(&t.paths);
+    std::fs::create_dir_all(c.parent().unwrap()).unwrap();
+    std::fs::write(&c, "<?php").unwrap();
+    let (s, v) = t.call("POST", "/api/sites", Some(json!({"name": "lara", "kind": "laravel", "domain": "lara.example.com", "php": "8.3"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let app = t.paths.home_root.join("np_lara/app");
+    std::fs::write(app.join(".env"), "APP_KEY=base64:x\nDB_CONNECTION=sqlite\n").unwrap();
+    std::fs::write(app.join("public/index.php"), "manual upload").unwrap();
+
+    let (s, v) = t.call("PUT", "/api/settings/github", Some(json!({"token": "github_pat_TESTTOKEN0123456789"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = t.call("PUT", "/api/sites/lara/git", Some(json!({"repo": "octocat/app", "branch": "main"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = t.call("POST", "/api/sites/lara/git/deploy", Some(json!({}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    let t0 = Instant::now();
+    let v = loop {
+        let (_, v) = t.call("GET", &format!("/api/sites/lara/deploys/{id}"), None).await;
+        if v["release"]["state"] != "running" {
+            break v;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(60));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    assert_eq!(v["release"]["state"], "ok", "{}", v["log"]);
+    assert_eq!(v["release"]["commit"]["sha"], "2222222222222222222222222222222222222222");
+    assert_eq!(std::fs::read_to_string(app.join("public/index.php")).unwrap(), "from github");
+    let (_, v) = t.call("GET", "/api/sites/lara/releases", None).await;
+    assert_eq!(v.as_array().unwrap().len(), 2, "the code before the first deploy is kept: {v}");
+    let old = v.as_array().unwrap().iter().find(|r| r["live"] == false).unwrap()["id"].as_str().unwrap().to_string();
+
+    // a zip upload goes through the same steps; a zip that is not Laravel fails safely
+    let v = t.deploy("lara", zip(&[("x/index.php", "nope")])).await;
+    assert_eq!(v["release"]["state"], "failed", "{}", v["log"]);
+    assert_eq!(std::fs::read_to_string(app.join("public/index.php")).unwrap(), "from github");
+
+    // restore the code from before the first deploy
+    let (s, v) = t.call("POST", &format!("/api/sites/lara/releases/{old}/rollback"), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(std::fs::read_to_string(app.join("public/index.php")).unwrap(), "manual upload");
+
+    // static sites have no deploys
+    let (s, v) = t.call("POST", "/api/sites", Some(json!({"name": "flat", "kind": "static", "domain": "flat.example.com"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, _) = t.call("PUT", "/api/sites/flat/git", Some(json!({"repo": "octocat/app", "branch": "main"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = t.call("GET", "/api/sites/flat/releases", None).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
 }
 
 /// A throwaway RSA key (PKCS#1 PEM) and its public half (DER), made with openssl.

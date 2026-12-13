@@ -99,15 +99,17 @@ export function AppOverview({ site, onDeploy }: { site: Site; onDeploy: () => vo
 }
 
 const STEPS = ["Unpack", "Runtime", "Install", "Build", "Start", "Health check", "Switch traffic"];
+/** Laravel: composer, a database backup and migrations, then the folder swap. */
+const LARAVEL_STEPS = ["Unpack", "Runtime", "Install", "Backup", "Migrate", "Switch", "Optimize"];
 
 function stepStates(p: DeployProgress | undefined, site: Site) {
-  const app = site.app!;
+  const app = site.app;
   const skip = new Set<string>();
-  if (!app.install_cmd) skip.add("Install");
-  if (!app.build_cmd) skip.add("Build");
+  if (app && !app.install_cmd) skip.add("Install");
+  if (app && !app.build_cmd) skip.add("Build");
   const seen = (p?.log ?? "").split("\n").filter((l) => l.startsWith("==> ")).map((l) => l.slice(4));
   const reached = (s: string) => seen.some((x) => x.startsWith(s));
-  const steps = STEPS.filter((s) => !skip.has(s));
+  const steps = (app ? STEPS : LARAVEL_STEPS).filter((s) => !skip.has(s));
   const lastIdx = Math.max(-1, ...steps.map((s, i) => (reached(s) ? i : -1)));
   return steps.map((s, i) => {
     let st: "done" | "run" | "fail" | "todo" = "todo";
@@ -185,10 +187,18 @@ export function Deploy({ site }: { site: Site }) {
       <GithubDeploy site={site} running={!!running} onStarted={(r) => { setCurrent(r.id); refresh(); }} />
       <Card>
         <CardTitle icon={<Upload className="size-4" />}>Upload and deploy</CardTitle>
-        <p className="mb-4 text-sm text-[var(--muted)]">
-          Upload your project as a .zip (max 500 MB, without node_modules or .venv). The panel installs, builds and starts it in a second slot,
-          checks it, then switches traffic. If anything fails, the running version stays.
-        </p>
+        {site.kind === "laravel" ? (
+          <p className="mb-4 text-sm text-[var(--muted)]" data-testid="laravel-deploy-help">
+            Upload your Laravel project as a .zip (max 500 MB, vendor/ and node_modules/ not needed). The panel unpacks it next to the live site, keeps your
+            .env and storage/ (uploads), runs composer install, backs up the database, runs migrations, then switches to the new code.
+            If anything fails, the live site stays as it is. You can still change single files in the Files tab.
+          </p>
+        ) : (
+          <p className="mb-4 text-sm text-[var(--muted)]">
+            Upload your project as a .zip (max 500 MB, without node_modules or .venv). The panel installs, builds and starts it in a second slot,
+            checks it, then switches traffic. If anything fails, the running version stays.
+          </p>
+        )}
         <form className="flex flex-wrap items-center gap-3" onSubmit={(e) => { e.preventDefault(); if (file) send.mutate(); }}>
           <input type="file" accept=".zip,application/zip" aria-label="Project zip" data-testid="zip-input"
             onChange={(e) => setFile(e.target.files?.[0] ?? null)}
@@ -229,10 +239,16 @@ export function Deploy({ site }: { site: Site }) {
             ))}
           </ul>
         )}
-        <p className="mt-3 text-xs text-[var(--muted)]">The last 5 good releases are kept so you can restore one; older ones are deleted automatically. Deleting a release removes only its code, never data/, .env or the database.</p>
+        <p className="mt-3 text-xs text-[var(--muted)]">
+          {site.kind === "laravel"
+            ? "The last 5 good releases are kept so you can restore one; older ones are deleted automatically. Restore and delete change only the code: .env, storage/ and the database stay as they are (each deploy backs the database up first, see Backups)."
+            : "The last 5 good releases are kept so you can restore one; older ones are deleted automatically. Deleting a release removes only its code, never data/, .env or the database."}
+        </p>
       </Card>
       <ConfirmDialog open={!!rollingTo} onClose={() => setRollingTo(null)} title="Restore release"
-        text={`Start release ${rollingTo?.id ?? ""} and switch ${site.kind === "bot" ? "the bot" : "traffic"} to it. Environment variables stay as they are now.`}
+        text={site.kind === "laravel"
+          ? `Put the code of release ${rollingTo?.id ?? ""} live again. .env and storage/ stay as they are now; the database is not rolled back.`
+          : `Start release ${rollingTo?.id ?? ""} and switch ${site.kind === "bot" ? "the bot" : "traffic"} to it. Environment variables stay as they are now.`}
         word={site.name} action="Restore" onConfirm={() => rollingTo && rollback.mutate(rollingTo)} loading={rollback.isPending} error={rollback.error} />
       <ConfirmDialog open={!!deleting} onClose={() => setDeleting(null)} title="Delete release"
         text={`Release ${deleting?.id ?? ""} and its deploy log are removed from the server for good; it can no longer be restored. Your data/ folder, .env and database are not touched.`}

@@ -24,7 +24,8 @@ function tabsFor(site: Site): Tab[] {
   if (isApp(site.kind)) return ["Overview", "Deploy", "Admin", "Environment", "Logs", "Files", "Cron", "Domains", "Database", "Resources", "Backups", "Settings"];
   if (site.kind === "wordpress") return ["Overview", "WordPress", "Files", "Logs", "Cron", "Domains", "Database", "Resources", "Backups", "Settings"];
   if (site.kind === "static") return ["Overview", "Files", "Logs", "Domains", "Resources", "Backups", "Settings"];
-  return ["Overview", "Admin", "Files", "Environment", "Logs", "Cron", "Domains", "Database", "Resources", "Backups", "Settings"];
+  // Laravel: deploy from GitHub or a zip, or upload files by hand
+  return ["Overview", "Deploy", "Admin", "Files", "Environment", "Logs", "Cron", "Domains", "Database", "Resources", "Backups", "Settings"];
 }
 
 function Dns({ site }: { site: Site }) {
@@ -365,7 +366,7 @@ export function ProjectPage({ name }: { name: string }) {
       <StagingBanner site={site} />
       <Tabs className="mb-6" items={tabsFor(site)} value={tab} onChange={setTab} />
       {tab === "Overview" && (site.app ? <AppOverview site={site} onDeploy={goDeploy} /> : <Overview site={site} />)}
-      {tab === "Deploy" && site.app && <Deploy site={site} />}
+      {tab === "Deploy" && (site.app || site.kind === "laravel") && <Deploy site={site} />}
       {tab === "Environment" && (site.app ? <Environment site={site} /> : <EnvFileTab site={site} />)}
       {tab === "Files" && <FilesTab site={site} />}
       {tab === "Cron" && <CronTab site={site} onShowLog={(id) => { setLogSel({ source: "cron", id }); setTab("Logs"); }} />}

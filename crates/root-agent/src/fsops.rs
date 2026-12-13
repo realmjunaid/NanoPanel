@@ -454,6 +454,10 @@ fn unzip(root: &Root, path: &str, dest: &str) -> R<()> {
             if kind_of(st.st_mode) != FileKind::File {
                 return Err(format!("{target} exists and is not a file"));
             }
+            // the .env set in the panel wins over one shipped with the code
+            if name.as_bytes() == b".env" {
+                continue;
+            }
             unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) };
         }
         let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC, (mode & 0o755) | 0o600) };

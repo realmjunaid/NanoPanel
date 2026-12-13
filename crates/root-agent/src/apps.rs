@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use nanopanel_core::app::{self, AppSpec, NodeVersion, Slot, UnitCtx};
 use nanopanel_core::protocol::{AppAction, AppRunState, DeployProgress, ReleaseInfo, ReleaseState, ServiceState};
-use nanopanel_core::site::{self, SiteSpec};
+use nanopanel_core::site::{self, SiteKind, SiteSpec};
 
 use crate::host::{Host, Prog, RunSpec};
 use crate::sites::{self, Paths, R};
@@ -40,10 +40,10 @@ fn io<E: std::fmt::Display>(ctx: &str) -> impl FnOnce(E) -> String + '_ {
     move |e| format!("{ctx}: {e}")
 }
 
-fn home(paths: &Paths, name: &str) -> PathBuf {
+pub(crate) fn home(paths: &Paths, name: &str) -> PathBuf {
     paths.home_root.join(site::linux_user_for(name))
 }
-fn releases_dir(paths: &Paths, name: &str) -> PathBuf {
+pub(crate) fn releases_dir(paths: &Paths, name: &str) -> PathBuf {
     home(paths, name).join("releases")
 }
 fn env_file(paths: &Paths, name: &str) -> PathBuf {
@@ -52,7 +52,7 @@ fn env_file(paths: &Paths, name: &str) -> PathBuf {
 fn releases_file(paths: &Paths, name: &str) -> PathBuf {
     paths.state.join(format!("{name}.releases.json"))
 }
-fn log_file(paths: &Paths, name: &str, id: &str) -> PathBuf {
+pub(crate) fn log_file(paths: &Paths, name: &str, id: &str) -> PathBuf {
     paths.deploy_logs.join(format!("{name}-{id}.log"))
 }
 fn unit_path(paths: &Paths, name: &str, slot: Slot) -> PathBuf {
@@ -72,11 +72,11 @@ pub fn load_releases(paths: &Paths, name: &str) -> Vec<ReleaseInfo> {
         .unwrap_or_default()
 }
 
-fn save_releases(paths: &Paths, name: &str, list: &[ReleaseInfo]) -> R<()> {
+pub(crate) fn save_releases(paths: &Paths, name: &str, list: &[ReleaseInfo]) -> R<()> {
     sites::write_atomic(&releases_file(paths, name), &serde_json::to_string_pretty(list).unwrap(), 0o600)
 }
 
-fn update_release(paths: &Paths, name: &str, id: &str, f: impl FnOnce(&mut ReleaseInfo)) {
+pub(crate) fn update_release(paths: &Paths, name: &str, id: &str, f: impl FnOnce(&mut ReleaseInfo)) {
     let mut list = load_releases(paths, name);
     if let Some(r) = list.iter_mut().find(|r| r.id == id) {
         f(r);
@@ -93,16 +93,27 @@ fn app_spec(paths: &Paths, name: &str) -> R<SiteSpec> {
     Ok(spec)
 }
 
+/// An app, or a Laravel site: the projects that have deploys and releases.
+fn deploy_spec(paths: &Paths, name: &str) -> R<SiteSpec> {
+    site::site_name(name).map_err(|e| e.to_string())?;
+    let spec = sites::load_specs(paths).into_iter().find(|s| s.name == name).ok_or("site not found")?;
+    if spec.kind == SiteKind::Laravel || (spec.kind.is_app() && spec.app.is_some()) {
+        Ok(spec)
+    } else {
+        Err("this project has no deploys".into())
+    }
+}
+
 /// Appends lines to a deploy log.
-struct Log(PathBuf);
+pub(crate) struct Log(pub(crate) PathBuf);
 
 impl Log {
-    fn line(&self, msg: &str) {
+    pub(crate) fn line(&self, msg: &str) {
         if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).mode(0o600).open(&self.0) {
             let _ = writeln!(f, "{msg}");
         }
     }
-    fn step(&self, msg: &str) {
+    pub(crate) fn step(&self, msg: &str) {
         self.line(&format!("\n==> {msg}"));
     }
 }
@@ -195,7 +206,7 @@ pub fn unzip(host: &dyn Host, zip_path: &Path, dest: &Path, uid: u32, gid: u32) 
 }
 
 /// lchown everything below `dir` (children first, `dir` last). Never follows symlinks.
-fn chown_tree(host: &dyn Host, dir: &Path, uid: u32, gid: u32) -> R<()> {
+pub(crate) fn chown_tree(host: &dyn Host, dir: &Path, uid: u32, gid: u32) -> R<()> {
     let rd = fs::read_dir(dir).map_err(io("read folder"))?;
     for e in rd {
         let e = e.map_err(io("read folder"))?;
@@ -700,7 +711,7 @@ fn prune(paths: &Paths, name: &str) {
     let _ = save_releases(paths, name, &out);
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
@@ -708,7 +719,7 @@ fn now() -> i64 {
 /// background thread. Called with the agent lock held.
 pub fn start_deploy(agent: &Arc<Agent>, name: &str, upload: &str, commit: Option<nanopanel_core::git::CommitRef>) -> R<ReleaseInfo> {
     let paths = &agent.paths;
-    let spec = app_spec(paths, name)?;
+    let spec = deploy_spec(paths, name)?;
     if let Some(c) = &commit {
         c.validate().map_err(|e| e.to_string())?;
     }
@@ -746,7 +757,11 @@ pub fn start_deploy(agent: &Arc<Agent>, name: &str, upload: &str, commit: Option
     std::thread::spawn(move || {
         let log = Log(log_file(&a.paths, &n, &id));
         log.line(&format!("Deploy {id} of {n}"));
-        let res = run_deploy(&a, &spec, &id, &zip, &log);
+        let res = if spec.kind == SiteKind::Laravel {
+            crate::laravel_deploy::run(&a, &spec, &id, &zip, &log)
+        } else {
+            run_deploy(&a, &spec, &id, &zip, &log)
+        };
         let _ = fs::remove_file(&zip);
         match &res {
             Ok(()) => {
@@ -790,7 +805,7 @@ fn dir_is_empty(p: &Path) -> R<bool> {
     Ok(fs::read_dir(p).map_err(io("read shared"))?.next().is_none())
 }
 
-fn is_real_dir(p: &Path) -> bool {
+pub(crate) fn is_real_dir(p: &Path) -> bool {
     matches!(fs::symlink_metadata(p), Ok(m) if m.is_dir() && !m.file_type().is_symlink())
 }
 
@@ -1053,7 +1068,7 @@ pub fn deploy_status(paths: &Paths, name: &str, id: &str) -> R<DeployProgress> {
 }
 
 pub fn list_releases(paths: &Paths, name: &str) -> R<Vec<ReleaseInfo>> {
-    app_spec(paths, name)?;
+    deploy_spec(paths, name)?;
     let mut l = load_releases(paths, name);
     l.sort_by(|a, b| b.id.cmp(&a.id));
     Ok(l)
@@ -1062,7 +1077,7 @@ pub fn list_releases(paths: &Paths, name: &str) -> R<Vec<ReleaseInfo>> {
 pub fn rollback(agent: &Arc<Agent>, name: &str, id: &str) -> R<String> {
     let paths = &agent.paths;
     release_id(id)?;
-    let spec = app_spec(paths, name)?;
+    let spec = deploy_spec(paths, name)?;
     if agent.deploys.lock().unwrap().contains(name) {
         return Err("a deploy is running; wait for it to finish".into());
     }
@@ -1072,6 +1087,9 @@ pub fn rollback(agent: &Arc<Agent>, name: &str, id: &str) -> R<String> {
     }
     if r.live {
         return Err("this release is already live".into());
+    }
+    if spec.kind == SiteKind::Laravel {
+        return crate::laravel_deploy::rollback(agent, &spec, id);
     }
     let (uid, gid) = agent.host.user_ids(&spec.linux_user()).ok_or("site user not found")?;
     let app = spec.app.clone().unwrap();
@@ -1087,7 +1105,7 @@ pub fn rollback(agent: &Arc<Agent>, name: &str, id: &str) -> R<String> {
 pub fn delete_release(agent: &Arc<Agent>, name: &str, id: &str) -> R<String> {
     let paths = &agent.paths;
     release_id(id)?;
-    app_spec(paths, name)?;
+    deploy_spec(paths, name)?;
     // hold the deploy lock so no deploy or prune runs at the same time
     {
         let mut d = agent.deploys.lock().unwrap();
