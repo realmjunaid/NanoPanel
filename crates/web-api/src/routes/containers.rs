@@ -805,14 +805,19 @@ pub async fn delete(State(st): State<AppState>, user: AuthUser, Path(name): Path
     if req.confirm != name {
         return Err(ApiError::bad_request("Type the project name to confirm."));
     }
-    let r = call_api(&st.cfg.agent_socket, &AgentCommand::RemoveSite { name: name.clone() }).await;
-    audit::record(&st.db, Entry { actor: &user.username, action: "container.delete", target: &name, ip: &user.ip, ok: r.is_ok(), detail: r.as_ref().err().map(|e| e.message.as_str()).unwrap_or("backup taken first") }).await;
+    // finish even when the browser leaves mid-delete (see sites::delete)
+    tokio::spawn(delete_now(st, user, name, l.row.id)).await.map_err(|_| ApiError::internal("the delete stopped unexpectedly"))?
+}
+
+async fn delete_now(st: AppState, user: AuthUser, name: String, id: i64) -> ApiResult<Json<serde_json::Value>> {
+    let r = crate::routes::sites::remove_on_server(&st, &name).await;
+    audit::record(&st.db, Entry { actor: &user.username, action: "container.delete", target: &name, ip: &user.ip, ok: r.is_ok(), detail: r.as_ref().map(|d| *d).unwrap_or_else(|e| e.message.as_str()) }).await;
     r?;
-    sqlx::query("DELETE FROM metrics WHERE site_id = ?").bind(-l.row.id).execute(&st.db).await?;
-    sqlx::query("DELETE FROM metrics_hourly WHERE site_id = ?").bind(-l.row.id).execute(&st.db).await?;
-    sqlx::query("DELETE FROM traffic_daily WHERE project_id = ?").bind(-l.row.id).execute(&st.db).await?;
-    sqlx::query("DELETE FROM traffic_limits WHERE project_id = ?").bind(-l.row.id).execute(&st.db).await?;
-    sqlx::query("DELETE FROM containers WHERE id = ?").bind(l.row.id).execute(&st.db).await?;
+    sqlx::query("DELETE FROM metrics WHERE site_id = ?").bind(-id).execute(&st.db).await?;
+    sqlx::query("DELETE FROM metrics_hourly WHERE site_id = ?").bind(-id).execute(&st.db).await?;
+    sqlx::query("DELETE FROM traffic_daily WHERE project_id = ?").bind(-id).execute(&st.db).await?;
+    sqlx::query("DELETE FROM traffic_limits WHERE project_id = ?").bind(-id).execute(&st.db).await?;
+    sqlx::query("DELETE FROM containers WHERE id = ?").bind(id).execute(&st.db).await?;
     crate::routes::backups::forget(&st, &name).await;
     telegram::alert(&st, format!("Container project {name} was deleted by {}. A backup was taken first.", user.username));
     Ok(Json(serde_json::json!({ "ok": true })))

@@ -437,6 +437,12 @@ still to do.
 - Security fix found while testing: a MariaDB import ran the dump through `mariadb` as root, so a dump line like `\! command` ran as root. Imports and restores now use `--sandbox`. PostgreSQL imports run as the unprivileged `nobody` user over 127.0.0.1 with the role's own login (password in a file only `nobody` can read) and in one transaction, so a failed import changes nothing. psql has no sandbox switch: only import dumps you trust.
 - Tests: db_api `postgres_databases_connect_to_projects` (real PostgreSQL), MariaDB shell-escape test, e2e phase19.
 
+## v0.3.7 (2026-12-14): stuck deletes, Antigravity
+- Deleting a project that is already gone from the server (an earlier delete finished there but its browser request was cut off) now removes it from the panel instead of failing with "site not found" forever. Found on the real VPS (a compose project that could not be deleted).
+- Deletes (sites and container projects) finish on the server even when the browser leaves mid-delete, so the panel's record and the server stay in step.
+- AI access (MCP): Antigravity setup (`~/.gemini/config/mcp_config.json`, `serverUrl` + Authorization header).
+- Tests: containers_api deletes a project whose server copy is gone; Playwright phase21 checks the Antigravity snippet.
+
 ## v0.3.6 (2026-12-13): Clear cache & reload
 - Laravel and WordPress projects have a "Clear cache & reload" card on the Overview tab, for a change that does not show up (a PHP file edited in Files, an update, a setting).
 - Laravel: `php artisan optimize:clear`, then `optimize` again like a deploy (if that fails the caches stay cleared and the message says why), then a graceful OpenLiteSpeed reload so OPcache drops old code.

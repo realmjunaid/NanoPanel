@@ -269,6 +269,17 @@ async fn a_compose_app_runs_is_backed_up_monitored_and_deleted() {
     let (_, v) = t.call("GET", "/api/monitoring/sites", None).await;
     assert!(!v["sites"].as_array().unwrap().iter().any(|o| o["name"] == "store"), "{v}");
     assert!(!nanopanel_root_agent::container_projects::sources_dir(&t.paths, "store").exists());
+
+    // a project already gone from the server (an earlier delete finished
+    // there but not in the panel) still deletes: it used to fail with
+    // "site not found" every time and could never be removed
+    let (s, v) = create_compose(&t, "ghost", &ok, "").await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    std::fs::remove_file(t.paths.state.join("ghost.json")).unwrap();
+    let (s, v) = t.call("DELETE", "/api/containers/ghost", Some(json!({"confirm": "ghost"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, _) = t.call("GET", "/api/containers/ghost", None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

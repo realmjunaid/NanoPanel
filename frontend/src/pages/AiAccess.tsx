@@ -16,7 +16,7 @@ const SCOPES: { value: AiScope; label: string; text: string }[] = [
 
 const scopeTone = (s: string) => (s === "full" ? "red" : s === "operate" ? "amber" : "green") as "red" | "amber" | "green";
 
-const CLIENTS = ["Claude Code", "Cursor", "Codex", "OpenCode", "Hermes Agent", "Other"] as const;
+const CLIENTS = ["Claude Code", "Cursor", "Codex", "Antigravity", "OpenCode", "Hermes Agent", "Other"] as const;
 type Client = (typeof CLIENTS)[number];
 
 const CLIENT_LOGO: Partial<Record<Client, LogoName>> = { "Claude Code": "claude", Cursor: "cursor", Codex: "openai", OpenCode: "opencode" };
@@ -40,6 +40,12 @@ function snippet(client: Client, url: string, key: string): { file?: string; cod
         file: "~/.codex/config.toml",
         code: `[mcp_servers.nanopanel]\nurl = "${url}"\nbearer_token_env_var = "NANOPANEL_AI_KEY"`,
         note: `Then set the key in your shell: export NANOPANEL_AI_KEY="${key}"`,
+      };
+    case "Antigravity":
+      return {
+        file: "~/.gemini/config/mcp_config.json",
+        code: JSON.stringify({ mcpServers: { nanopanel: { serverUrl: url, headers: { Authorization: `Bearer ${key}` } } } }, null, 2),
+        note: "In Antigravity: Customizations > Installed > MCP Servers > Copy Config File Path shows this file. For one project only, use <project>/.agents/mcp_config.json.",
       };
     case "OpenCode":
       return { file: "opencode.json", code: JSON.stringify({ $schema: "https://opencode.ai/config.json", mcp: { nanopanel: { type: "remote", url, enabled: true, headers: { Authorization: `Bearer ${key}` } } } }, null, 2) };
@@ -163,7 +169,7 @@ export function AiAccessPage() {
   const s = snippet(client, url, key);
   return (
     <>
-      <PageHeader title="AI access (MCP)" subtitle="Let AI agents (Claude Code, Cursor, Codex, OpenCode, Hermes Agent) manage this panel through MCP." />
+      <PageHeader title="AI access (MCP)" subtitle="Let AI agents (Claude Code, Cursor, Codex, Antigravity, OpenCode, Hermes Agent) manage this panel through MCP." />
       <div className="space-y-6">
         <div role="note" className="flex gap-3 rounded-[var(--r-card)] border border-amber-500/40 bg-amber-500/10 p-4 text-sm" data-testid="ai-warning">
           <ShieldAlert className="mt-0.5 size-5 shrink-0 text-amber-600" />

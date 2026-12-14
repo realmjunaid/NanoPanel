@@ -586,13 +586,32 @@ pub struct DeleteReq {
     pub confirm: String,
 }
 
+/// Remove a project on the server. "Already gone" counts as done: a delete
+/// whose browser request was cut off still finished on the server, and the
+/// panel's record must be removable afterwards (found on the real VPS: a
+/// compose project stuck with "site not found" on every delete).
+pub(crate) async fn remove_on_server(st: &AppState, name: &str) -> ApiResult<&'static str> {
+    match call_api(&st.cfg.agent_socket, &AgentCommand::RemoveSite { name: name.to_string() }).await {
+        Ok(_) => Ok("removed from the server"),
+        Err(e) if e.message == "site not found" => Ok("was already gone from the server"),
+        Err(e) => Err(e),
+    }
+}
+
 pub async fn delete(State(st): State<AppState>, user: AuthUser, Path(name): Path<String>, Json(req): Json<DeleteReq>) -> ApiResult<Json<serde_json::Value>> {
     let (id, _) = load(&st, &name).await?;
     if req.confirm != name {
         return Err(ApiError::bad_request("Type the project name to confirm."));
     }
-    let r = call_api(&st.cfg.agent_socket, &AgentCommand::RemoveSite { name: name.clone() }).await;
-    audit::record(&st.db, Entry { actor: &user.username, action: "site.delete", target: &name, ip: &user.ip, ok: r.is_ok(), detail: r.as_ref().err().map(|e| e.message.as_str()).unwrap_or("backup taken first") }).await;
+    // Finish even when the browser leaves mid-delete (it can take a while):
+    // a dropped request would remove the project on the server but keep the
+    // panel's record.
+    tokio::spawn(delete_now(st, user, name, id)).await.map_err(|_| ApiError::internal("the delete stopped unexpectedly"))?
+}
+
+async fn delete_now(st: AppState, user: AuthUser, name: String, id: i64) -> ApiResult<Json<serde_json::Value>> {
+    let r = remove_on_server(&st, &name).await;
+    audit::record(&st.db, Entry { actor: &user.username, action: "site.delete", target: &name, ip: &user.ip, ok: r.is_ok(), detail: r.as_ref().map(|d| *d).unwrap_or_else(|e| e.message.as_str()) }).await;
     r?;
     sqlx::query("UPDATE standalone_databases SET connected_site = NULL WHERE connected_site = ?").bind(&name).execute(&st.db).await?;
     sqlx::query("DELETE FROM sites WHERE id = ?").bind(id).execute(&st.db).await?;

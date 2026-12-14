@@ -50,7 +50,7 @@ test("AI access (MCP): create a key, connect with it, scopes hold, revoke it", a
   await expect(page.getByLabel("MCP URL")).toHaveValue(url);
   await expect(page.getByTestId("client-snippet")).toContainText(`claude mcp add --transport http nanopanel ${url}`);
   await expect(page.getByTestId("client-snippet")).toContainText(`Bearer ${key}`);
-  for (const [tab, text] of [["Cursor", "mcpServers"], ["Codex", "[mcp_servers.nanopanel]"], ["OpenCode", "\"type\": \"remote\""], ["Hermes Agent", "mcp_servers:"]] as const) {
+  for (const [tab, text] of [["Cursor", "mcpServers"], ["Codex", "[mcp_servers.nanopanel]"], ["Antigravity", "\"serverUrl\""], ["OpenCode", "\"type\": \"remote\""], ["Hermes Agent", "mcp_servers:"]] as const) {
     await page.getByRole("tab", { name: tab }).click();
     await expect(page.getByTestId("client-snippet")).toContainText(text);
     await expect(page.getByTestId("client-snippet")).toContainText(url);
