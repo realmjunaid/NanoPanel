@@ -62,7 +62,8 @@ Keep the panel port private (Tailscale or an IP allowlist) and give each agent i
 |---|---|
 | `SKILL.md` | The core: how NanoPanel is built, the rules, and the common jobs |
 | `references/workflows.md` | Step-by-step recipes: Node.js, Python, bots, WordPress, Laravel, static sites, AI agents, Compose apps, databases, backups, staging |
-| `references/troubleshooting.md` | Symptoms, causes and fixes: 502 errors, failed deploys, SSL, DNS, slow server |
+| `references/stacks.md` | Exact settings per framework (Next.js, Nuxt, NestJS, Express, Flask, FastAPI, Django, Streamlit, bots, Laravel, WordPress, static) and what a deploy does step by step |
+| `references/troubleshooting.md` | The panel's exact error messages, symptoms, causes and fixes: 502 errors, failed deploys, SSL, DNS, slow server |
 | `references/tools.md` | Every MCP tool with its arguments and the key level it needs |
 
 The source of this skill is the `skills/nanopanel` folder in the NanoPanel repo; this repo is a copy of it. The panel's MCP server serves the same guide to agents without skills (`nanopanel_guide` tool and `nanopanel://guide/...` resources).
