@@ -2,14 +2,14 @@
 // the panel manages. Firewall and fail2ban are on the Security page.
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bug, HardDrive, RefreshCw, RotateCw, ScrollText, ServerCog, ShieldCheck } from "lucide-react";
+import { HardDrive, RefreshCw, RotateCw, ScrollText, ServerCog, ShieldCheck } from "lucide-react";
 import {
   api, type JournalStatus, type Msg, type RedisStatus, type ServicesResp,
   type SwapStatus, type UpdatesStatus,
 } from "../lib/api";
 import { Badge, Button, Card, CardTitle, Dialog, ErrorBox, Field, Input, Select, Skeleton, Toggle, useToast } from "../components/ui";
 import { PageHeader } from "../components/Layout";
-import { Logo, OlsLogo, serviceLogo } from "../components/KindIcon";
+import { Logo, OlsLogo, ServiceImg, hasServiceImg, serviceLogo } from "../components/KindIcon";
 import { formatBytes, timeAgo } from "../lib/utils";
 
 function Loading<T>({ q, children }: { q: { data?: T; error: unknown; refetch: () => unknown }; children: (d: T) => React.ReactNode }) {
@@ -137,7 +137,7 @@ function ServicesCard() {
         <ul className="divide-y divide-[var(--border)]" data-testid="services">
           {v.services.filter((s) => s.service !== "nano_panel" && s.state !== "not_installed").map((s) => (
             <li key={s.service} className="flex flex-wrap items-center gap-2 py-2">
-              <span className="flex size-5 items-center justify-center">{serviceLogo(s.label) ? <Logo name={serviceLogo(s.label)!} className="size-4" /> : s.service === "open_lite_speed" ? <OlsLogo className="size-4" /> : s.service === "fail2ban" ? <ShieldCheck className="size-4 text-ok" /> : s.service === "clamav" ? <Bug className="size-4" aria-hidden /> : null}</span>
+              <span className="flex size-5 items-center justify-center">{serviceLogo(s.label) ? <Logo name={serviceLogo(s.label)!} className="size-4" /> : s.service === "open_lite_speed" ? <OlsLogo className="size-4" /> : s.service === "fail2ban" ? <ShieldCheck className="size-4 text-ok" /> : hasServiceImg(s.service) ? <ServiceImg service={s.service} /> : null}</span>
               <span className="flex-1 text-sm font-medium">{s.label}</span>
               <Badge tone={s.state === "active" ? "green" : s.state === "failed" ? "red" : "neutral"}>{s.state}</Badge>
               <Button variant="ghost" onClick={() => setPending({ service: s.service, label: s.label, action: "reload" })}>Reload</Button>

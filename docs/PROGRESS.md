@@ -437,6 +437,10 @@ still to do.
 - Security fix found while testing: a MariaDB import ran the dump through `mariadb` as root, so a dump line like `\! command` ran as root. Imports and restores now use `--sandbox`. PostgreSQL imports run as the unprivileged `nobody` user over 127.0.0.1 with the role's own login (password in a file only `nobody` can read) and in one transaction, so a failed import changes nothing. psql has no sandbox switch: only import dumps you trust.
 - Tests: db_api `postgres_databases_connect_to_projects` (real PostgreSQL), MariaDB shell-escape test, e2e phase19.
 
+## v0.4.2 (2026-12-15): honest container RAM, ClamAV and Fail2ban logos
+- Container cards showed memory.current with the page cache in it, so idle Node apps looked far bigger than they are. They now leave out inactive_file, the same number Monitoring shows (`used_memory`, unit test).
+- The Home and Server services lists show the real ClamAV logo (from the ClamAV repository) and a Fail2ban logo instead of a generic icon (e2e checks both).
+
 ## v0.4.1 (2026-12-14): Laravel images load, ClamAV on Home, container Files tab
 - OpenLiteSpeed now follows symlinks when link and target have the same owner (allowSymbolLink 2, restrained 1), so Laravel's public/storage images no longer answer 403. The agent rewrites an OLS config from an older panel on start, so existing sites are fixed by the update.
 - ClamAV on the Home Services tile (start/stop also covers freshclam, with the memory check).

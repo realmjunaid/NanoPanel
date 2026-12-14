@@ -481,6 +481,12 @@ fn read_num(p: &Path) -> u64 {
     fs::read_to_string(p).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0)
 }
 
+/// Memory a cgroup really uses: memory.current minus the page cache the
+/// kernel can drop at once (inactive_file), the same number Monitoring shows.
+fn used_memory(dir: &Path) -> u64 {
+    read_num(&dir.join("memory.current")).saturating_sub(read_key(&dir.join("memory.stat"), "inactive_file"))
+}
+
 fn read_key(p: &Path, key: &str) -> u64 {
     fs::read_to_string(p)
         .ok()
@@ -559,7 +565,7 @@ pub fn status(host: &dyn Host, paths: &Paths, name: &str) -> R<ProjectStatus> {
             sub: get("SubState"),
             health,
             restarts: get("NRestarts").parse().unwrap_or(0),
-            memory_bytes: read_num(&dir.join("memory.current")),
+            memory_bytes: used_memory(&dir),
             memory_limit_bytes: mem_max,
             cpu_percent: (used / elapsed * 1000.0).round() / 10.0,
             cpu_limit_percent: cpu_limit,
@@ -580,8 +586,7 @@ pub fn sample_into(host: &dyn Host, paths: &Paths, spec: &SiteSpec, s: &mut nano
     use nanopanel_core::protocol::ServiceState;
     let Ok(user) = containers::user_of(host, &spec.name) else { return };
     let slice = paths.cgroup_fs.join(format!("user.slice/user-{0}.slice/user@{0}.service/app.slice", user.uid));
-    let current = read_num(&slice.join("memory.current"));
-    s.memory_bytes = current.saturating_sub(read_key(&slice.join("memory.stat"), "inactive_file"));
+    s.memory_bytes = used_memory(&slice);
     s.tasks = read_num(&slice.join("pids.current"));
     s.cpu_usec = read_key(&slice.join("cpu.stat"), "usage_usec");
     let Some(plan) = load_sources(paths, &spec.name).ok().and_then(|src| plan_for(spec, &src).ok()) else { return };
@@ -760,6 +765,20 @@ pub fn apply_locked(
 mod tests {
     use super::*;
     use nanopanel_core::container::{AgentTemplate, ContainerSpec};
+
+    #[test]
+    fn container_ram_leaves_out_reclaimable_file_cache() {
+        // the card showed memory.current, page cache included; Monitoring
+        // already subtracts inactive_file, so the two disagreed
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join("memory.current"), "734003200\n").unwrap();
+        fs::write(d.path().join("memory.stat"), "anon 300000000\nfile 400000000\ninactive_file 350000000\n").unwrap();
+        assert_eq!(used_memory(d.path()), 384003200);
+        // no memory.stat: fall back to memory.current
+        let e = tempfile::tempdir().unwrap();
+        fs::write(e.path().join("memory.current"), "1000\n").unwrap();
+        assert_eq!(used_memory(e.path()), 1000);
+    }
 
     fn spec(mode: ContainerMode, port: u16) -> SiteSpec {
         SiteSpec {

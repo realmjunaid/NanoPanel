@@ -48,6 +48,16 @@ export function OlsLogo({ className }: { className?: string }) {
   return <img src="/logos/openlitespeed.png" alt="" aria-hidden className={cn("size-5 object-contain", className)} />;
 }
 
+/** Services whose logo is an image file in public/logos. */
+const SERVICE_IMG: Record<string, string> = { clamav: "/logos/clamav.png", fail2ban: "/logos/fail2ban.svg" };
+
+export function ServiceImg({ service, className }: { service: string; className?: string }) {
+  const src = SERVICE_IMG[service];
+  return src ? <img src={src} alt="" aria-hidden className={cn("size-4 object-contain", className)} /> : null;
+}
+
+export const hasServiceImg = (service: string) => service in SERVICE_IMG;
+
 export function serviceLogo(name: string): LogoName | null {
   const n = name.toLowerCase();
   if (n.includes("nginx")) return "nginx";
