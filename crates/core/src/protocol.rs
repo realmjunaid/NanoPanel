@@ -136,6 +136,15 @@ pub enum AgentCommand {
     SetRedisSite { site: String, password_hash: Option<String> },
     /// Point WordPress at Redis (object cache plugin) or turn it off (None).
     WpRedis { site: String, password: Option<String> },
+    // ClamAV antivirus (Services page)
+    ClamavStatus,
+    /// Install clamav and clamav-daemon, fetch the signatures, and turn the
+    /// scanner on when there is enough free memory.
+    SetupClamav,
+    /// Turn clamd and freshclam on (enable --now) or off (disable --now).
+    ClamavPower { on: bool },
+    /// Scan one project's folder with clamdscan.
+    ClamavScan { site: String },
     /// Copy a site's files and databases (see `clone::CloneMode`).
     CloneSite { from: String, to: SiteSpec, dbs: Vec<crate::clone::DbCopy>, mode: crate::clone::CloneMode },
     // Phase 13: self-update
@@ -445,6 +454,7 @@ pub enum Removable {
     Postgresql,
     Redis,
     Fail2ban,
+    Clamav,
 }
 
 impl Removable {
@@ -457,6 +467,7 @@ impl Removable {
             Removable::Postgresql => "PostgreSQL".into(),
             Removable::Redis => "Redis".into(),
             Removable::Fail2ban => "Fail2ban".into(),
+            Removable::Clamav => "ClamAV".into(),
         }
     }
 }
@@ -506,6 +517,10 @@ impl AgentCommand {
             AgentCommand::ContainerStatus { .. } | AgentCommand::ContainerLogs { .. } => 60,
             AgentCommand::RedisStatus | AgentCommand::SetRedisSite { .. } => 30,
             AgentCommand::SetupRedis { .. } | AgentCommand::WpRedis { .. } => 900,
+            AgentCommand::ClamavStatus => 30,
+            AgentCommand::ClamavPower { .. } => 180,
+            AgentCommand::SetupClamav => 1800,
+            AgentCommand::ClamavScan { .. } => 3 * 3600,
             AgentCommand::CloneSite { .. } => 6 * 3600,
             AgentCommand::UpdateStatus | AgentCommand::UpdateHealthy { .. } => 15,
             AgentCommand::ApplyUpdate { .. } | AgentCommand::RollbackUpdate => 300,
@@ -616,6 +631,8 @@ pub enum AgentResponse {
     ContainerRuntime { info: crate::container::RuntimeStatus },
     ContainerState { state: crate::container::ProjectStatus },
     Redis { info: crate::redis::RedisStatus },
+    Clamav { info: crate::clamav::ClamavStatus },
+    ClamavScan { result: crate::clamav::ScanResult },
     Update { info: crate::update::UpdateState },
     DbServer { server: DbServer },
     Databases { dbs: Vec<DbInfo> },

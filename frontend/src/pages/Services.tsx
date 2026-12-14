@@ -1,13 +1,15 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Bot, Download, ShieldCheck, Square, Trash2 } from "lucide-react";
-import { api, type DbServer, type Fail2banStatus, type NodeVersion, type PhpVersion, type RedisStatus, type ServicesResp, type ServiceState, type WebStackResp } from "../lib/api";
+import { Bot, Bug, Download, Power, ShieldCheck, Square, Trash2 } from "lucide-react";
+import { api, type ClamavStatus, type DbServer, type Fail2banStatus, type NodeVersion, type PhpVersion, type RedisStatus, type ServicesResp, type ServiceState, type WebStackResp } from "../lib/api";
 import { Badge, Button, Card, ConfirmDialog, Dialog, ErrorBox, Skeleton, Toggle, useToast } from "../components/ui";
 import { PageHeader } from "../components/Layout";
 import { Logo, OlsLogo } from "../components/KindIcon";
 import { serviceColor } from "../lib/brand";
 import type { LogoName } from "../components/logos";
+import { ClamavScanPanel } from "../components/ClamavCards";
+import { formatBytes } from "../lib/utils";
 
 const PHP: PhpVersion[] = ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4"];
 const NODE: NodeVersion[] = ["18", "20", "22", "24"];
@@ -28,9 +30,9 @@ interface Pending { title: string; text: string; action: string; danger?: boolea
 /** An Uninstall waiting for the typed name. `body` is the component JSON. */
 interface Removal { label: string; word: string; text: string; body: object }
 
-function Row({ logo, icon, name, text, status, children }: { logo?: LogoName; icon?: React.ReactNode; name: string; text: string; status?: Status; children?: React.ReactNode }) {
+function Row({ logo, icon, name, text, status, children, testid }: { logo?: LogoName; icon?: React.ReactNode; name: string; text: string; status?: Status; children?: React.ReactNode; testid?: string }) {
   return (
-    <Card className="flex flex-col">
+    <Card className="flex flex-col" data-testid={testid}>
       <div className="flex items-start gap-3">
         <span className="np-tint flex size-10 shrink-0 items-center justify-center rounded-[var(--r-card)] [&>svg]:size-5" style={{ "--c": serviceColor(name) } as React.CSSProperties}>{logo ? <Logo name={logo} className="size-5" /> : icon}</span>
         <div className="min-w-0 flex-1">
@@ -55,17 +57,18 @@ export function ServicesPage() {
   const pg = useQuery({ queryKey: ["pg-server"], queryFn: () => api.get<DbServer>("/databases/postgres") });
   const redis = useQuery({ queryKey: ["redis"], queryFn: () => api.get<RedisStatus>("/server/redis") });
   const f2b = useQuery({ queryKey: ["fail2ban"], queryFn: () => api.get<Fail2banStatus>("/server/fail2ban") });
+  const clam = useQuery({ queryKey: ["clamav"], queryFn: () => api.get<ClamavStatus>("/server/clamav"), refetchInterval: (q) => (q.state.data?.scanning.length ? 4000 : 30000) });
   const [pending, setPending] = useState<Pending | null>(null);
   const run = useMutation({
     mutationFn: (p: Pending) => p.run(),
     onSuccess: (r) => {
-      for (const k of ["webstack", "services", "db-server", "pg-server", "redis", "fail2ban"]) qc.invalidateQueries({ queryKey: [k] });
+      for (const k of ["webstack", "services", "db-server", "pg-server", "redis", "fail2ban", "clamav"]) qc.invalidateQueries({ queryKey: [k] });
       const m = (r as { message?: string } | undefined)?.message;
       toast("ok", m || "Done.");
       setPending(null);
     },
   });
-  const refresh = () => { for (const k of ["webstack", "services", "db-server", "pg-server", "redis", "fail2ban"]) qc.invalidateQueries({ queryKey: [k] }); };
+  const refresh = () => { for (const k of ["webstack", "services", "db-server", "pg-server", "redis", "fail2ban", "clamav"]) qc.invalidateQueries({ queryKey: [k] }); };
   const ask = (title: string, text: string, call: () => Promise<unknown>, action = "Install", danger = false) => { run.reset(); setPending({ title, text, run: call, action, danger }); };
   const comp = (c: object) => () => api.post<{ message: string }>("/server/components/install", c);
   // Start right away; Stop asks first, because it takes things offline
@@ -177,6 +180,27 @@ export function ServicesPage() {
                 {f2b.data?.installed && power("f2b", "fail2ban", "Fail2ban", !!f2b.data.running, "IPs that keep failing sign-ins are no longer blocked while it is stopped.")}
                 {f2b.data?.installed && uninstallBtn("Fail2ban", "fail2ban", "Removes fail2ban and the panel's jails. Failed sign-ins are no longer blocked.", { component: "fail2ban" })}
               </Row>
+              <Row testid="svc-clamav" icon={<Bug className="size-6" />} name="ClamAV" text="Antivirus: scans project files for malware and web shells. Signatures update by themselves (freshclam)."
+                status={!clam.data ? "unknown" : clam.data.running ? "running" : clam.data.installed ? "stopped" : "missing"}>
+                {clam.data && (
+                  <div className="w-full space-y-1 text-sm text-[var(--muted)]" data-testid="clamav-info">
+                    {clam.data.installed && <p>Signatures: {clam.data.db_date ? `${clam.data.db_date} (version ${clam.data.db_version})` : "not downloaded yet"}</p>}
+                    {clam.data.running && clam.data.memory_bytes !== null && <p>Memory use: {formatBytes(clam.data.memory_bytes)}</p>}
+                    {!clam.data.running && <p className="text-warn">Needs about 1 GB of RAM while on{clam.data.mem_available_mb !== null ? ` (${clam.data.mem_available_mb} MB free now)` : ""}.</p>}
+                  </div>
+                )}
+                {clam.data && !clam.data.installed && <Button onClick={() => ask("Install ClamAV?", `Installs clamav, clamav-daemon and clamdscan from Ubuntu and downloads the virus signatures (about 400 MB of disk). The scanner (clamd) keeps the signatures in memory and uses about 1 GB of RAM${clam.data?.mem_available_mb !== null ? `; this server has ${clam.data?.mem_available_mb} MB free now` : ""}. It is only turned on when enough memory is free.`, () => api.post("/server/clamav/setup"))}><Download className="size-4" /> Install</Button>}
+                {clam.data?.installed && (
+                  <div className="w-full sm:w-auto sm:min-w-44">
+                    <Toggle id="svc-clamav" checked={clam.data.running} label={clam.data.running ? "ClamAV is running" : "ClamAV is stopped"}
+                      onChange={(v) => v
+                        ? ask("Turn ClamAV on?", `The scanner uses about 1 GB of RAM while it is on${clam.data?.mem_available_mb !== null ? ` (${clam.data?.mem_available_mb} MB free now)` : ""}. Signature updates (freshclam) start too.`, () => api.post("/server/clamav/power", { on: true }), "Turn on")
+                        : ask("Turn ClamAV off?", "Stops the scanner and the signature updates and frees their memory. Automatic scans wait until it is on again.", () => api.post("/server/clamav/power", { on: false }), "Turn off", true)} />
+                  </div>
+                )}
+                {clam.data?.installed && uninstallBtn("ClamAV", "clamav", "Removes ClamAV, its scanner, signature updates and the virus signatures from the server. Scan schedules are kept for a later install.", { component: "clamav" })}
+                {clam.data?.installed && <ClamavScanPanel clam={clam.data} />}
+              </Row>
               <Row icon={<Bot />} name="NanoPanel" text="This panel and its root agent." status={fromState(state("nano_panel")) === "unknown" ? "running" : fromState(state("nano_panel"))}>
                 <Link to="/settings" className="text-sm font-medium text-accent">Updates in Settings</Link>
               </Row>
@@ -192,7 +216,7 @@ export function ServicesPage() {
           <div className="flex justify-end gap-2">
             <Button variant="ghost" disabled={busy} onClick={() => setPending(null)}>Cancel</Button>
             <Button variant={pending?.danger ? "danger" : "primary"} loading={busy} onClick={() => pending && run.mutate(pending)}>
-              {pending?.danger ? <Square className="size-4" /> : <Download className="size-4" />} {pending?.action ?? "Install"}
+              {pending?.danger ? <Square className="size-4" /> : pending?.action === "Turn on" ? <Power className="size-4" /> : <Download className="size-4" />} {pending?.action ?? "Install"}
             </Button>
           </div>
         </div>

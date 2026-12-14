@@ -1,6 +1,7 @@
 pub mod app_admin;
 pub mod apps;
 pub mod backups;
+pub mod clamav;
 pub mod databases;
 pub mod auth;
 pub mod containers;

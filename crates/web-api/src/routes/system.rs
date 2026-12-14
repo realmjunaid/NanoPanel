@@ -250,7 +250,7 @@ async fn in_use(st: &AppState, c: nanopanel_core::protocol::Removable) -> ApiRes
         Removable::PythonTools => names("SELECT name FROM sites WHERE kind IN ('python', 'bot') ORDER BY name").await?,
         Removable::Postgresql => names("SELECT name FROM standalone_databases WHERE engine = 'postgres' ORDER BY name").await?,
         Removable::Redis => names("SELECT name FROM sites WHERE redis_enc IS NOT NULL ORDER BY name").await?,
-        Removable::Fail2ban => vec![],
+        Removable::Fail2ban | Removable::Clamav => vec![],
     })
 }
 

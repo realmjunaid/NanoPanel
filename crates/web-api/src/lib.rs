@@ -47,6 +47,12 @@ pub fn router(st: AppState) -> Router {
         .route("/server/fail2ban", get(routes::system::get_fail2ban))
         .route("/server/fail2ban/setup", post(routes::system::setup_fail2ban))
         .route("/server/fail2ban/unban", post(routes::system::unban))
+        .route("/server/clamav", get(routes::clamav::get))
+        .route("/server/clamav/setup", post(routes::clamav::setup))
+        .route("/server/clamav/power", post(routes::clamav::power))
+        .route("/server/clamav/scan", post(routes::clamav::scan))
+        .route("/server/clamav/auto", axum::routing::put(routes::clamav::put_auto))
+        .route("/sites/{name}/clamav", get(routes::clamav::get_site).put(routes::clamav::put_site))
         .route("/security", get(routes::security::get))
         .route("/security/brute-force", axum::routing::put(routes::security::put_brute_force))
         .route("/security/web", axum::routing::put(routes::security::put_web))
@@ -268,6 +274,16 @@ pub fn spawn_background(st: AppState) {
         loop {
             iv.tick().await;
             monitoring::tick(&s4).await;
+        }
+    });
+    let sclam = st.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(180)).await;
+        let mut iv = tokio::time::interval(std::time::Duration::from_secs(600));
+        iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            iv.tick().await;
+            routes::clamav::auto_check(&sclam).await;
         }
     });
     let s3 = st.clone();

@@ -253,6 +253,14 @@ pub fn uninstall(host: &dyn Host, paths: &Paths, c: Removable) -> R<String> {
             }
             Ok("Fail2ban was removed from the server.".into())
         }
+        Removable::Clamav => {
+            for u in ["clamav-daemon.socket", "clamav-daemon.service", "clamav-freshclam.service"] {
+                let _ = host.run(Prog::Systemctl, &["disable", "--now", u]);
+            }
+            purge_matching(host, &["clamav*", "clamdscan", "libclamav*"], &what)?;
+            let _ = fs::remove_dir_all(&paths.clamav_db);
+            Ok("ClamAV was removed from the server, with its virus signatures.".into())
+        }
     }
 }
 
@@ -270,7 +278,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let paths = temp_paths(d.path(), true);
         let h = FakeHost::with_paths(true, &paths);
-        *h.packages.lock().unwrap() = ["openlitespeed", "lsphp83", "lsphp83-common", "lsphp83-mysql", "lsphp82", "lsphp82-common", "python3", "python3.12", "python3-venv", "python3.12-venv", "python3-pip", "redis-server", "redis-tools", "fail2ban", "nginx", "mariadb-server"]
+        *h.packages.lock().unwrap() = ["openlitespeed", "lsphp83", "lsphp83-common", "lsphp83-mysql", "lsphp82", "lsphp82-common", "python3", "python3.12", "python3-venv", "python3.12-venv", "python3-pip", "redis-server", "redis-tools", "fail2ban", "clamav", "clamav-daemon", "clamav-base", "clamav-freshclam", "clamdscan", "libclamav12", "nginx", "mariadb-server"]
             .map(String::from)
             .to_vec();
 
@@ -300,6 +308,12 @@ mod tests {
         // Redis and Fail2ban
         uninstall(&h, &paths, Removable::Redis).unwrap();
         uninstall(&h, &paths, Removable::Fail2ban).unwrap();
+        fs::create_dir_all(&paths.clamav_db).unwrap();
+        h.calls.lock().unwrap().clear();
+        uninstall(&h, &paths, Removable::Clamav).unwrap();
+        assert_eq!(purged(&h), vec!["AptGet purge -y -q clamav clamav-base clamav-daemon clamav-freshclam clamdscan libclamav12"]);
+        assert!(!paths.clamav_db.exists());
+        assert!(uninstall(&h, &paths, Removable::Clamav).unwrap_err().contains("not installed"));
         let left = h.packages.lock().unwrap().clone();
         assert_eq!(left, vec!["python3", "python3.12", "nginx", "mariadb-server"]);
 

@@ -224,6 +224,13 @@ export interface JournalStatus { disk_bytes: number; max_mb: number | null }
 
 // Phase 12: Redis, clone and staging
 export interface RedisStatus { installed: boolean; configured: boolean; running: boolean; max_mb: number | null; used_bytes: number | null; version: string | null; sites: string[] }
+export interface ClamavLastScan { ts: number; target: string; ok: boolean; detail: string }
+export interface ClamavStatus {
+  installed: boolean; running: boolean; freshclam_running: boolean; db_date: string | null; db_version: number | null;
+  memory_bytes: number | null; mem_available_mb: number | null; need_mb: number;
+  last_scan: ClamavLastScan | null; auto_hours: number; scanning: string[];
+}
+export interface SiteClamav { installed: boolean; running: boolean; auto_hours: number | null; server_hours: number; last_scan: ClamavLastScan | null; scanning: boolean }
 export interface SiteRedis { enabled: boolean; host: string; port: number; username: string; prefix: string; wordpress: boolean; password: string | null; message?: string }
 
 // Phase 13: self-update

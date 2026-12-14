@@ -53,7 +53,14 @@ pub struct FakeHost {
     pub pg_running: Mutex<Option<bool>>,
     /// systemd units whose start/restart fails.
     pub failing_units: Mutex<Vec<String>>,
+    /// Running system units outside np-* (ClamAV): enable/disable --now, show.
+    pub sys_units: Mutex<HashSet<String>>,
+    /// Fake freshclam writes a signature file here.
+    pub clamav_db: Mutex<Option<PathBuf>>,
 }
+
+/// The standard antivirus test file; fake clamdscan reports files containing it.
+pub const EICAR: &str = "X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*";
 
 impl Drop for FakeHost {
     fn drop(&mut self) {
@@ -140,6 +147,7 @@ impl FakeHost {
         *h.fake_prefixes.lock().unwrap() = vec![paths.ols_root.clone()];
         *h.proc_net.lock().unwrap() = Some(paths.proc_net.clone());
         *h.run_dir.lock().unwrap() = Some(paths.run_dir.clone());
+        *h.clamav_db.lock().unwrap() = Some(paths.clamav_db.clone());
         let mut h = h;
         h.real_chown_dir = Some(paths.uploads.clone());
         h
@@ -415,6 +423,58 @@ impl Host for FakeHost {
                 ok(true)
             }
             Prog::Systemctl if args.iter().any(|a| a.starts_with("np-")) => self.fake_systemctl(args),
+            Prog::Systemctl if args.iter().any(|a| a.starts_with("clamav-")) => {
+                let units: Vec<String> = args.iter().filter(|a| a.ends_with(".service")).map(|a| a.to_string()).collect();
+                let now = args.contains(&"--now");
+                let mut set = self.sys_units.lock().unwrap();
+                match args.first().copied() {
+                    Some("enable") if now => units.into_iter().for_each(|u| { set.insert(u); }),
+                    Some("start") | Some("restart") => units.into_iter().for_each(|u| { set.insert(u); }),
+                    Some("disable") if now => units.iter().for_each(|u| { set.remove(u); }),
+                    Some("stop") => units.iter().for_each(|u| { set.remove(u); }),
+                    Some("show") => {
+                        let on = units.first().is_some_and(|u| set.contains(u));
+                        return Ok(CmdOut { ok: true, stdout: format!("ActiveState={}\nMemoryCurrent={}\n", if on { "active" } else { "inactive" }, if on { "1048576000" } else { "[not set]" }), stderr: String::new() });
+                    }
+                    _ => {}
+                }
+                ok(true)
+            }
+            Prog::AptGet if args.first() == Some(&"install") && args.contains(&"clamav-daemon") => {
+                let mut p = self.packages.lock().unwrap();
+                for a in args.iter().skip(1).filter(|a| !a.starts_with('-')) {
+                    if !p.iter().any(|x| x == a) {
+                        p.push(a.to_string());
+                    }
+                }
+                ok(true)
+            }
+            Prog::Freshclam => {
+                if let Some(dir) = self.clamav_db.lock().unwrap().clone() {
+                    std::fs::create_dir_all(&dir)?;
+                    std::fs::write(dir.join("daily.cvd"), "ClamAV-VDB:14 Dec 2026 08-21 +0000:27484:2071234:90:x:y:z:1\0")?;
+                }
+                ok(true)
+            }
+            Prog::Clamdscan => {
+                fn walk(d: &Path, out: &mut String) {
+                    let Ok(rd) = std::fs::read_dir(d) else { return };
+                    for e in rd.flatten() {
+                        let p = e.path();
+                        let Ok(m) = std::fs::symlink_metadata(&p) else { continue };
+                        if m.is_dir() {
+                            walk(&p, out);
+                        } else if m.is_file() && std::fs::read_to_string(&p).is_ok_and(|t| t.contains("EICAR-STANDARD-ANTIVIRUS-TEST-FILE")) {
+                            *out += &format!("{}: Eicar-Signature FOUND\n", p.display());
+                        }
+                    }
+                }
+                let mut out = String::new();
+                walk(Path::new(args.last().copied().unwrap_or("")), &mut out);
+                let found = out.lines().count();
+                out += &format!("\n----------- SCAN SUMMARY -----------\nInfected files: {found}\nTotal errors: 0\n");
+                Ok(CmdOut { ok: found == 0, stdout: out, stderr: String::new() })
+            }
             Prog::Journalctl => self.fake_journal(args),
             Prog::Mariadb | Prog::MariadbDump | Prog::Gzip | Prog::Sha512sum => {
                 let o = std::process::Command::new(prog.path()).args(args).output()?;
@@ -572,6 +632,8 @@ pub fn temp_paths(root: &Path, ols: bool) -> Paths {
         pg_data: p("pg_data"),
         cgroup_fs: p("sys/fs/cgroup"),
         proc_sys: p("proc/sys"),
+        clamav_db: p("var/lib/clamav"),
+        meminfo: p("proc/meminfo"),
     };
     std::fs::create_dir_all(&paths.uploads).unwrap();
     std::fs::create_dir_all(&paths.home_root).unwrap();

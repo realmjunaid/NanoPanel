@@ -10,6 +10,7 @@ import { BotPlatformPicker, botLabel } from "../components/BotPlatform";
 import { DnsRecordsButton } from "../components/DnsRecords";
 import { cn, formatBytes, formatTime, timeAgo } from "../lib/utils";
 import { AppOverview, AppSettings, Deploy, Environment } from "./AppTabs";
+import { ClamavProjectCard } from "../components/ClamavCards";
 import { CronTab, EnvFileTab, FilesTab, LogsTab, type LogSel } from "./Files";
 import { type BackupTarget, SiteBackupSchedule, SiteRemoteBackups, UploadBackupButton } from "./Backups";
 import { DatabaseTab, WordPressTab } from "./Databases";
@@ -336,6 +337,7 @@ function Settings({ site }: { site: Site }) {
       <FolderCard site={site} />
       {site.kind !== "bot" && <RedisCard site={site} />}
       <CopyCard site={site} />
+      <ClamavProjectCard site={site} />
       <Card className="border-danger/25">
         <CardTitle>Delete project</CardTitle>
         <p className="mb-4 text-sm text-[var(--muted)]">Deletes everything of this project from the server: its files, databases, Linux user, Nginx config, certificate, logs and its backups on this server. Copies in your off-server backup storage stay there.</p>

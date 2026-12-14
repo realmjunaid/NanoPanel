@@ -6,6 +6,7 @@
 
 pub mod app_admin;
 pub mod apps;
+pub mod clamav;
 pub mod laravel_deploy;
 pub mod clone;
 pub mod components;
@@ -333,6 +334,19 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
             let a = agent.clone();
             blocking(move || done(update::healthy(&a.paths, &version))).await
         }
+        AgentCommand::ClamavStatus => {
+            let a = agent.clone();
+            blocking(move || AgentResponse::Clamav { info: clamav::status(a.host.as_ref(), &a.paths) }).await
+        }
+        // long, and needs no package lock: runs beside other work
+        AgentCommand::ClamavScan { site } => {
+            let a = agent.clone();
+            blocking(move || match clamav::scan(a.host.as_ref(), &a.paths, &site) {
+                Ok(result) => AgentResponse::ClamavScan { result },
+                Err(message) => AgentResponse::Error { message },
+            })
+            .await
+        }
         AgentCommand::RedisStatus => {
             let a = agent.clone();
             blocking(move || AgentResponse::Redis { info: redis::status(a.host.as_ref(), &a.paths) }).await
@@ -487,6 +501,8 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
                     AgentCommand::SetAutoUpdates { enabled } => done(system::set_auto_updates(h, p, enabled)),
                     AgentCommand::SetJournal { max_mb, vacuum } => done(system::set_journal(h, p, max_mb, vacuum)),
                     AgentCommand::SetupRedis { max_mb } => done(redis::setup(h, p, max_mb)),
+                    AgentCommand::SetupClamav => done(clamav::setup(h, p)),
+                    AgentCommand::ClamavPower { on } => done(clamav::power(h, p, on)),
                     AgentCommand::SetRedisSite { site, password_hash } => done(redis::set_site(h, p, &site, password_hash.as_deref())),
                     AgentCommand::WpRedis { site, password } => done(redis::wp_redis(h, p, &site, password.as_deref())),
                     AgentCommand::ApplyUpdate { upload, sha256, version } => done(update::apply(h, p, &upload, &sha256, &version)),

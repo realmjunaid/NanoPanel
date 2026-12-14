@@ -50,6 +50,10 @@ pub struct Paths {
     pub cgroup_fs: PathBuf,
     /// /proc/sys (AppArmor user namespace restriction).
     pub proc_sys: PathBuf,
+    /// ClamAV signatures (/var/lib/clamav).
+    pub clamav_db: PathBuf,
+    /// /proc/meminfo (free memory before turning ClamAV on).
+    pub meminfo: PathBuf,
 }
 
 impl Paths {
@@ -80,6 +84,8 @@ impl Paths {
             pg_data: "/var/lib/postgresql".into(),
             cgroup_fs: "/sys/fs/cgroup".into(),
             proc_sys: "/proc/sys".into(),
+            clamav_db: "/var/lib/clamav".into(),
+            meminfo: "/proc/meminfo".into(),
         }
     }
     pub fn nginx_conf(&self, name: &str) -> PathBuf {

@@ -50,6 +50,8 @@ pub enum Prog {
     Ip,
     Podman,
     Sshd,
+    Freshclam,
+    Clamdscan,
 }
 
 impl Prog {
@@ -96,6 +98,8 @@ impl Prog {
             Prog::Ip => "/usr/sbin/ip",
             Prog::Podman => "/usr/bin/podman",
             Prog::Sshd => "/usr/sbin/sshd",
+            Prog::Freshclam => "/usr/bin/freshclam",
+            Prog::Clamdscan => "/usr/bin/clamdscan",
         }
     }
 }

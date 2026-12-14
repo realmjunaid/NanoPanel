@@ -244,3 +244,113 @@ async fn security_page_routes() {
     let (s, _) = t.call("GET", "/api/security", None).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn clamav_install_power_scan_and_schedule() {
+    let mut t = T::new().await;
+    let now = 1_700_000_000i64;
+    sqlx::query("INSERT INTO sites (name, display_name, kind, php_version, created_at, updated_at) VALUES ('alhadi', 'Al hadi', 'wordpress', '8.3', ?, ?)")
+        .bind(now)
+        .bind(now)
+        .execute(&t.st.db)
+        .await
+        .unwrap();
+    let home = t.paths.home("alhadi");
+    std::fs::create_dir_all(home.join("public")).unwrap();
+
+    let (s, v) = t.call("GET", "/api/server/clamav", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["installed"], false);
+    assert_eq!(v["need_mb"], 1100);
+    assert_eq!(v["auto_hours"], 0);
+    // a scan needs the scanner
+    let (s, v) = t.call("POST", "/api/server/clamav/scan", Some(json!({"site": "alhadi"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+
+    let (s, v) = t.call("POST", "/api/server/clamav/setup", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(v["message"].as_str().unwrap().contains("running"), "{v}");
+    let (_, v) = t.call("GET", "/api/server/clamav", None).await;
+    assert_eq!(v["installed"], true);
+    assert_eq!(v["running"], true);
+    assert_eq!(v["db_version"], 27484);
+
+    // off and on
+    let (s, _) = t.call("POST", "/api/server/clamav/power", Some(json!({"on": false}))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, v) = t.call("GET", "/api/server/clamav", None).await;
+    assert_eq!(v["running"], false);
+    assert_eq!(v["freshclam_running"], false);
+    let (s, _) = t.call("POST", "/api/server/clamav/power", Some(json!({"on": true}))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = t.call("POST", "/api/server/clamav/power", Some(json!({"on": "yes"}))).await;
+    assert!(s.is_client_error());
+
+    // manual scan: bad names and unknown projects are refused
+    for bad in ["../etc", "nosuch", "a;b"] {
+        let (s, _) = t.call("POST", "/api/server/clamav/scan", Some(json!({"site": bad}))).await;
+        assert!(s.is_client_error(), "{bad}");
+    }
+    std::fs::write(home.join("public/eicar.com"), nanopanel_root_agent::testing::EICAR).unwrap();
+    let (s, v) = t.call("POST", "/api/server/clamav/scan", Some(json!({"site": "alhadi"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let mut found = Value::Null;
+    for _ in 0..50 {
+        let (_, v) = t.call("GET", "/api/sites/alhadi/clamav", None).await;
+        if !v["last_scan"].is_null() {
+            found = v;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(found["last_scan"]["ok"], false, "{found}");
+    assert!(found["last_scan"]["detail"].as_str().unwrap().contains("public/eicar.com"), "{found}");
+
+    // schedules: only offered intervals
+    let (s, _) = t.call("PUT", "/api/server/clamav/auto", Some(json!({"hours": 5}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, v) = t.call("PUT", "/api/server/clamav/auto", Some(json!({"hours": 24}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["auto_hours"], 24);
+    let (s, v) = t.call("PUT", "/api/sites/alhadi/clamav", Some(json!({"hours": 6}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["auto_hours"], 6);
+    assert_eq!(v["server_hours"], 24);
+    let (s, _) = t.call("PUT", "/api/sites/nosuch/clamav", Some(json!({"hours": 6}))).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+
+    // the project was just scanned: the automatic check leaves it alone
+    let count = |db: sqlx::SqlitePool| async move {
+        let n: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM audit_log WHERE action = 'server.clamav.scan'").fetch_one(&db).await.unwrap();
+        n.0
+    };
+    nanopanel_web_api::routes::clamav::auto_check(&t.st).await;
+    assert_eq!(count(t.st.db.clone()).await, 1);
+    // seven hours later it is due (its own 6 h beat the server's 24 h)
+    sqlx::query("UPDATE audit_log SET ts = ts - 7 * 3600 WHERE action = 'server.clamav.scan'").execute(&t.st.db).await.unwrap();
+    nanopanel_web_api::routes::clamav::auto_check(&t.st).await;
+    assert_eq!(count(t.st.db.clone()).await, 2);
+    let (_, v) = t.call("GET", "/api/audit", None).await;
+    assert!(v.to_string().contains("\"actor\":\"auto\""), "{v}");
+    // project turned off: never scanned automatically
+    let (_, v) = t.call("PUT", "/api/sites/alhadi/clamav", Some(json!({"hours": 0}))).await;
+    assert_eq!(v["auto_hours"], 0);
+    sqlx::query("UPDATE audit_log SET ts = ts - 30 * 24 * 3600 WHERE action = 'server.clamav.scan'").execute(&t.st.db).await.unwrap();
+    nanopanel_web_api::routes::clamav::auto_check(&t.st).await;
+    assert_eq!(count(t.st.db.clone()).await, 2);
+    // back to the server setting
+    let (_, v) = t.call("PUT", "/api/sites/alhadi/clamav", Some(json!({"hours": null}))).await;
+    assert!(v["auto_hours"].is_null());
+
+    // uninstall: confirmed in the UI, audited here
+    let (s, v) = t.call("POST", "/api/server/components/uninstall", Some(json!({"component": "clamav"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, v) = t.call("GET", "/api/server/clamav", None).await;
+    assert_eq!(v["installed"], false);
+    let (_, v) = t.call("GET", "/api/audit", None).await;
+    let text = v.to_string();
+    for a in ["server.clamav", "site.clamav", "server.clamav.scan", "server.uninstall"] {
+        assert!(text.contains(a), "missing {a}");
+    }
+    assert!(text.contains("ClamAV"));
+}
