@@ -149,6 +149,9 @@ export function NewContainerPage() {
   const [asCompose, setAsCompose] = useState(false);
   const [showCompose, setShowCompose] = useState(false);
   const [domain, setDomain] = useState("");
+  const [tempDomain, setTempDomain] = useState(false);
+  const ws = useQuery({ queryKey: ["webstack"], queryFn: () => api.get<{ server_ips: string[] }>("/server/webstack") });
+  const serverV4 = (ws.data?.server_ips ?? []).find((ip) => /^\d+\.\d+\.\d+\.\d+$/.test(ip));
   const [title, setTitle] = useState("");
   const [compose, setCompose] = useState(SAMPLE);
   const [env, setEnv] = useState("");
@@ -162,8 +165,9 @@ export function NewContainerPage() {
   const t = tpl.data?.find((x) => x.id === agent);
   const composeMode = pick.kind !== "agent" || asCompose;
   const fallback = pick.kind === "blank" ? "" : pick.label.replace(/\(.*\)/, "");
-  const effTitle = title || domain.split(".")[0] || fallback;
+  const effTitle = title || (tempDomain ? "" : domain.split(".")[0]) || fallback;
   const ident = slugify(effTitle.replace(/[^a-zA-Z0-9]/g, "").toLowerCase(), taken);
+  const tempName = `${ident || "name"}.${serverV4 ? serverV4.replaceAll(".", "-") : "<server-ip>"}.sslip.io`;
   const identProblem = !effTitle ? "" : !IDENT.test(ident) ? "Use 3-20 lowercase letters or digits." : "";
   // the compose of a template, with a free port and generated secrets filled in
   const load = useMutation({
@@ -186,7 +190,7 @@ export function NewContainerPage() {
   const editAgentCompose = () => { if (agent) { setAsCompose(true); load.mutate(agent); } };
   const create = useMutation({
     mutationFn: () => {
-      const body: Record<string, unknown> = { name: ident, display_name: effTitle, domain: domain.trim(), preset, start };
+      const body: Record<string, unknown> = { name: ident, display_name: effTitle, domain: tempDomain ? "" : domain.trim(), temp_domain: tempDomain, preset, start };
       if (composeMode) Object.assign(body, { mode: "compose", compose, env, port: port ? Number(port) : null });
       else Object.assign(body, {
         mode: "agent", template: agent, dashboard_password: password,
@@ -236,9 +240,17 @@ export function NewContainerPage() {
               <Field label="Title" htmlFor="c-title" help={identProblem || `Path name: ${ident || "-"} (Linux user np_${ident || "..."})`}>
                 <Input id="c-title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder={effTitle || "My app"} autoComplete="off" />
               </Field>
-              <Field label="Domain (optional)" htmlFor="c-domain" help="Can be added later in the project's Domain tab. Nginx sends it to the container; HTTPS is turned on after creating.">
-                <Input id="c-domain" value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="app.example.com" autoComplete="off" />
-              </Field>
+              <Toggle id="c-temp" checked={tempDomain} onChange={setTempDomain} label="Use a free temporary domain (works at once, HTTPS by itself)" />
+              {tempDomain ? (
+                <div className="rounded-[var(--r-ctl)] bg-[var(--hover)] p-3 text-sm" data-testid="c-temp-domain">
+                  <p className="font-mono break-all">{tempName}</p>
+                  <p className="mt-1 text-xs text-[var(--muted)]">Made from the path name. Add your own domain later in the Domain tab.</p>
+                </div>
+              ) : (
+                <Field label="Domain (optional)" htmlFor="c-domain" help="Can be added later in the project's Domain tab. Nginx sends it to the container; HTTPS is turned on after creating.">
+                  <Input id="c-domain" value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="app.example.com" autoComplete="off" />
+                </Field>
+              )}
             </div>
           </Card>
           {composeMode ? (
@@ -549,6 +561,12 @@ function DomainTab({ p }: { p: ContainerProject }) {
     mutationFn: () => api.put<ContainerProject>(`/containers/${p.name}/domains`, { domains: text.split(/\s+/).filter(Boolean), www_redirect: false }),
     onSuccess: () => { toast("ok", "Domains saved."); qc.invalidateQueries({ queryKey: ["container", p.name] }); },
   });
+  const temp = useMutation({
+    mutationFn: () => api.post<ContainerProject>(`/containers/${p.name}/domains/temp`),
+    onSuccess: (np) => { setText(np.domains.join("\n")); toast("ok", "Temporary domain added. HTTPS is being set up."); qc.invalidateQueries({ queryKey: ["container", p.name] }); },
+    onError: (e: Error) => toast("error", e.message),
+  });
+  const hasTemp = p.domains.some((d) => d.endsWith(".sslip.io"));
   const ssl = useMutation({
     mutationFn: () => api.post<ContainerProject>(`/containers/${p.name}/ssl`, {}),
     onSuccess: () => { toast("ok", "HTTPS is on."); qc.invalidateQueries({ queryKey: ["container", p.name] }); },
@@ -560,7 +578,11 @@ function DomainTab({ p }: { p: ContainerProject }) {
         <textarea aria-label="Domains" value={text} onChange={(e) => setText(e.target.value)} className="h-24 w-full rounded-[var(--r-ctl)] border border-[var(--border)] bg-[var(--bg)] p-3 font-mono text-sm" />
         <p className="mt-1 text-sm text-[var(--muted)]">One per line; the first is the main domain. Proxied to 127.0.0.1:{p.port}. Leave empty for no domain (only while HTTPS is off).</p>
         {save.error ? <div className="mt-3"><ErrorBox error={save.error} /></div> : null}
-        <Button className="mt-3" onClick={() => save.mutate()} loading={save.isPending}>Save domains</Button>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <Button onClick={() => save.mutate()} loading={save.isPending}>Save domains</Button>
+          {!hasTemp && <Button variant="secondary" onClick={() => temp.mutate()} loading={temp.isPending}>Get temporary domain</Button>}
+        </div>
+        <p className="mt-2 text-xs text-[var(--muted)]">A temporary domain is name.server-ip.sslip.io: free, works without DNS. To remove one, delete its line and save.</p>
       </Card>
       <Card>
         <CardTitle action={<Badge tone={p.ssl ? "green" : "amber"}>{p.ssl ? "HTTPS" : "HTTP"}</Badge>}>HTTPS</CardTitle>

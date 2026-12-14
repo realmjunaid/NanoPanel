@@ -765,6 +765,7 @@ fn build_all() -> Vec<Tool> {
                 "env": s(".env text (mode 'compose'). Optional."),
                 "port": n(1024, 65535, "Local port the domain points to. Optional."),
                 "domain": s("Optional domain."),
+                "temp_domain": b("Use a free temporary domain <name>.<server-ip>.sslip.io instead of 'domain' (works at once, no DNS; HTTPS is set up by itself)."),
                 "display_name": s("Optional display name."),
                 "settings": map("Agent settings, NAME: value."),
                 "secrets": map("Agent secrets (API keys), NAME: value. Stored encrypted."),
@@ -775,7 +776,7 @@ fn build_all() -> Vec<Tool> {
             }), &["name", "mode"]),
             |a| {
                 seg(req_str(a, "name")?)?;
-                let mut body = pick(a, &["name", "mode", "template", "compose", "env", "port", "domain", "display_name", "dashboard_password", "preset", "folder", "start"]);
+                let mut body = pick(a, &["name", "mode", "template", "compose", "env", "port", "domain", "temp_domain", "display_name", "dashboard_password", "preset", "folder", "start"]);
                 let settings = pairs(a.get("settings"), "settings")?;
                 let secrets = pairs(a.get("secrets"), "secrets")?;
                 if !settings.is_empty() {
@@ -808,6 +809,10 @@ fn build_all() -> Vec<Tool> {
             "Set the domains of a container project (replaces the list; an empty list removes the website).",
             obj(json!({ "name": ctr(), "domains": { "type": "array", "items": { "type": "string" } }, "www_redirect": b("Redirect www. Default false.") }), &["name", "domains"]),
             |a| one(Method::PUT, format!("/containers/{}/domains", path_arg(a, "name")?), Payload::Json(pick(a, &["domains", "www_redirect"])))),
+        tool!("container_add_temp_domain", "Add a temporary domain to a container project", Operate, false,
+            "Give a container project a free temporary domain <name>.<server-ip>.sslip.io (one per project; works without DNS; HTTPS is set up by itself). Remove it later with container_set_domains.",
+            obj(json!({ "name": ctr() }), &["name"]),
+            |a| one(Method::POST, format!("/containers/{}/domains/temp", path_arg(a, "name")?), Payload::None)),
         tool!("container_action", "Run, stop or update containers", Operate, false,
             "up: start (and at every boot). down: stop. restart. pull: download images again and restart. rebuild: build and restart. update: backup, newer images, health check, roll back on failure.",
             obj(json!({ "name": ctr(), "action": e(&["up", "down", "restart", "pull", "rebuild", "update"], "What to do."), "wait": b("Wait until done. Default true.") }), &["name", "action"]),

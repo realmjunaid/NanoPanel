@@ -175,6 +175,19 @@ test("Containers: sidebar page, a template shown as editable compose, the domain
   await expect(page.getByText("Domains saved.")).toBeVisible();
   await expect(page.getByRole("link", { name: "Open" })).toHaveAttribute("href", "http://status.example.com");
   await expect(page.getByTestId("container-ssl")).toBeEnabled();
+  // a temporary domain next to it (the e2e server's IP is 203.0.113.7)
+  await page.getByRole("button", { name: "Get temporary domain" }).click();
+  await expect(page.getByText("Temporary domain added.")).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Domains" })).toHaveValue("status.example.com\nuptimekuma.203-0-113-7.sslip.io");
+  await expect(page.getByRole("button", { name: "Get temporary domain" })).toHaveCount(0);
+
+  // the new project form shows the temporary domain made from the name
+  await page.goto("/projects/new");
+  await page.getByTestId("tab-containers").click();
+  await page.getByRole("switch", { name: /temporary domain/ }).click();
+  await expect(page.getByLabel("Domain (optional)")).toHaveCount(0);
+  await page.getByLabel("Title").fill("Status Two");
+  await expect(page.getByTestId("c-temp-domain")).toContainText("statustwo.203-0-113-7.sslip.io");
 
   await page.goto("/containers");
   await expect(page.getByTestId("container-projects")).toContainText("Uptime Kuma");

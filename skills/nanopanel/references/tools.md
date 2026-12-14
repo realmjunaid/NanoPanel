@@ -567,6 +567,7 @@ Create a Compose app (mode 'compose', give compose.yml and optional .env; see co
 - `secrets` (object): Agent secrets (API keys), NAME: value. Stored encrypted.
 - `settings` (object): Agent settings, NAME: value.
 - `start` (boolean): Start after creating. Default false.
+- `temp_domain` (boolean): Use a free temporary domain <name>.<server-ip>.sslip.io instead of 'domain' (works at once, no DNS; HTTPS is set up by itself).
 - `template` (`hermes` \| `openclaw` \| `n8n`): AI agent template (mode 'agent').
 
 ### `container_get_compose`
@@ -600,6 +601,12 @@ Set the domains of a container project (replaces the list; an empty list removes
 - `domains` (array, required): 
 - `name` (string, required): Container project name as list_containers shows it.
 - `www_redirect` (boolean): Redirect www. Default false.
+
+### `container_add_temp_domain`
+
+Give a container project a free temporary domain <name>.<server-ip>.sslip.io (one per project; works without DNS; HTTPS is set up by itself). Remove it later with container_set_domains.
+
+- `name` (string, required): Container project name as list_containers shows it.
 
 ### `container_action`
 

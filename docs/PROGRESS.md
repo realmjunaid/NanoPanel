@@ -437,7 +437,7 @@ still to do.
 - Security fix found while testing: a MariaDB import ran the dump through `mariadb` as root, so a dump line like `\! command` ran as root. Imports and restores now use `--sandbox`. PostgreSQL imports run as the unprivileged `nobody` user over 127.0.0.1 with the role's own login (password in a file only `nobody` can read) and in one transaction, so a failed import changes nothing. psql has no sandbox switch: only import dumps you trust.
 - Tests: db_api `postgres_databases_connect_to_projects` (real PostgreSQL), MariaDB shell-escape test, e2e phase19.
 
-## v0.3.10 (2026-12-14): ClamAV antivirus, manual and automatic scans
+## v0.3.11 (2026-12-14): ClamAV antivirus, manual and automatic scans
 - Services page, Security section: a ClamAV card. Install (apt: clamav, clamav-daemon, clamdscan; then the signatures with freshclam), an On/Off switch for the scanner (clamd) and signature updates (freshclam) together, and Uninstall (typed confirmation; removes the packages and signatures). Shows running or stopped, the signature date and version, and clamd's memory use.
 - RAM: clamd keeps the signatures in memory, about 1 GB. Install and On say so first and show the free memory; the agent refuses to turn it on with less than 1100 MB free (Install then leaves it off and says why). clamd.conf gets `ConcurrentDatabaseReload no`, so signature updates do not need twice the memory for a moment. Off frees it all (the clamd socket unit goes off too, so nothing starts it again).
 - Scans: "Scan a project now" on the card, and "Scan now" in every project's Settings (WordPress and the rest). `clamdscan --fdpass` scans the project's home folder in the background, one scan at a time; the result (clean, or the infected files with the signature names) shows on the cards and in the audit log (`server.clamav.scan`), and Telegram gets an alert when something is found.
@@ -445,6 +445,12 @@ still to do.
 - Audit: `server.clamav` (install, on, off, auto), `site.clamav` (project schedule), `server.clamav.scan`, `server.uninstall`.
 - API: `GET /api/server/clamav`, `POST /api/server/clamav/setup`, `/power`, `/scan`, `PUT /api/server/clamav/auto`, `GET/PUT /api/sites/{name}/clamav`; agent commands `ClamavStatus`, `SetupClamav`, `ClamavPower`, `ClamavScan`, and `Removable::Clamav`.
 - Tests: core parsers (signature header, systemctl show, meminfo, clamd.conf, scan output), agent `install_on_off_and_status`, `not_turned_on_without_memory`, `scan_a_project` (bad names, EICAR test file), uninstall; web-api `clamav_install_power_scan_and_schedule` (schedule due/not due, project override); e2e phase26.
+
+## v0.3.10 (2026-12-14): temporary domains for container projects
+- New container project: "Use a free temporary domain" makes `<path name>.<server IPv4 with dashes>.sslip.io` (shown while typing); HTTPS is set up by itself in the background.
+- Container Domain tab: "Get temporary domain" (one per project). Remove it by deleting its line and saving, like any domain.
+- API `POST /api/containers/{name}/domains/temp`, `temp_domain` on create; MCP `container_add_temp_domain` and `container_create` `temp_domain`.
+- The SSL helpers (DNS check, automatic certificate, certificate refresh) now find container projects too.
 
 ## v0.3.9 (2026-12-14): temporary domains, DNS check through Cloudflare
 - Temporary domains (sslip.io). New Project has "My own domain" or "Temporary domain". A temporary one is `<path name>.<server IPv4 with dashes>.sslip.io`, works at once (sslip.io answers with the IP in the name, no DNS record) and gets HTTPS by itself in the background (`ssl.auto` in the audit log; `temp_domain_ssl = false` in config.toml turns that off). No www for it.

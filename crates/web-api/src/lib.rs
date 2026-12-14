@@ -99,6 +99,7 @@ pub fn router(st: AppState) -> Router {
         .route("/containers/{name}/source", get(routes::containers::get_source).put(routes::containers::put_source))
         .route("/containers/{name}/agent", axum::routing::put(routes::containers::put_agent))
         .route("/containers/{name}/domains", axum::routing::put(routes::containers::put_domains))
+        .route("/containers/{name}/domains/temp", post(routes::containers::add_temp_domain))
         .route("/containers/{name}/limits", axum::routing::put(routes::containers::put_limits))
         .route("/containers/{name}/ssl", post(routes::containers::issue_ssl))
         .route("/containers/{name}/status", get(routes::containers::status))
