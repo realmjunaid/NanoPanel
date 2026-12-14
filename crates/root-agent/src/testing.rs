@@ -456,7 +456,7 @@ impl Host for FakeHost {
                 }
                 ok(true)
             }
-            Prog::Clamdscan => {
+            Prog::SystemdRun if args.contains(&"/usr/bin/clamdscan") => {
                 fn walk(d: &Path, out: &mut String) {
                     let Ok(rd) = std::fs::read_dir(d) else { return };
                     for e in rd.flatten() {

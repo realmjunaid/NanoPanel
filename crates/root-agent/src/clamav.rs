@@ -154,6 +154,10 @@ pub fn power(host: &dyn Host, paths: &Paths, on: bool) -> R<String> {
 
 /// Scan a project's home folder. clamdscan opens the files itself and
 /// passes them to clamd (`--fdpass`), so clamd needs no access to them.
+/// It runs through systemd-run, outside the agent's own mount namespace
+/// (PrivateTmp): clamd's AppArmor profile refuses files passed from another
+/// namespace ("Not a regular file"). Low CPU and disk priority, so sites
+/// stay fast during a scan.
 pub fn scan(host: &dyn Host, paths: &Paths, site: &str) -> R<ScanResult> {
     site_name(site).map_err(|e| e.to_string())?;
     if !installed(host) || !unit(host, cv::DAEMON_UNIT).0 {
@@ -164,10 +168,13 @@ pub fn scan(host: &dyn Host, paths: &Paths, site: &str) -> R<ScanResult> {
         return Err(format!("{site} has no folder on this server."));
     }
     let root = home.to_string_lossy().to_string();
-    let o = host.run(Prog::Clamdscan, &["--fdpass", "--infected", "--stdout", &root]).map_err(|e| format!("clamdscan: {e}"))?;
+    let o = host
+        .run(Prog::SystemdRun, &["--quiet", "--wait", "--pipe", "--collect", "-p", "Nice=15", "-p", "IOSchedulingClass=idle", Prog::Clamdscan.path(), "--fdpass", "--infected", "--stdout", &root])
+        .map_err(|e| format!("clamdscan: {e}"))?;
     let r = cv::parse_scan(site, &root, &o.stdout);
-    // exit 1 = something found; 2 = the scan itself failed
-    if !o.ok && r.infected.is_empty() {
+    // exit 1 = something found; 2 = some files could not be read. Without
+    // the summary the scan itself did not run.
+    if !o.stdout.contains("SCAN SUMMARY") && r.infected.is_empty() {
         let msg = [o.stdout.trim(), o.stderr.trim()].into_iter().flat_map(str::lines).find(|l| l.contains("ERROR") || l.contains("rror")).unwrap_or("the scan failed").to_string();
         return Err(format!("Scan of {site} failed: {msg}"));
     }
@@ -255,6 +262,6 @@ mod tests {
         fs::write(home.join("public/eicar.com"), crate::testing::EICAR).unwrap();
         let r = scan(&h, &paths, "blog").unwrap();
         assert_eq!(r.infected, vec!["public/eicar.com (Eicar-Signature)"]);
-        assert!(calls(&h, "Clamdscan --fdpass --infected --stdout").len() == 2);
+        assert_eq!(calls(&h, "SystemdRun --quiet --wait --pipe --collect -p Nice=15 -p IOSchedulingClass=idle /usr/bin/clamdscan --fdpass --infected --stdout").len(), 2);
     }
 }

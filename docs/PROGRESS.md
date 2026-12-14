@@ -437,6 +437,10 @@ still to do.
 - Security fix found while testing: a MariaDB import ran the dump through `mariadb` as root, so a dump line like `\! command` ran as root. Imports and restores now use `--sandbox`. PostgreSQL imports run as the unprivileged `nobody` user over 127.0.0.1 with the role's own login (password in a file only `nobody` can read) and in one transaction, so a failed import changes nothing. psql has no sandbox switch: only import dumps you trust.
 - Tests: db_api `postgres_databases_connect_to_projects` (real PostgreSQL), MariaDB shell-escape test, e2e phase19.
 
+## v0.3.12 (2026-12-14): ClamAV scans work on the real server
+- Found on the VPS: every scan failed with "Not a regular file". The agent runs with PrivateTmp (its own mount namespace), and clamd's AppArmor profile refuses files passed from another namespace. clamdscan now runs through `systemd-run` in the normal namespace, at low CPU and disk priority (Nice=15, idle I/O) so sites stay fast. A scan counts as done when clamdscan prints its summary, even if a few files could not be read.
+- Tested on the VPS: install, signatures (version 28211), clamd at about 960 MB, off frees it, on again, scans of real projects.
+
 ## v0.3.11 (2026-12-14): ClamAV antivirus, manual and automatic scans
 - Services page, Security section: a ClamAV card. Install (apt: clamav, clamav-daemon, clamdscan; then the signatures with freshclam), an On/Off switch for the scanner (clamd) and signature updates (freshclam) together, and Uninstall (typed confirmation; removes the packages and signatures). Shows running or stopped, the signature date and version, and clamd's memory use.
 - RAM: clamd keeps the signatures in memory, about 1 GB. Install and On say so first and show the free memory; the agent refuses to turn it on with less than 1100 MB free (Install then leaves it off and says why). clamd.conf gets `ConcurrentDatabaseReload no`, so signature updates do not need twice the memory for a moment. Off frees it all (the clamd socket unit goes off too, so nothing starts it again).
