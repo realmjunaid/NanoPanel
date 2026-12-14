@@ -106,7 +106,7 @@ async fn panel_domain_view(st: &AppState) -> ApiResult<PanelDomainView> {
     let panel_port = st.cfg.listen.port();
     let ips = server_ips(st).await;
     let dns = match &domain {
-        Some(d) => Some(netinfo::check(&st.http, d, &ips).await),
+        Some(d) => crate::routes::sites::check_hosts(st, &[d.clone()], &ips).await.pop(),
         None => None,
     };
     let cert = match call_api(&st.cfg.agent_socket, &AgentCommand::PanelCertStatus).await {
@@ -199,8 +199,8 @@ pub async fn issue_panel_ssl(State(st): State<AppState>, user: AuthUser, Json(re
     let domain = panel_domain(&st).await.ok_or_else(|| ApiError::bad_request("Save a panel domain first."))?;
     if req.method == CertMethod::Http && !req.skip_dns_check {
         let ips = server_ips(&st).await;
-        let r = netinfo::check(&st.http, &domain, &ips).await;
-        if !r.points_here {
+        let r = crate::routes::sites::check_hosts(&st, &[domain.clone()], &ips).await.pop().unwrap();
+        if !r.connected() {
             return Err(ApiError::bad_request(format!("DNS does not point to this server yet for {domain}."))
                 .hint("Add an A record to this server's IP, wait a few minutes, then try again."));
         }

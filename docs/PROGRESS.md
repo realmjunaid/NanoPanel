@@ -437,6 +437,13 @@ still to do.
 - Security fix found while testing: a MariaDB import ran the dump through `mariadb` as root, so a dump line like `\! command` ran as root. Imports and restores now use `--sandbox`. PostgreSQL imports run as the unprivileged `nobody` user over 127.0.0.1 with the role's own login (password in a file only `nobody` can read) and in one transaction, so a failed import changes nothing. psql has no sandbox switch: only import dumps you trust.
 - Tests: db_api `postgres_databases_connect_to_projects` (real PostgreSQL), MariaDB shell-escape test, e2e phase19.
 
+## v0.3.9 (2026-12-14): temporary domains, DNS check through Cloudflare
+- Temporary domains (sslip.io). New Project has "My own domain" or "Temporary domain". A temporary one is `<path name>.<server IPv4 with dashes>.sslip.io`, works at once (sslip.io answers with the IP in the name, no DNS record) and gets HTTPS by itself in the background (`ssl.auto` in the audit log; `temp_domain_ssl = false` in config.toml turns that off). No www for it.
+- Domains tab: "Get temporary domain" (one per project, also for projects made with their own domain), a Temporary badge, and every domain can be removed, the primary too (the next one becomes primary); only the last one stays. API `POST /api/sites/{name}/domains/temp`; MCP `add_temp_domain` and `create_project` `temp_domain`.
+- DNS check behind a proxy. When a domain's addresses are not this server's (Cloudflare's orange cloud, or a wrong record), the panel makes a real test request: the agent writes a one-time random file (`WriteDnsProbe`, in the Let's Encrypt webroot, removed after ten minutes) and the panel fetches it through the domain. Only this server can answer with that token, so green means the domain really reaches here; a Cloudflare domain with a wrong origin stays red ("behind the Cloudflare proxy, but the test request did not reach this server"). Used by the DNS card, the SSL checks and the panel domain.
+- HTTPS site configs serve the check file too (for Cloudflare "Always Use HTTPS"); the agent rewrites older HTTPS configs once at start.
+- MCP page: the real Antigravity logo.
+
 ## v0.3.8 (2026-12-14): better MCP for AI agents, and the `nanopanel` skill
 - New `skills/nanopanel/` Agent Skill: SKILL.md (concepts, rules, short recipes), references/workflows.md, references/troubleshooting.md, and references/tools.md, which is generated from the tool table; a test fails if it goes stale. Published as its own repo, github.com/realmjunaid/NanoPanel-Skill (GitLab mirror gitlab.com/realmjunaid/NanoPanel-Skill); install with `npx skills add realmjunaid/NanoPanel-Skill -g`. `scripts/sync-skill.sh` copies `skills/nanopanel` (the source) into a checkout of that repo.
 - The MCP server serves the same text:

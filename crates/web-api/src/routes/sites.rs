@@ -254,6 +254,9 @@ pub struct CreateReq {
     pub bot_platform: Option<BotPlatform>,
     #[serde(default)]
     pub domain: String,
+    /// Use a free temporary address (`<name>.<server-ip>.sslip.io`) instead of `domain`.
+    #[serde(default)]
+    pub temp_domain: bool,
     #[serde(default = "yes")]
     pub www_redirect: bool,
     pub php: Option<PhpVersion>,
@@ -330,7 +333,8 @@ pub async fn create(State(st): State<AppState>, user: AuthUser, Json(req): Json<
     if !display_name.is_empty() {
         site::display_name(&display_name)?;
     }
-    let domain = req.domain.trim().to_lowercase();
+    let temp = req.temp_domain && req.kind.is_web();
+    let domain = if temp { temp_domain(&st, req.name.trim()).await? } else { req.domain.trim().to_lowercase() };
     let app = match (req.kind.is_app(), req.app) {
         (true, Some(a)) => {
             let (pa, pb) = free_ports(&st).await?;
@@ -343,7 +347,8 @@ pub async fn create(State(st): State<AppState>, user: AuthUser, Json(req): Json<
         name: req.name.trim().to_string(),
         kind: req.kind,
         domains: if req.kind.is_web() { vec![domain] } else { vec![] },
-        www_redirect: req.www_redirect && req.kind.is_web(),
+        // www.<name>.<ip>.sslip.io is of no use
+        www_redirect: req.www_redirect && req.kind.is_web() && !temp,
         php: if req.kind.is_php() { Some(req.php.unwrap_or(PhpVersion::Php83)) } else { None },
         upload_mb: 64,
         max_exec_secs: if req.kind.is_php() { 120 } else { 60 }, php_memory_mb: 256,
@@ -398,6 +403,9 @@ pub async fn create(State(st): State<AppState>, user: AuthUser, Json(req): Json<
     }
     tx.commit().await?;
     audit::record(&st.db, Entry { actor: &user.username, action: "site.create", target: &spec.name, ip: &user.ip, ok: true, detail: &format!("{} {}", spec.kind.label(), spec.primary()) }).await;
+    if temp {
+        crate::routes::ssl::auto_cert_for_temp_domain(&st, &spec.name, &user.username);
+    }
     Ok(Json(load(&st, &spec.name).await?.1))
 }
 
@@ -492,9 +500,55 @@ pub struct DomainReq {
     pub domain: String,
 }
 
+/// Free temporary addresses: sslip.io answers `<anything>.<a-b-c-d>.sslip.io`
+/// with the IPv4 address a.b.c.d, so no DNS record is needed.
+pub const TEMP_DOMAIN_SUFFIX: &str = ".sslip.io";
+
+pub fn is_temp_domain(d: &str) -> bool {
+    d.ends_with(TEMP_DOMAIN_SUFFIX)
+}
+
+/// `<name>.<server ip with dashes>.sslip.io` for a project.
+pub(crate) async fn temp_domain(st: &AppState, name: &str) -> ApiResult<String> {
+    let ip = server_ips(st)
+        .await
+        .into_iter()
+        .find_map(|ip| match ip {
+            std::net::IpAddr::V4(v) if !v.is_private() && !v.is_loopback() && !v.is_unspecified() && !v.is_link_local() => Some(v),
+            _ => None,
+        })
+        .ok_or_else(|| {
+            ApiError::bad_request("The server's public IPv4 address is not known, so a temporary domain cannot be made.")
+                .hint("Use your own domain, or set public_ips in /etc/nanopanel/config.toml.")
+        })?;
+    Ok(format!("{name}.{}{TEMP_DOMAIN_SUFFIX}", ip.to_string().replace('.', "-")))
+}
+
+/// Give a project its temporary sslip.io domain (from the Domains tab).
+pub async fn add_temp_domain(State(st): State<AppState>, user: AuthUser, Path(name): Path<String>) -> ApiResult<Json<SiteView>> {
+    let (_, v) = load(&st, &name).await?;
+    if !v.kind.is_web() {
+        return Err(ApiError::bad_request("A bot has no domains."));
+    }
+    if v.domains.iter().any(|d| is_temp_domain(&d.domain)) {
+        return Err(ApiError::bad_request("This project already has a temporary domain."));
+    }
+    let d = temp_domain(&st, &name).await?;
+    let view = add_domain_now(&st, &user, &name, d).await?;
+    // an HTTPS site gets its certificate expanded by add_domain_now
+    if !view.ssl {
+        crate::routes::ssl::auto_cert_for_temp_domain(&st, &name, &user.username);
+    }
+    Ok(view)
+}
+
 pub async fn add_domain(State(st): State<AppState>, user: AuthUser, Path(name): Path<String>, Json(req): Json<DomainReq>) -> ApiResult<Json<SiteView>> {
+    add_domain_now(&st, &user, &name, req.domain.trim().to_lowercase()).await
+}
+
+async fn add_domain_now(st: &AppState, user: &AuthUser, name: &str, d: String) -> ApiResult<Json<SiteView>> {
+    let (st, name) = (st.clone(), name.to_string());
     let (id, v) = load(&st, &name).await?;
-    let d = req.domain.trim().to_lowercase();
     if !v.kind.is_web() {
         return Err(ApiError::bad_request("A bot has no domains."));
     }
@@ -522,15 +576,23 @@ pub async fn add_domain(State(st): State<AppState>, user: AuthUser, Path(name): 
 
 pub async fn remove_domain(State(st): State<AppState>, user: AuthUser, Path((name, domain)): Path<(String, String)>) -> ApiResult<Json<SiteView>> {
     let (id, v) = load(&st, &name).await?;
-    let entry = v.domains.iter().find(|x| x.domain == domain).ok_or_else(ApiError::not_found)?;
-    if entry.primary {
-        return Err(ApiError::bad_request("The primary domain cannot be removed.").hint("Make another domain primary first."));
+    v.domains.iter().find(|x| x.domain == domain).ok_or_else(ApiError::not_found)?;
+    if v.domains.len() == 1 {
+        return Err(ApiError::bad_request("A project needs at least one domain.").hint("Add another domain (or a temporary one) first, then remove this one."));
     }
+    // removing the primary: the next domain takes its place
     let mut spec = spec_of(&v);
     spec.domains.retain(|x| *x != domain);
+    spec.validate()?;
     apply(&st, &spec).await?;
-    sqlx::query("DELETE FROM domains WHERE site_id = ? AND domain = ?").bind(id).bind(&domain).execute(&st.db).await?;
+    let mut tx = st.db.begin().await?;
+    sqlx::query("DELETE FROM domains WHERE site_id = ? AND domain = ?").bind(id).bind(&domain).execute(&mut *tx).await?;
+    sqlx::query("UPDATE domains SET is_primary = (domain = ?) WHERE site_id = ?").bind(spec.primary()).bind(id).execute(&mut *tx).await?;
+    tx.commit().await?;
     audit::record(&st.db, Entry { actor: &user.username, action: "domain.remove", target: &domain, ip: &user.ip, ok: true, detail: &name }).await;
+    if spec.ssl {
+        crate::routes::ssl::refresh_cert_in_background(&st, &name, &user.username);
+    }
     Ok(Json(load(&st, &name).await?.1))
 }
 
@@ -570,13 +632,32 @@ pub async fn server_ips(st: &AppState) -> Vec<std::net::IpAddr> {
     netinfo::combine_server_ips(&[], &local, &discovered)
 }
 
+/// Look up each host. A host whose addresses are not this server's (a proxy
+/// such as Cloudflare, or a wrong record) gets a real test request: the agent
+/// writes a one-time file that every site serves, and the panel fetches it
+/// through the domain. Only this server can answer with that token.
+pub(crate) async fn check_hosts(st: &AppState, hosts: &[String], ips: &[std::net::IpAddr]) -> Vec<netinfo::DnsResult> {
+    let mut out = Vec::new();
+    for h in hosts {
+        out.push(netinfo::check(&st.http, h, ips).await);
+    }
+    if out.iter().all(|r| r.points_here || r.addresses.is_empty()) {
+        return out;
+    }
+    let token = match call_api(&st.cfg.agent_socket, &AgentCommand::WriteDnsProbe).await {
+        Ok(AgentResponse::Done { message }) => message,
+        _ => return out,
+    };
+    for r in out.iter_mut().filter(|r| !r.points_here && !r.addresses.is_empty()) {
+        r.reached = netinfo::probe_url(&st.http, &format!("http://{}{}", r.host, netinfo::probe_path(&token)), &token).await;
+    }
+    out
+}
+
 pub async fn dns(State(st): State<AppState>, _u: AuthUser, Path(name): Path<String>) -> ApiResult<Json<DnsResp>> {
     let (_, v) = load(&st, &name).await?;
     let ips = server_ips(&st).await;
-    let mut hosts = Vec::new();
-    for h in spec_of(&v).all_hosts() {
-        hosts.push(netinfo::check(&st.http, &h, &ips).await);
-    }
+    let hosts = check_hosts(&st, &spec_of(&v).all_hosts(), &ips).await;
     Ok(Json(DnsResp { server_ips: ips, hosts }))
 }
 

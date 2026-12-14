@@ -166,6 +166,10 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
             Ok(cert) => AgentResponse::Cert { cert },
             Err(message) => AgentResponse::Error { message },
         },
+        AgentCommand::WriteDnsProbe => match sites::write_dns_probe(&agent.paths) {
+            Ok(message) => AgentResponse::Done { message },
+            Err(message) => AgentResponse::Error { message },
+        },
         AgentCommand::PanelCertStatus => match sites::panel_cert_status(agent.host.as_ref(), &agent.paths) {
             Ok(cert) => AgentResponse::Cert { cert },
             Err(message) => AgentResponse::Error { message },

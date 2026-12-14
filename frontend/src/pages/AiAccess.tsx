@@ -26,6 +26,7 @@ function ClientLogo({ c }: { c: Client }) {
   const l = CLIENT_LOGO[c];
   if (l) return <Logo name={l} className="size-4" />;
   if (c === "Hermes Agent") return <img src="/logos/hermes.svg" alt="" aria-hidden className="size-4 object-contain" />;
+  if (c === "Antigravity") return <img src="/logos/antigravity.webp" alt="" aria-hidden className="size-4 object-contain" />;
   return <Plug className="size-4" aria-hidden />;
 }
 

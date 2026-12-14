@@ -267,11 +267,12 @@ Create a website, app or bot project. kind: static, wordpress, laravel, node, py
 - `app` (object): Node.js, Python and bot projects.
 - `bot_platform` (`telegram` \| `discord`): Bots only.
 - `display_name` (string): Optional display name.
-- `domain` (string): Main domain, e.g. shop.example.com. Empty for bots.
+- `domain` (string): Main domain, e.g. shop.example.com. Empty for bots, or with temp_domain.
 - `folder` (string): Optional folder name to put the project in.
 - `kind` (`static` \| `wordpress` \| `laravel` \| `node` \| `python` \| `bot`, required): Project kind.
 - `name` (string, required): Short name: 3-20 lowercase letters and digits, starting with a letter, e.g. 'shop'. Becomes the Linux user np_<name>; cannot be changed later.
 - `php` (`7.4` \| `8.0` \| `8.1` \| `8.2` \| `8.3` \| `8.4`): PHP version (WordPress, Laravel).
+- `temp_domain` (boolean): Use a free temporary domain <name>.<server-ip>.sslip.io instead of 'domain' (works at once, no DNS; HTTPS is set up by itself). Add the real domain later with add_domain.
 - `www_redirect` (boolean): Redirect www to the main domain. Default true.
 
 ### `update_app_settings`
@@ -368,6 +369,12 @@ Make an earlier release of an app project live again.
 Add another domain to a project.
 
 - `domain` (string, required): e.g. www2.example.com
+- `name` (string, required): Project name as list_projects shows it, e.g. 'shop' (3-20 lowercase letters and digits).
+
+### `add_temp_domain`
+
+Give a project a free temporary domain <name>.<server-ip>.sslip.io (one per project; works without DNS). Remove it later with remove_domain.
+
 - `name` (string, required): Project name as list_projects shows it, e.g. 'shop' (3-20 lowercase letters and digits).
 
 ### `issue_ssl`
@@ -649,7 +656,7 @@ Replace a project's files and databases with a local backup (see list_backups).
 
 ### `remove_domain`
 
-Remove a domain from a project.
+Remove a domain from a project (also the main one: the next domain becomes main). The last domain cannot be removed.
 
 - `domain` (string, required): Domain to remove.
 - `name` (string, required): Project name as list_projects shows it, e.g. 'shop' (3-20 lowercase letters and digits).

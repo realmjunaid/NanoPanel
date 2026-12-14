@@ -439,7 +439,8 @@ fn build_all() -> Vec<Tool> {
             obj(json!({
                 "name": s("Short name: 3-20 lowercase letters and digits, starting with a letter, e.g. 'shop'. Becomes the Linux user np_<name>; cannot be changed later."),
                 "kind": e(&["static", "wordpress", "laravel", "node", "python", "bot"], "Project kind."),
-                "domain": s("Main domain, e.g. shop.example.com. Empty for bots."),
+                "domain": s("Main domain, e.g. shop.example.com. Empty for bots, or with temp_domain."),
+                "temp_domain": b("Use a free temporary domain <name>.<server-ip>.sslip.io instead of 'domain' (works at once, no DNS; HTTPS is set up by itself). Add the real domain later with add_domain."),
                 "display_name": s("Optional display name."),
                 "www_redirect": b("Redirect www to the main domain. Default true."),
                 "php": e(&["7.4", "8.0", "8.1", "8.2", "8.3", "8.4"], "PHP version (WordPress, Laravel)."),
@@ -460,7 +461,7 @@ fn build_all() -> Vec<Tool> {
             }), &["name", "kind"]),
             |a| {
                 seg(req_str(a, "name")?)?;
-                let mut body = pick(a, &["name", "kind", "domain", "display_name", "www_redirect", "php", "bot_platform", "folder"]);
+                let mut body = pick(a, &["name", "kind", "domain", "temp_domain", "display_name", "www_redirect", "php", "bot_platform", "folder"]);
                 if let Some(Value::Object(app)) = a.get("app") {
                     body["app"] = pick(app, &["node", "install_cmd", "build_cmd", "start_cmd", "health_path"]);
                 }
@@ -570,6 +571,10 @@ fn build_all() -> Vec<Tool> {
             "Add another domain to a project.",
             obj(json!({ "name": proj(), "domain": s("e.g. www2.example.com") }), &["name", "domain"]),
             |a| one(Method::POST, format!("/sites/{}/domains", path_arg(a, "name")?), Payload::Json(pick(a, &["domain"])))),
+        tool!("add_temp_domain", "Add a temporary domain", Operate, false,
+            "Give a project a free temporary domain <name>.<server-ip>.sslip.io (one per project; works without DNS). Remove it later with remove_domain.",
+            obj(json!({ "name": proj() }), &["name"]),
+            |a| one(Method::POST, format!("/sites/{}/domains/temp", path_arg(a, "name")?), Payload::None)),
         tool!("issue_ssl", "Get an SSL certificate", Operate, false,
             "Get a free Let's Encrypt certificate for a project's domains. method 'http' needs the domains to point at this server; 'cloudflare' needs a Cloudflare token in Settings.",
             obj(json!({ "name": proj(), "method": e(&["http", "cloudflare"], "Default http."), "skip_dns_check": b("Skip the check that domains point here.") }), &["name"]),
@@ -840,7 +845,7 @@ fn build_all() -> Vec<Tool> {
             obj(json!({ "name": proj(), "file": s("Backup file name from list_backups.") }), &["name", "file"]),
             |a| one(Method::POST, format!("/sites/{}/backups/{}/restore", path_arg(a, "name")?, path_arg(a, "file")?), Payload::None)),
         tool!("remove_domain", "Remove a domain", Full, true,
-            "Remove a domain from a project.",
+            "Remove a domain from a project (also the main one: the next domain becomes main). The last domain cannot be removed.",
             obj(json!({ "name": proj(), "domain": s("Domain to remove.") }), &["name", "domain"]),
             |a| one(Method::DELETE, format!("/sites/{}/domains/{}", path_arg(a, "name")?, path_arg(a, "domain")?), Payload::None)),
         tool!("delete_cron", "Delete a cron job", Full, true,

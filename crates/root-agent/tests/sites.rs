@@ -392,3 +392,43 @@ fn ssl_nginx_config_passes_real_nginx_test() {
         .unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 }
+
+#[test]
+fn dns_probe_file_is_one_time_and_old_ones_go() {
+    let (_d, paths, _h) = setup(false);
+    let a = sites::write_dns_probe(&paths).unwrap();
+    let b = sites::write_dns_probe(&paths).unwrap();
+    assert_eq!(a.len(), 32);
+    assert_ne!(a, b, "a new token every time");
+    let dir = paths.acme_webroot.join(".well-known/acme-challenge");
+    let file = dir.join(format!("nanopanel-probe-{a}"));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), a);
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o644, "Nginx must read it");
+    // files older than ten minutes are removed; certbot's own files are left alone
+    let old = std::fs::File::options().write(true).open(&file).unwrap();
+    old.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600)).unwrap();
+    std::fs::write(dir.join("certbot-token"), "x").unwrap();
+    sites::write_dns_probe(&paths).unwrap();
+    assert!(!file.exists());
+    assert!(dir.join(format!("nanopanel-probe-{b}")).exists());
+    assert!(dir.join("certbot-token").exists());
+}
+
+#[test]
+fn https_sites_from_older_versions_get_the_dns_check_location() {
+    let (_d, paths, h) = setup(false);
+    let mut s = spec("shop", SiteKind::Static, "shop.example.com");
+    sites::apply_site(&h, &paths, &s).unwrap();
+    s.ssl = true;
+    sites::apply_site(&h, &paths, &s).unwrap();
+    let conf = paths.nginx_conf("shop");
+    assert!(std::fs::read_to_string(&conf).unwrap().contains("nanopanel-probe-"));
+    // a config written by an older version: no check location
+    let old = std::fs::read_to_string(&conf).unwrap().replace("/.well-known/acme-challenge/nanopanel-probe-", "/old-");
+    std::fs::write(&conf, old).unwrap();
+    assert_eq!(sites::add_dns_probe_on_start(&h, &paths), vec!["shop".to_string()]);
+    assert!(std::fs::read_to_string(&conf).unwrap().contains("nanopanel-probe-"));
+    // nothing to do the second time
+    assert!(sites::add_dns_probe_on_start(&h, &paths).is_empty());
+}

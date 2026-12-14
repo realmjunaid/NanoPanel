@@ -36,6 +36,7 @@ impl T {
         let paths = temp_paths(&dir.path().join("sys"), false);
         let mut cfg = Config::for_tests(dir.path().join("data"));
         cfg.uploads_dir = Some(paths.uploads.clone());
+        cfg.public_ips = vec!["203.0.113.7".parse().unwrap()];
         let st = AppState::new(cfg).await.unwrap();
         let host = Arc::new(FakeHost::with_paths(false, &paths));
         let me = unsafe { libc::getuid() };
@@ -306,6 +307,12 @@ async fn scopes_decide_what_an_ai_may_do() {
     assert!(t.paths.nginx_conf_dir.join("np-blog.conf").exists());
     let (err, text, _) = t.tool(&op, "add_domain", json!({"name": "blog", "domain": "blog.example.org"})).await;
     assert!(!err, "{text}");
+    let (err, text, r) = t.tool(&op, "add_temp_domain", json!({"name": "blog"})).await;
+    assert!(!err, "{text}");
+    assert_eq!(r["structuredContent"]["domains"][2]["domain"], "blog.203-0-113-7.sslip.io");
+    let (err, text, r) = t.tool(&op, "create_project", json!({"name": "quick", "kind": "static", "temp_domain": true})).await;
+    assert!(!err, "{text}");
+    assert_eq!(r["structuredContent"]["primary_domain"], "quick.203-0-113-7.sslip.io");
     let (err, text, _) = t.tool(&op, "create_backup", json!({"name": "blog"})).await;
     assert!(!err, "{text}");
     // the panel's own validation answers as a tool error
@@ -336,7 +343,8 @@ async fn scopes_decide_what_an_ai_may_do() {
     assert!(!err, "{text}");
     assert!(!t.paths.nginx_conf_dir.join("np-blog.conf").exists());
     let (_, list) = t.call("GET", "/api/sites", None).await;
-    assert_eq!(list.as_array().unwrap().len(), 0);
+    let names: Vec<&str> = list.as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["quick"], "only the temporary-domain project is left");
 
     // audit: the key's name is the actor, for the tool and for the route
     let audit = t.audit().await;
@@ -372,7 +380,8 @@ async fn injection_in_arguments_is_refused() {
         assert!(err, "{tool} {args} was accepted: {text}");
     }
     let (_, list) = t.call("GET", "/api/sites", None).await;
-    assert_eq!(list.as_array().unwrap().len(), 0);
+    let names: Vec<&str> = list.as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap()).collect();
+    assert!(names.is_empty(), "{names:?}");
 }
 
 #[tokio::test]

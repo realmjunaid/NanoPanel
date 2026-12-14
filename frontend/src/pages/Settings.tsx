@@ -4,7 +4,7 @@ import { Link } from "@tanstack/react-router";
 import { Bell, Bot, Check, CheckCircle2, Globe, KeyRound, Lock, Palette, ShieldCheck, Award, XCircle } from "lucide-react";
 import { GithubSettings } from "./GitHub";
 import { UpdateCard } from "./Update";
-import { api, type AcmeView, type Me, type PanelDomainView, type TelegramView, type TotpSetup } from "../lib/api";
+import { api, dnsText, type AcmeView, type Me, type PanelDomainView, type TelegramView, type TotpSetup } from "../lib/api";
 import { Badge, Button, Card, CardTitle, ErrorBox, Field, Input, Skeleton, Toggle, useToast } from "../components/ui";
 import { PageHeader } from "../components/Layout";
 import { ACCENTS, getAccent, getTheme, setAccent, setTheme, type Accent, type Theme } from "../lib/theme";
@@ -184,15 +184,11 @@ function PanelDomain() {
           </form>
           {q.data.domain && q.data.dns && (
             <div className="flex items-start gap-2 text-sm" data-testid="panel-dns">
-              {q.data.dns.points_here ? <CheckCircle2 className="mt-0.5 size-4 text-ok" /> : <XCircle className="mt-0.5 size-4 text-warn" />}
+              {q.data.dns.points_here || q.data.dns.reached ? <CheckCircle2 className="mt-0.5 size-4 text-ok" /> : <XCircle className="mt-0.5 size-4 text-warn" />}
               <div>
                 <p className="font-medium">{q.data.domain}</p>
                 <p className="text-[var(--muted)]">
-                  {q.data.dns.points_here
-                    ? "points to this server"
-                    : q.data.dns.addresses.length
-                      ? `points to ${q.data.dns.addresses.join(", ")}`
-                      : "no DNS record yet"}
+                  {dnsText(q.data.dns)}
                 </p>
                 <p className="text-xs text-[var(--muted)]">
                   This server: {q.data.server_ips.length ? q.data.server_ips.join(", ") : "address not found"}

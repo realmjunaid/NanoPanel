@@ -474,6 +474,23 @@ pub fn secure_ols_on_start(host: &dyn Host, paths: &Paths) -> R<bool> {
     Ok(true)
 }
 
+/// At agent start: HTTPS sites written by versions before the DNS check
+/// get their Nginx config written again (validated, swapped, reloaded), so
+/// the check works through a proxy that forces HTTPS. Returns the names.
+pub fn add_dns_probe_on_start(host: &dyn Host, paths: &Paths) -> Vec<String> {
+    let mut done = Vec::new();
+    for spec in load_specs(paths).into_iter().filter(|s| s.ssl) {
+        let Ok(conf) = fs::read_to_string(paths.nginx_conf(&spec.name)) else { continue };
+        if conf.contains(site::DNS_PROBE_LOCATION) || !conf.contains("listen 443") {
+            continue;
+        }
+        if apply_site(host, paths, &spec).is_ok() {
+            done.push(spec.name);
+        }
+    }
+    done
+}
+
 pub fn apply_site(host: &dyn Host, paths: &Paths, spec: &SiteSpec) -> R<String> {
     spec.validate().map_err(|e| e.to_string())?;
     let mut all = load_specs(paths);
@@ -1195,4 +1212,36 @@ mod chown_tree_tests {
         assert_eq!(std::fs::metadata(t.join("a/x")).unwrap().permissions().mode() & 0o7777, 0o755);
         let _ = std::fs::remove_dir_all(&t);
     }
+}
+
+/// Name prefix of the DNS check files in the ACME webroot.
+pub const DNS_PROBE_PREFIX: &str = "nanopanel-probe-";
+
+/// Write a one-time DNS check file (see AgentCommand::WriteDnsProbe) and
+/// remove ones older than ten minutes. The token is random, so a server that
+/// merely copies this one's answers cannot pass the check for long.
+pub fn write_dns_probe(paths: &Paths) -> Result<String, String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = paths.acme_webroot.join(".well-known/acme-challenge");
+    fs::create_dir_all(&dir).map_err(io("acme webroot"))?;
+    let _ = fs::set_permissions(&paths.acme_webroot, fs::Permissions::from_mode(0o755));
+    if let Ok(rd) = fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            let old = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|d| d.as_secs() > 600);
+            if old && e.file_name().to_string_lossy().starts_with(DNS_PROBE_PREFIX) {
+                let _ = fs::remove_file(e.path());
+            }
+        }
+    }
+    let token = crate::files::random_hex(16);
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o644)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(dir.join(format!("{DNS_PROBE_PREFIX}{token}")))
+        .map_err(io("dns check file"))?;
+    f.write_all(token.as_bytes()).map_err(io("dns check file"))?;
+    Ok(token)
 }

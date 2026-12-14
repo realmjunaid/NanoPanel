@@ -63,6 +63,45 @@ pub struct DnsResult {
     pub addresses: Vec<IpAddr>,
     /// true when every address is this server (and there is at least one).
     pub points_here: bool,
+    /// The addresses are Cloudflare's (the orange-cloud proxy is on).
+    pub cloudflare: bool,
+    /// A test request through the domain came back from this server, so it
+    /// reaches here through a proxy (only checked when `points_here` is false).
+    pub reached: bool,
+}
+
+impl DnsResult {
+    /// The domain leads to this server, directly or through a proxy.
+    pub fn connected(&self) -> bool {
+        self.points_here || self.reached
+    }
+}
+
+/// Cloudflare's published ranges (cloudflare.com/ips).
+const CLOUDFLARE: &[&str] = &[
+    "173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22", "141.101.64.0/18", "108.162.192.0/18",
+    "190.93.240.0/20", "188.114.96.0/20", "197.234.240.0/22", "198.41.128.0/17", "162.158.0.0/15", "104.16.0.0/13",
+    "104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22",
+    "2400:cb00::/32", "2606:4700::/32", "2803:f800::/32", "2405:b500::/32", "2405:8100::/32", "2a06:98c0::/29", "2c0f:f248::/32",
+];
+
+pub fn is_cloudflare(ip: IpAddr) -> bool {
+    CLOUDFLARE.iter().filter_map(|c| crate::config::Cidr::parse(c).ok()).any(|c| c.contains(ip))
+}
+
+/// Path of the agent's one-time check file (see AgentCommand::WriteDnsProbe).
+pub fn probe_path(token: &str) -> String {
+    format!("/.well-known/acme-challenge/nanopanel-probe-{token}")
+}
+
+/// Fetch `url` and compare the body with `token`. Redirects (http to https)
+/// are followed; anything else, or no answer in a few seconds, is false.
+pub async fn probe_url(http: &reqwest::Client, url: &str, token: &str) -> bool {
+    let Ok(r) = http.get(url).timeout(Duration::from_secs(6)).send().await else { return false };
+    if !r.status().is_success() {
+        return false;
+    }
+    r.text().await.is_ok_and(|b| b.trim() == token)
 }
 
 fn normalize(ip: IpAddr) -> IpAddr {
@@ -140,7 +179,7 @@ pub fn combine_server_ips(configured: &[IpAddr], local: &[IpAddr], discovered: &
 pub fn cert_hosts(primary: &str, results: &[DnsResult]) -> Result<Vec<String>, Vec<String>> {
     let mut skip = Vec::new();
     let mut bad = Vec::new();
-    for r in results.iter().filter(|r| !r.points_here) {
+    for r in results.iter().filter(|r| !r.connected()) {
         if r.host == primary || !r.addresses.is_empty() {
             bad.push(r.host.clone());
         } else {
@@ -194,7 +233,8 @@ pub async fn lookup(http: &reqwest::Client, host: &str) -> Vec<IpAddr> {
 
 pub async fn check(http: &reqwest::Client, host: &str, server: &[IpAddr]) -> DnsResult {
     let addresses = lookup(http, host).await;
-    DnsResult { host: host.to_string(), addresses: addresses.clone(), points_here: points_here(&addresses, server) }
+    let cloudflare = !addresses.is_empty() && addresses.iter().all(|a| is_cloudflare(*a));
+    DnsResult { host: host.to_string(), points_here: points_here(&addresses, server), addresses, cloudflare, reached: false }
 }
 
 fn cached_public() -> Option<Vec<IpAddr>> {
@@ -281,7 +321,7 @@ mod tests {
     #[test]
     fn www_without_a_record_does_not_block_the_certificate() {
         let here: IpAddr = "187.77.146.79".parse().unwrap();
-        let r = |h: &str, a: Vec<IpAddr>, ok: bool| DnsResult { host: h.into(), addresses: a, points_here: ok };
+        let r = |h: &str, a: Vec<IpAddr>, ok: bool| DnsResult { host: h.into(), addresses: a, points_here: ok, cloudflare: false, reached: false };
         let primary = "alhadi.example.com";
         // primary points here, www has no record: leave www out
         let res = [r(primary, vec![here], true), r("www.alhadi.example.com", vec![], false)];
@@ -295,6 +335,60 @@ mod tests {
         // a host pointing somewhere else blocks (Let's Encrypt would fail on it)
         let res = [r(primary, vec![here], true), r("shop.example.com", vec!["1.1.1.1".parse().unwrap()], false)];
         assert_eq!(cert_hosts(primary, &res), Err(vec!["shop.example.com".to_string()]));
+    }
+
+    #[test]
+    fn cloudflare_addresses_are_recognised() {
+        // the addresses seen for a real proxied domain
+        for ip in ["104.21.58.194", "172.67.163.115", "2606:4700:3036::ac43:a373", "2606:4700:3037::6815:3ac2"] {
+            assert!(is_cloudflare(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["187.77.146.79", "1.1.1.1", "8.8.8.8", "2a02:4780:5e:2a::1"] {
+            assert!(!is_cloudflare(ip.parse().unwrap()), "{ip}");
+        }
+    }
+
+    #[test]
+    fn a_proxied_domain_that_reaches_here_does_not_block_the_certificate() {
+        let cf: IpAddr = "104.21.58.194".parse().unwrap();
+        let r = |reached: bool| DnsResult { host: "shop.example.com".into(), addresses: vec![cf], points_here: false, cloudflare: true, reached };
+        assert_eq!(cert_hosts("shop.example.com", &[r(true)]), Ok(vec![]));
+        // behind Cloudflare but the test request did not come back: blocked
+        assert_eq!(cert_hosts("shop.example.com", &[r(false)]), Err(vec!["shop.example.com".to_string()]));
+    }
+
+    /// A tiny HTTP server answering every request with `status` and `body`.
+    async fn serve(status: &'static str, body: &'static str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut c, _)) = l.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = c.read(&mut buf).await;
+                let resp = format!("HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+                let _ = c.write_all(resp.as_bytes()).await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn the_test_request_must_return_the_same_token() {
+        let http = reqwest::Client::new();
+        let tok = "0123456789abcdef0123456789abcdef";
+        assert_eq!(probe_path(tok), "/.well-known/acme-challenge/nanopanel-probe-0123456789abcdef0123456789abcdef");
+        // this server answers with the token
+        let here = serve("200 OK", "0123456789abcdef0123456789abcdef\n").await;
+        assert!(probe_url(&http, &format!("{here}{}", probe_path(tok)), tok).await);
+        // another server (a wrong origin behind the proxy) answers something else
+        let other = serve("200 OK", "<html>someone else's site</html>").await;
+        assert!(!probe_url(&http, &format!("{other}{}", probe_path(tok)), tok).await);
+        // Cloudflare's error page when the origin is down
+        let down = serve("521 Origin Down", "0123456789abcdef0123456789abcdef").await;
+        assert!(!probe_url(&http, &format!("{down}{}", probe_path(tok)), tok).await);
+        // nothing listening
+        assert!(!probe_url(&http, "http://127.0.0.1:9/x", tok).await);
     }
 
     #[test]

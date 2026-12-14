@@ -32,7 +32,9 @@ struct T {
 impl T {
     async fn new(ols: bool) -> T {
         let dir = tempfile::tempdir().unwrap();
-        let cfg = Config::for_tests(dir.path().join("data"));
+        let mut cfg = Config::for_tests(dir.path().join("data"));
+        // the server's public address (no network lookups in tests)
+        cfg.public_ips = vec!["203.0.113.7".parse().unwrap()];
         let st = AppState::new(cfg).await.unwrap();
         let paths = temp_paths(&dir.path().join("sys"), ols);
         let host = Arc::new(FakeHost::with_paths(ols, &paths));
@@ -103,14 +105,20 @@ async fn static_site_full_lifecycle() {
     assert_eq!(v["domains"].as_array().unwrap().len(), 2);
     let conf = std::fs::read_to_string(t.paths.nginx_conf_dir.join("np-blog.conf")).unwrap();
     assert!(conf.contains("blog.example.org"));
-    let (s, _) = t.call("DELETE", "/api/sites/blog/domains/example.com", None).await;
-    assert_eq!(s, StatusCode::BAD_REQUEST, "primary cannot be removed");
     let (s, v) = t.call("POST", "/api/sites/blog/domains/blog.example.org/primary", None).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["primary_domain"], "blog.example.org");
+    let (s, v) = t.call("POST", "/api/sites/blog/domains/example.com/primary", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    // the primary can be removed while another domain is left; that one becomes primary
     let (s, v) = t.call("DELETE", "/api/sites/blog/domains/example.com", None).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["domains"].as_array().unwrap().len(), 1);
+    assert_eq!(v["primary_domain"], "blog.example.org");
+    assert_eq!(v["domains"][0]["primary"], true);
+    // the last domain stays
+    let (s, v) = t.call("DELETE", "/api/sites/blog/domains/blog.example.org", None).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
 
     // settings
     let (s, v) = t.call("PUT", "/api/sites/blog/settings", Some(json!({"www_redirect": false, "php": null}))).await;
@@ -387,4 +395,47 @@ async fn project_title_is_free_text_and_the_identifier_stays_strict() {
     assert_eq!(s, StatusCode::BAD_REQUEST);
     let (_, v) = t.call("GET", "/api/sites", None).await;
     assert!(v.as_array().unwrap().iter().any(|s| s["display_name"] == "Al Hadi Store (BD)"), "{v}");
+}
+
+
+#[tokio::test]
+async fn temporary_sslip_domains() {
+    let t = T::new(false).await;
+    // created with a temporary domain: <name>.<server ip with dashes>.sslip.io, no www
+    let (s, v) = t.call("POST", "/api/sites", Some(json!({"name": "demo", "kind": "static", "temp_domain": true}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["primary_domain"], "demo.203-0-113-7.sslip.io");
+    assert_eq!(v["www_redirect"], false);
+    let conf = std::fs::read_to_string(t.paths.nginx_conf_dir.join("np-demo.conf")).unwrap();
+    assert!(conf.contains("server_name demo.203-0-113-7.sslip.io;"), "{conf}");
+    // only one temporary domain per project
+    let (s, v) = t.call("POST", "/api/sites/demo/domains/temp", None).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    // add a custom domain later, then drop the temporary one: the custom one becomes primary
+    let (s, v) = t.call("POST", "/api/sites/demo/domains", Some(json!({"domain": "demo.example.com"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = t.call("DELETE", "/api/sites/demo/domains/demo.203-0-113-7.sslip.io", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["primary_domain"], "demo.example.com");
+    // and generate it again from the Domains tab
+    let (s, v) = t.call("POST", "/api/sites/demo/domains/temp", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let doms: Vec<&str> = v["domains"].as_array().unwrap().iter().map(|d| d["domain"].as_str().unwrap()).collect();
+    assert_eq!(doms, ["demo.example.com", "demo.203-0-113-7.sslip.io"]);
+
+    // a project created with a custom domain can get one too
+    let (s, v) = t.call("POST", "/api/sites", Some(json!({"name": "shop", "kind": "static", "domain": "shop.example.com"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = t.call("POST", "/api/sites/shop/domains/temp", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["domains"][1]["domain"], "shop.203-0-113-7.sslip.io");
+    // nobody else may take another project's temporary domain
+    let (s, v) = t.call("POST", "/api/sites/demo/domains", Some(json!({"domain": "shop.203-0-113-7.sslip.io"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    // bots have no domains
+    let (s, v) = t.call("POST", "/api/sites", Some(json!({"name": "tgbot", "kind": "bot", "temp_domain": true, "app": {"install_cmd": "", "start_cmd": "python3 bot.py"}}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["domains"].as_array().unwrap().len(), 0);
+    let (s, _) = t.call("POST", "/api/sites/tgbot/domains/temp", None).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
 }

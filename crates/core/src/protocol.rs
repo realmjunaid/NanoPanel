@@ -162,6 +162,11 @@ pub enum AgentCommand {
         skip_hosts: Vec<String>,
     },
     CertStatus { name: String },
+    /// A one-time file in the Let's Encrypt webroot, served by every site at
+    /// /.well-known/acme-challenge/nanopanel-probe-<token>. The panel fetches
+    /// it through a domain to prove the domain reaches this server (also
+    /// behind a proxy such as Cloudflare). Answers Done with the token.
+    WriteDnsProbe,
     /// Point Nginx at the panel on `panel_port`, or remove it when `domain` is None.
     ApplyPanelDomain {
         domain: Option<String>,
@@ -470,7 +475,7 @@ impl AgentCommand {
         match self {
             AgentCommand::Ping | AgentCommand::ServiceStatus { .. } | AgentCommand::WebStackStatus
             | AgentCommand::ListBackups { .. } | AgentCommand::DeleteBackup { .. } | AgentCommand::CertStatus { .. }
-            | AgentCommand::PanelCertStatus => 15,
+            | AgentCommand::PanelCertStatus | AgentCommand::WriteDnsProbe => 15,
             AgentCommand::DeployStatus { .. } | AgentCommand::ListReleases { .. } | AgentCommand::AppStatus { .. }
             | AgentCommand::AppLogs { .. } | AgentCommand::GetEnv { .. } | AgentCommand::Deploy { .. } => 30,
             AgentCommand::ClearCache { .. } => 900,

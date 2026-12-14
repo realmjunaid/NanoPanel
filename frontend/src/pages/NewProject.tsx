@@ -87,6 +87,8 @@ export function NewProjectPage() {
   const [tab, setTab] = useState("php");
   const [kind, setKind] = useState<Choice>("wordpress");
   const [domain, setDomain] = useState("");
+  // "temp": a free <name>.<server-ip>.sslip.io address; the own domain can be added later
+  const [domainMode, setDomainMode] = useState<"custom" | "temp">("custom");
   const [name, setName] = useState("");
   const [nameTouched, setNameTouched] = useState(false);
   const [ident, setIdent] = useState("");
@@ -115,21 +117,26 @@ export function NewProjectPage() {
   const [platform, setPlatform] = useState<BotPlatform>("telegram");
   const phpBlocked = isPhp && !!stack && (!stack.openlitespeed || phpVersions.length === 0);
   // what the owner types ("My Telegram Bot"), and the short path name made from it
-  const effTitle = nameTouched || isBot ? name : titleFromDomain(domain);
+  const temp = domainMode === "temp" && !isBot;
+  const effTitle = nameTouched || isBot || temp ? name : titleFromDomain(domain);
   const effName = identEdit ? ident : slugify(effTitle, taken);
   const nameProblem = !effName ? "" : !IDENT.test(effName) ? "Use 3-20 lowercase letters or digits, starting with a letter." : taken.has(effName) ? "A project with this path name already exists." : "";
+  const serverV4 = (ws.data?.server_ips ?? []).find((ip) => /^\d+\.\d+\.\d+\.\d+$/.test(ip));
+  // the same rule as the server: <path name>.<ip with dashes>.sslip.io
+  const tempDomain = `${effName || "name"}.${serverV4 ? serverV4.replaceAll(".", "-") : "<server-ip>"}.sslip.io`;
   const hosts = useMemo(() => {
+    if (temp) return [];
     const d = domain.trim().toLowerCase();
     if (!d) return [];
     return www && !d.startsWith("www.") ? [d, `www.${d}`] : [d];
-  }, [domain, www]);
+  }, [domain, www, temp]);
 
   const oneClick = kind === "wordpress" && wp.on;
   const create = useMutation({
     mutationFn: async () => {
       setStep("Creating the project");
       const site = await api.post<Site>("/sites", {
-        name: effName, display_name: effTitle.trim() || effName, kind: apiKind, bot_platform: isBot ? platform : null, domain: isBot ? "" : domain.trim(), www_redirect: www && !isBot, php: isPhp ? chosenPhp : null,
+        name: effName, display_name: effTitle.trim() || effName, kind: apiKind, bot_platform: isBot ? platform : null, domain: isBot || temp ? "" : domain.trim(), temp_domain: temp, www_redirect: www && !isBot && !temp, php: isPhp ? chosenPhp : null,
         app: isApp(apiKind) && app ? { node: usesNode ? node : null, install_cmd: app.install, build_cmd: app.build, start_cmd: app.start, health_path: app.health || "/" } : null,
         folder: folder || null,
       });
@@ -294,10 +301,28 @@ export function NewProjectPage() {
               </>
             ) : (
             <div className="space-y-4">
-              <Field label="Domain" htmlFor="domain" help="Without http:// (for example example.com).">
-                <Input id="domain" value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="example.com" autoComplete="off" required inputMode="url" />
-              </Field>
-              <Toggle id="www" checked={www} onChange={setWww} label="Also answer on www (redirects to the domain)" />
+              <div role="radiogroup" aria-label="Domain type" className="grid gap-2 sm:grid-cols-2">
+                {([["custom", "My own domain", "example.com, pointed at this server"], ["temp", "Temporary domain", "Free address with HTTPS, no DNS needed"]] as const).map(([v, title, text]) => (
+                  <button key={v} type="button" role="radio" aria-checked={domainMode === v} onClick={() => setDomainMode(v)}
+                    className={`rounded-[var(--r-ctl)] border p-3 text-left transition-colors ${domainMode === v ? "border-accent bg-accent/10" : "border-[var(--border)] hover:bg-[var(--hover)]"}`}>
+                    <span className="block text-sm font-medium">{title}</span>
+                    <span className="block text-xs text-[var(--muted)]">{text}</span>
+                  </button>
+                ))}
+              </div>
+              {temp ? (
+                <div className="rounded-[var(--r-ctl)] bg-[var(--hover)] p-3 text-sm" data-testid="temp-domain">
+                  <p className="font-mono break-all">{tempDomain}</p>
+                  <p className="mt-1 text-xs text-[var(--muted)]">Made from the project's path name. It works at once (sslip.io points it at this server) and HTTPS is turned on by itself. Add your own domain later in the Domains tab.</p>
+                </div>
+              ) : (
+                <>
+                  <Field label="Domain" htmlFor="domain" help="Without http:// (for example example.com).">
+                    <Input id="domain" value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="example.com" autoComplete="off" required inputMode="url" />
+                  </Field>
+                  <Toggle id="www" checked={www} onChange={setWww} label="Also answer on www (redirects to the domain)" />
+                </>
+              )}
               <Field label="Project name" htmlFor="pname" help="Type it any way you like, with spaces.">
                 <Input id="pname" value={effTitle} onChange={(e) => { setNameTouched(true); setName(e.target.value); }} autoComplete="off" required maxLength={60} />
               </Field>
@@ -319,7 +344,7 @@ export function NewProjectPage() {
             <CardTitle>Summary</CardTitle>
             <dl className="mb-4 space-y-2 text-sm" data-testid="summary">
               <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Type</dt><dd>{isBot ? `${botLabel(platform)} (${usesNode ? "Node.js" : "Python"})` : INFO[kind].title}</dd></div>
-              {!isBot && <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Domain</dt><dd className="truncate">{domain || "-"}</dd></div>}
+              {!isBot && <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Domain</dt><dd className="truncate">{temp ? tempDomain : domain || "-"}</dd></div>}
               {usesNode && <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Node.js</dt><dd>{node}</dd></div>}
               <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Name</dt><dd className="truncate">{effTitle || "-"}</dd></div>
               <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Path name</dt><dd className="font-mono">{effName || "-"}</dd></div>
@@ -328,9 +353,9 @@ export function NewProjectPage() {
               <div className="flex justify-between gap-2"><dt className="text-[var(--muted)]">Served by</dt><dd>{isPhp ? "Nginx → OpenLiteSpeed" : isBot ? "systemd service" : isApp(apiKind) ? "Nginx → app port" : "Nginx"}</dd></div>
             </dl>
             {create.error && <div className="mb-3"><ErrorBox error={create.error} /></div>}
-            {wpProblem && domain && <p className="mb-3 text-sm text-warn">{wpProblem}</p>}
+            {wpProblem && (domain || temp) && <p className="mb-3 text-sm text-warn">{wpProblem}</p>}
             {step && <p className="mb-3 text-sm text-[var(--muted)]" role="status" data-testid="create-step">{step}...</p>}
-            <Button type="submit" className="w-full" loading={create.isPending} disabled={phpBlocked || (isBot ? !name.trim() : !domain) || !!wpProblem || !!nameProblem}>
+            <Button type="submit" className="w-full" loading={create.isPending} disabled={phpBlocked || (isBot || temp ? !name.trim() : !domain) || !!wpProblem || !!nameProblem}>
               <Rocket className="size-4" /> {oneClick ? "Create and install WordPress" : "Create project"}
             </Button>
           </Card>

@@ -25,6 +25,10 @@ pub struct Config {
     /// Public IPs of this server, for DNS checks. Detected when empty.
     #[serde(default)]
     pub public_ips: Vec<std::net::IpAddr>,
+    /// Request a Let's Encrypt certificate on its own when a project gets a
+    /// temporary sslip.io domain (default on; tests and the e2e sandbox turn it off).
+    #[serde(default)]
+    pub temp_domain_ssl: Option<bool>,
     /// Where deploy zips are stored for the agent. Default: <data_dir>/uploads.
     #[serde(default)]
     pub uploads_dir: Option<PathBuf>,
@@ -67,6 +71,7 @@ impl Config {
             insecure_http: true,
             allowed_ips: vec![],
             public_ips: vec![],
+            temp_domain_ssl: Some(false),
             uploads_dir: None,
             ram_mb_override: None,
             github_api: None,

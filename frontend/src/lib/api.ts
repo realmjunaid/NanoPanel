@@ -129,7 +129,16 @@ export interface AiKey { id: number; name: string; prefix: string; scope: AiScop
 export interface AiKeyCreated extends AiKey { key: string }
 export interface AcmeView { email: string | null; cloudflare_token_set: boolean }
 export interface WebStackResp { agent_ok: boolean; stack: { nginx: boolean; openlitespeed: boolean; php: PhpVersion[]; node: NodeVersion[]; python: boolean } | null; server_ips: string[] }
-export interface DnsHost { host: string; addresses: string[]; points_here: boolean }
+export interface DnsHost { host: string; addresses: string[]; points_here: boolean; cloudflare: boolean; reached: boolean }
+
+/** One line about where a domain leads, from the panel's DNS check and test request. */
+export function dnsText(h: DnsHost): string {
+  if (h.points_here) return "points to this server";
+  if (h.reached) return h.cloudflare ? "connected through the Cloudflare proxy (test request reached this server)" : "connected through a proxy (test request reached this server)";
+  if (!h.addresses.length) return "no DNS record yet";
+  if (h.cloudflare) return "behind the Cloudflare proxy, but the test request did not reach this server (check the A record in Cloudflare)";
+  return `points to ${h.addresses.join(", ")}, not this server`;
+}
 export interface DnsResp { server_ips: string[]; hosts: DnsHost[] }
 export type BackupReason = "manual" | "pre_delete" | "pre_restore" | "pre_change" | "scheduled";
 export interface Backup { file: string; size: number; created_at: number; reason: BackupReason }

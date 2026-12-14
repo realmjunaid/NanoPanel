@@ -109,6 +109,7 @@ pub fn router(st: AppState) -> Router {
         .route("/sites/{name}/title", axum::routing::put(sites::set_title))
         .route("/sites/{name}/bot-platform", axum::routing::put(sites::set_bot_platform))
         .route("/sites/{name}/domains", post(sites::add_domain))
+        .route("/sites/{name}/domains/temp", post(sites::add_temp_domain))
         .route("/sites/{name}/domains/{domain}", delete(sites::remove_domain))
         .route("/sites/{name}/domains/{domain}/primary", post(sites::make_primary))
         .route("/sites/{name}/dns", get(sites::dns))

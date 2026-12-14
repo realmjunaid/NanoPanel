@@ -2,7 +2,7 @@ import { lazy, Suspense, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { ArrowLeft, Archive, CheckCircle2, Download, Globe, Lock, LockOpen, RefreshCw, Star, Trash2, XCircle } from "lucide-react";
-import { api, isApp, type Backup, type BotPlatform, type DnsResp, type Folder, type PhpVersion, type Site, type SslView, type WebStackResp } from "../lib/api";
+import { api, dnsText, isApp, type Backup, type BotPlatform, type DnsResp, type Folder, type PhpVersion, type Site, type SslView, type WebStackResp } from "../lib/api";
 import { Badge, Button, Card, CardTitle, ConfirmDialog, EmptyState, ErrorBox, Field, Input, Select, Skeleton, Tabs, Toggle, useToast } from "../components/ui";
 import { kindColor } from "../lib/brand";
 import { KindIcon } from "../components/KindIcon";
@@ -42,11 +42,9 @@ function Dns({ site }: { site: Site }) {
         <ul className="space-y-2" data-testid="dns">
           {q.data.hosts.map((h) => (
             <li key={h.host} className="flex items-center gap-2 text-sm">
-              {h.points_here ? <CheckCircle2 className="size-4 text-ok" /> : <XCircle className="size-4 text-warn" />}
+              {h.points_here || h.reached ? <CheckCircle2 className="size-4 shrink-0 text-ok" /> : <XCircle className="size-4 shrink-0 text-warn" />}
               <span className="font-medium">{h.host}</span>
-              <span className="truncate text-[var(--muted)]">
-                {h.points_here ? "points to this server" : h.addresses.length ? `points to ${h.addresses.join(", ")}` : "no DNS record yet"}
-              </span>
+              <span className="truncate text-[var(--muted)]" title={h.addresses.join(", ")}>{dnsText(h)}</span>
             </li>
           ))}
           <li className="pt-1 text-xs text-[var(--muted)]" data-testid="server-ips">
@@ -151,6 +149,10 @@ function Domains({ site }: { site: Site }) {
   const add = useMutation({ mutationFn: () => api.post<Site>(`/sites/${site.name}/domains`, { domain: d }), onSuccess: (s) => { update(s); setD(""); toast("ok", "Domain added."); } });
   const remove = useMutation({ mutationFn: (x: string) => api.del<Site>(`/sites/${site.name}/domains/${x}`), onSuccess: (s) => { update(s); toast("ok", "Domain removed."); }, onError: (e: Error) => toast("error", e.message) });
   const primary = useMutation({ mutationFn: (x: string) => api.post<Site>(`/sites/${site.name}/domains/${x}/primary`), onSuccess: (s) => { update(s); toast("ok", "Primary domain changed."); }, onError: (e: Error) => toast("error", e.message) });
+  const temp = useMutation({ mutationFn: () => api.post<Site>(`/sites/${site.name}/domains/temp`), onSuccess: (s) => { update(s); toast("ok", "Temporary domain added. HTTPS is being set up."); }, onError: (e: Error) => toast("error", e.message) });
+  const isTemp = (x: string) => x.endsWith(".sslip.io");
+  const hasTemp = site.domains.some((x) => isTemp(x.domain));
+  const only = site.domains.length === 1;
   return (
     <div className="grid gap-6 lg:grid-cols-2">
       <Card>
@@ -158,13 +160,12 @@ function Domains({ site }: { site: Site }) {
         <ul className="divide-y divide-[var(--border)]" data-testid="domains">
           {site.domains.map((x) => (
             <li key={x.domain} className="flex flex-wrap items-center gap-2 py-3">
-              <span className="flex-1 font-medium break-all">{x.domain}</span>
+              <a href={`${site.ssl ? "https" : "http"}://${x.domain}`} target="_blank" rel="noreferrer" className="flex-1 font-medium break-all hover:underline">{x.domain}</a>
+              {isTemp(x.domain) && <Badge tone="amber">Temporary</Badge>}
               {x.primary ? <Badge tone="green">Primary</Badge> : (
-                <>
-                  <Button variant="secondary" onClick={() => primary.mutate(x.domain)} loading={primary.isPending && primary.variables === x.domain}><Star className="size-4" /> Make primary</Button>
-                  <Button variant="ghost" aria-label={`Remove ${x.domain}`} onClick={() => remove.mutate(x.domain)} loading={remove.isPending && remove.variables === x.domain}><Trash2 className="size-4" /></Button>
-                </>
+                <Button variant="secondary" onClick={() => primary.mutate(x.domain)} loading={primary.isPending && primary.variables === x.domain}><Star className="size-4" /> Make primary</Button>
               )}
+              <Button variant="ghost" aria-label={`Remove ${x.domain}`} disabled={only} title={only ? "A project needs at least one domain" : undefined} onClick={() => remove.mutate(x.domain)} loading={remove.isPending && remove.variables === x.domain}><Trash2 className="size-4" /></Button>
             </li>
           ))}
           {site.www_redirect && !site.primary_domain.startsWith("www.") && (
@@ -176,6 +177,12 @@ function Domains({ site }: { site: Site }) {
           <Button type="submit" loading={add.isPending}>Add</Button>
         </form>
         {add.error && <div className="mt-3"><ErrorBox error={add.error} /></div>}
+        {!hasTemp && (
+          <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-[var(--border)] pt-4">
+            <p className="flex-1 text-sm text-[var(--muted)]">Free temporary address (name.server-ip.sslip.io), works without DNS.</p>
+            <Button variant="secondary" onClick={() => temp.mutate()} loading={temp.isPending}>Get temporary domain</Button>
+          </div>
+        )}
       </Card>
       <Ssl site={site} />
       <div className="lg:col-span-2"><Dns site={site} /></div>

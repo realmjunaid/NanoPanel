@@ -102,6 +102,12 @@ async fn main() -> anyhow::Result<()> {
                 tracing::warn!("startup repair: {note}");
             }
         });
+        // HTTPS sites from before v0.3.9 do not serve the DNS check file over HTTPS yet
+        std::thread::spawn(|| {
+            for name in nanopanel_root_agent::sites::add_dns_probe_on_start(&RealHost, &Paths::system()) {
+                tracing::info!("Nginx config of {name} rewritten (DNS check over HTTPS)");
+            }
+        });
         // OpenLiteSpeed may hold a public 8088/7080 listener, or run an old config
         std::thread::spawn(|| match nanopanel_root_agent::sites::secure_ols_on_start(&RealHost, &Paths::system()) {
             Ok(true) => tracing::warn!("OpenLiteSpeed was public or ran an old config; rewrote it and restarted it fully"),

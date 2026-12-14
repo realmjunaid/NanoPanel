@@ -330,6 +330,14 @@ fn acme_location() -> String {
     format!("    # Let's Encrypt HTTP-01 challenges\n    location ^~ /.well-known/acme-challenge/ {{\n        root {ACME_WEBROOT};\n        default_type text/plain;\n    }}\n")
 }
 
+/// On HTTPS blocks: the panel's one-time DNS check files only (a proxy such
+/// as Cloudflare may send the check request over HTTPS).
+pub const DNS_PROBE_LOCATION: &str = "/.well-known/acme-challenge/nanopanel-probe-";
+
+fn probe_location() -> String {
+    format!("    # NanoPanel DNS check (a one-time file)\n    location ^~ {DNS_PROBE_LOCATION} {{\n        root {ACME_WEBROOT};\n        default_type text/plain;\n    }}\n")
+}
+
 fn ssl_lines(spec: &SiteSpec) -> String {
     let live = format!("{LETSENCRYPT_LIVE}/{}", spec.cert_name());
     format!(
@@ -358,8 +366,9 @@ pub fn render_panel_nginx(domain: &str, panel_port: u16, ssl: bool) -> String {
             acme = acme_location(),
         );
         out += &format!(
-            "server {{\n    listen 443 ssl http2;\n    listen [::]:443 ssl http2;\n{ssl}    server_name {domain};\n\n    access_log /var/log/nginx/np-panel.access.log;\n    error_log /var/log/nginx/np-panel.error.log warn;\n    client_max_body_size 2048m;\n\n    location / {{\n        proxy_pass https://127.0.0.1:{panel_port};\n        proxy_ssl_verify off;\n        proxy_http_version 1.1;\n        proxy_set_header Host $host;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header X-Forwarded-For $remote_addr;\n        proxy_set_header X-Forwarded-Proto $scheme;\n        proxy_set_header X-Forwarded-Host $host;\n        proxy_set_header Upgrade $http_upgrade;\n        proxy_set_header Connection $np_connection_upgrade;\n        proxy_read_timeout 3600s;\n        proxy_send_timeout 3600s;\n    }}\n}}\n",
+            "server {{\n    listen 443 ssl http2;\n    listen [::]:443 ssl http2;\n{ssl}{probe}    server_name {domain};\n\n    access_log /var/log/nginx/np-panel.access.log;\n    error_log /var/log/nginx/np-panel.error.log warn;\n    client_max_body_size 2048m;\n\n    location / {{\n        proxy_pass https://127.0.0.1:{panel_port};\n        proxy_ssl_verify off;\n        proxy_http_version 1.1;\n        proxy_set_header Host $host;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header X-Forwarded-For $remote_addr;\n        proxy_set_header X-Forwarded-Proto $scheme;\n        proxy_set_header X-Forwarded-Host $host;\n        proxy_set_header Upgrade $http_upgrade;\n        proxy_set_header Connection $np_connection_upgrade;\n        proxy_read_timeout 3600s;\n        proxy_send_timeout 3600s;\n    }}\n}}\n",
             ssl = panel_ssl_lines(),
+            probe = probe_location(),
         );
     } else {
         out += &format!(
@@ -410,7 +419,7 @@ pub fn render_nginx_as(spec: &SiteSpec, paused: bool) -> String {
         );
     }
     let listen = if spec.ssl {
-        format!("    listen 443 ssl http2;\n    listen [::]:443 ssl http2;\n{}", ssl_lines(spec))
+        format!("    listen 443 ssl http2;\n    listen [::]:443 ssl http2;\n{}{}", ssl_lines(spec), probe_location())
     } else {
         format!("    listen 80;\n    listen [::]:80;\n{}", acme_location())
     };
@@ -804,6 +813,8 @@ mod ssl_tests {
         assert!(c.contains("return 301 https://example.com$request_uri;"));
         assert!(c.contains("ssl_certificate /etc/letsencrypt/live/np-blog/fullchain.pem;"));
         assert_eq!(c.matches("listen 443 ssl http2;").count(), 2);
+        // the panel's DNS check file is served over HTTPS too (Cloudflare "Always Use HTTPS")
+        assert_eq!(c.matches(DNS_PROBE_LOCATION).count(), 1, "main HTTPS block only");
         assert!(c.contains("ssl_protocols TLSv1.2 TLSv1.3;"));
         let c = render_nginx(&spec(true, false));
         assert!(c.contains("return 301 https://$host$request_uri;"));

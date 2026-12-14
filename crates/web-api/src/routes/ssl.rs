@@ -69,10 +69,7 @@ async fn dns_results(st: &AppState, name: &str) -> ApiResult<(String, Vec<netinf
     let (_, v) = load_pub(st, name).await?;
     let spec = spec_pub(&v);
     let ips = server_ips(st).await;
-    let mut out = Vec::new();
-    for h in spec.all_hosts() {
-        out.push(netinfo::check(&st.http, &h, &ips).await);
-    }
+    let out = crate::routes::sites::check_hosts(st, &spec.all_hosts(), &ips).await;
     Ok((spec.primary().to_string(), out))
 }
 
@@ -132,7 +129,9 @@ pub async fn disable(State(st): State<AppState>, user: AuthUser, Path(name): Pat
 pub fn refresh_cert_in_background(st: &AppState, name: &str, actor: &str) {
     let (st, name, actor) = (st.clone(), name.to_string(), actor.to_string());
     tokio::spawn(async move {
-        let method = if secret(&st, "cloudflare_token").await.is_some() { CertMethod::Cloudflare } else { CertMethod::Http };
+        // a temporary sslip.io domain is not in the owner's Cloudflare zone: it needs HTTP checks
+        let has_temp = load_pub(&st, &name).await.map(|(_, v)| v.domains.iter().any(|d| crate::routes::sites::is_temp_domain(&d.domain))).unwrap_or(false);
+        let method = if secret(&st, "cloudflare_token").await.is_some() && !has_temp { CertMethod::Cloudflare } else { CertMethod::Http };
         // Leave out hosts that have no DNS record yet, so one missing www does not fail the rest.
         let skip = match method {
             CertMethod::Http => match dns_results(&st, &name).await {
@@ -146,6 +145,32 @@ pub fn refresh_cert_in_background(st: &AppState, name: &str, actor: &str) {
         if let Err(e) = r {
             telegram::alert(&st, format!("Could not update the certificate of {name}: {}", e.message));
         }
+    });
+}
+
+/// A temporary sslip.io domain points at this server from the start, so
+/// HTTPS can be turned on without a click. Hosts without DNS yet (a custom
+/// domain added earlier) are left out; a failure only goes to the audit log
+/// (the HTTPS button on the Domains tab still works).
+pub fn auto_cert_for_temp_domain(st: &AppState, name: &str, actor: &str) {
+    if st.cfg.temp_domain_ssl == Some(false) {
+        return;
+    }
+    let (st, name, actor) = (st.clone(), name.to_string(), actor.to_string());
+    tokio::spawn(async move {
+        let skip = match dns_results(&st, &name).await {
+            Ok((primary, results)) => match netinfo::cert_hosts(&primary, &results) {
+                Ok(skip) => skip,
+                Err(bad) => {
+                    let detail = format!("skipped: DNS does not point here yet: {}", bad.join(", "));
+                    audit::record(&st.db, Entry { actor: &actor, action: "ssl.auto", target: &name, ip: "", ok: false, detail: &detail }).await;
+                    return;
+                }
+            },
+            Err(_) => return,
+        };
+        let r = issue(&st, &name, CertMethod::Http, skip).await;
+        audit::record(&st.db, Entry { actor: &actor, action: "ssl.auto", target: &name, ip: "", ok: r.is_ok(), detail: r.as_ref().err().map(|e| e.message.as_str()).unwrap_or("temporary domain") }).await;
     });
 }
 
