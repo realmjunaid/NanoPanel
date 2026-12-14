@@ -437,7 +437,7 @@ still to do.
 - Security fix found while testing: a MariaDB import ran the dump through `mariadb` as root, so a dump line like `\! command` ran as root. Imports and restores now use `--sandbox`. PostgreSQL imports run as the unprivileged `nobody` user over 127.0.0.1 with the role's own login (password in a file only `nobody` can read) and in one transaction, so a failed import changes nothing. psql has no sandbox switch: only import dumps you trust.
 - Tests: db_api `postgres_databases_connect_to_projects` (real PostgreSQL), MariaDB shell-escape test, e2e phase19.
 
-## Unreleased: better MCP for AI agents, and the `nanopanel` skill
+## v0.3.8 (2026-12-14): better MCP for AI agents, and the `nanopanel` skill
 - New `skills/nanopanel/` Agent Skill: SKILL.md (concepts, rules, short recipes), references/workflows.md, references/troubleshooting.md, and references/tools.md, which is generated from the tool table; a test fails if it goes stale. Published as its own repo, github.com/realmjunaid/NanoPanel-Skill (GitLab mirror gitlab.com/realmjunaid/NanoPanel-Skill); install with `npx skills add realmjunaid/NanoPanel-Skill -g`. `scripts/sync-skill.sh` copies `skills/nanopanel` (the source) into a checkout of that repo.
 - The MCP server serves the same text:
   - a longer `instructions` text at initialize, with the rules;
