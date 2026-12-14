@@ -416,7 +416,7 @@ Install a Node.js major version on the server.
 Restart or reload one of the panel's system services.
 
 - `action` (`restart` \| `reload`): Default restart.
-- `service` (`nginx` \| `open_lite_speed` \| `mariadb` \| `postgresql` \| `redis` \| `fail2ban`, required): Service.
+- `service` (`nginx` \| `open_lite_speed` \| `mariadb` \| `postgresql` \| `redis` \| `fail2ban` \| `clamav`, required): Service.
 
 ### `write_file`
 
@@ -708,7 +708,7 @@ Delete an old (not live) release of an app project.
 Start (and enable) or stop (and disable) one of the panel's system services. Stopping Nginx takes every website offline.
 
 - `action` (`start` \| `stop`, required): What to do.
-- `service` (`nginx` \| `open_lite_speed` \| `mariadb` \| `postgresql` \| `redis` \| `fail2ban`, required): Service.
+- `service` (`nginx` \| `open_lite_speed` \| `mariadb` \| `postgresql` \| `redis` \| `fail2ban` \| `clamav`, required): Service.
 
 ### `set_firewall`
 

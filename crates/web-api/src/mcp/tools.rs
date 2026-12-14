@@ -602,7 +602,7 @@ fn build_all() -> Vec<Tool> {
             |a| one(Method::POST, "/runtimes/node".into(), Payload::Json(pick(a, &["version"])))),
         tool!("service_restart", "Restart a server service", Operate, false,
             "Restart or reload one of the panel's system services.",
-            obj(json!({ "service": e(&["nginx", "open_lite_speed", "mariadb", "postgresql", "redis", "fail2ban"], "Service."), "action": e(&["restart", "reload"], "Default restart.") }), &["service"]),
+            obj(json!({ "service": e(&["nginx", "open_lite_speed", "mariadb", "postgresql", "redis", "fail2ban", "clamav"], "Service."), "action": e(&["restart", "reload"], "Default restart.") }), &["service"]),
             |a| {
                 let act = match a.get("action").and_then(Value::as_str).unwrap_or("restart") {
                     x @ ("restart" | "reload") => x,
@@ -881,7 +881,7 @@ fn build_all() -> Vec<Tool> {
             |a| one(Method::DELETE, format!("/sites/{}/releases/{}", path_arg(a, "name")?, path_arg(a, "release")?), Payload::None)),
         tool!("service_start_stop", "Start or stop a server service", Full, true,
             "Start (and enable) or stop (and disable) one of the panel's system services. Stopping Nginx takes every website offline.",
-            obj(json!({ "service": e(&["nginx", "open_lite_speed", "mariadb", "postgresql", "redis", "fail2ban"], "Service."), "action": e(&["start", "stop"], "What to do.") }), &["service", "action"]),
+            obj(json!({ "service": e(&["nginx", "open_lite_speed", "mariadb", "postgresql", "redis", "fail2ban", "clamav"], "Service."), "action": e(&["start", "stop"], "What to do.") }), &["service", "action"]),
             |a| {
                 let act = match req_str(a, "action")? {
                     x @ ("start" | "stop") => x,

@@ -57,6 +57,20 @@ pub(crate) async fn send_file(st: &AppState, file: &str, size: u64, name: &str, 
         .into_response())
 }
 
+/// The file manager works on a normal project or a container project (both
+/// have a home folder and their own Linux user; the agent confines every
+/// operation to that folder and runs it as that user).
+async fn project(st: &AppState, name: &str) -> ApiResult<()> {
+    match sites::load_pub(st, name).await {
+        Ok(_) => Ok(()),
+        Err(e) if e.status == axum::http::StatusCode::NOT_FOUND => {
+            nanopanel_core::site::site_name(name).map_err(|_| ApiError::not_found())?;
+            sqlx::query_scalar::<_, i64>("SELECT id FROM containers WHERE name = ?").bind(name).fetch_optional(&st.db).await?.map(|_| ()).ok_or_else(ApiError::not_found)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 async fn files_call(st: &AppState, name: &str, op: FileOp) -> ApiResult<AgentResponse> {
     op.validate()?;
     call_api(&st.cfg.agent_socket, &AgentCommand::Files { name: name.to_string(), op }).await
@@ -69,7 +83,7 @@ pub struct PathQuery {
 }
 
 pub async fn list(State(st): State<AppState>, _u: AuthUser, Path(name): Path<String>, Query(q): Query<PathQuery>) -> ApiResult<Json<Vec<FileEntry>>> {
-    sites::load_pub(&st, &name).await?;
+    project(&st, &name).await?;
     match files_call(&st, &name, FileOp::List { path: q.path }).await? {
         AgentResponse::Entries { entries } => Ok(Json(entries)),
         _ => Err(unexpected()),
@@ -82,7 +96,7 @@ pub struct TextResp {
 }
 
 pub async fn read(State(st): State<AppState>, _u: AuthUser, Path(name): Path<String>, Query(q): Query<PathQuery>) -> ApiResult<Json<TextResp>> {
-    sites::load_pub(&st, &name).await?;
+    project(&st, &name).await?;
     match files_call(&st, &name, FileOp::Read { path: q.path }).await? {
         AgentResponse::Text { text } => Ok(Json(TextResp { text })),
         _ => Err(unexpected()),
@@ -90,7 +104,7 @@ pub async fn read(State(st): State<AppState>, _u: AuthUser, Path(name): Path<Str
 }
 
 pub async fn download(State(st): State<AppState>, user: AuthUser, Path(name): Path<String>, Query(q): Query<PathQuery>) -> ApiResult<Response> {
-    sites::load_pub(&st, &name).await?;
+    project(&st, &name).await?;
     let r = files_call(&st, &name, FileOp::Download { path: q.path.clone() }).await;
     audit::record(&st.db, Entry { actor: &user.username, action: "file.download", target: &name, ip: &user.ip, ok: r.is_ok(), detail: &q.path }).await;
     match r? {
@@ -101,7 +115,7 @@ pub async fn download(State(st): State<AppState>, user: AuthUser, Path(name): Pa
 
 /// Upload or save a file: the raw request body becomes the file at `path`.
 pub async fn upload(State(st): State<AppState>, user: AuthUser, Path(name): Path<String>, Query(q): Query<PathQuery>, body: Body) -> ApiResult<Json<serde_json::Value>> {
-    sites::load_pub(&st, &name).await?;
+    project(&st, &name).await?;
     nanopanel_core::files::rel_name(&q.path)?;
     let (id, mut guard, size) = save_upload(&st, body, "put", MAX_FILE_UPLOAD, "The file is larger than 1 GB.").await?;
     let r = files_call(&st, &name, FileOp::Write { path: q.path.clone(), upload: id }).await;
@@ -146,7 +160,7 @@ fn normalize_paths(op: &mut FileOp) {
 
 /// mkdir, create, rename, delete, chmod, zip, unzip.
 pub async fn op(State(st): State<AppState>, user: AuthUser, Path(name): Path<String>, Json(op): Json<FileOp>) -> ApiResult<Json<serde_json::Value>> {
-    sites::load_pub(&st, &name).await?;
+    project(&st, &name).await?;
     let mut op = op;
     normalize_paths(&mut op);
     if !op.mutates() || matches!(op, FileOp::Write { .. }) {

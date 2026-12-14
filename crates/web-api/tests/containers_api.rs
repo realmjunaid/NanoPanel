@@ -260,6 +260,20 @@ async fn a_compose_app_runs_is_backed_up_monitored_and_deleted() {
     let (_, v) = t.call("GET", "/api/monitoring/sites", None).await;
     assert!(v["sites"].as_array().unwrap().iter().any(|o| o["name"] == "store" && o["kind"] == "compose" && !o["latest"].is_null()), "{v}");
 
+    // the Files tab: the same file manager as other projects, confined to the
+    // project's own folder and run as its user
+    let (s, v) = t.call("POST", "/api/sites/store/files/op", Some(json!({"op": "mkdir", "path": "notes"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = t.call("GET", "/api/sites/store/files", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(v.as_array().unwrap().iter().any(|e| e["name"] == "notes"), "{v}");
+    let (s, _) = t.call("GET", "/api/sites/store/files/read?path=../../etc/passwd", None).await;
+    assert!(s.is_client_error(), "{s}");
+    let (s, _) = t.call("GET", "/api/sites/nosuchproj/files", None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (_, v) = t.call("GET", "/api/audit?limit=20", None).await;
+    assert!(v.to_string().contains("file.op"), "{v}");
+
     // delete: confirmation, then nothing is left
     let (s, _) = t.call("DELETE", "/api/containers/store", Some(json!({"confirm": "nope"}))).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);

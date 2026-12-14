@@ -29,10 +29,11 @@ pub enum ManagedService {
     NanoPanel,
     Redis,
     Fail2ban,
+    Clamav,
 }
 
 impl ManagedService {
-    pub const ALL: [ManagedService; 7] = [
+    pub const ALL: [ManagedService; 8] = [
         ManagedService::Nginx,
         ManagedService::OpenLiteSpeed,
         ManagedService::Mariadb,
@@ -40,12 +41,13 @@ impl ManagedService {
         ManagedService::NanoPanel,
         ManagedService::Redis,
         ManagedService::Fail2ban,
+        ManagedService::Clamav,
     ];
 
     /// May be stopped and started from the Services page. Nginx, MariaDB and
     /// the panel itself are needed by everything else.
     pub fn can_toggle(self) -> bool {
-        matches!(self, ManagedService::OpenLiteSpeed | ManagedService::Postgresql | ManagedService::Redis | ManagedService::Fail2ban)
+        matches!(self, ManagedService::OpenLiteSpeed | ManagedService::Postgresql | ManagedService::Redis | ManagedService::Fail2ban | ManagedService::Clamav)
     }
 
     /// The systemd unit name. Fixed strings only.
@@ -58,6 +60,8 @@ impl ManagedService {
             ManagedService::NanoPanel => "nanopanel.service",
             ManagedService::Redis => "redis-server.service",
             ManagedService::Fail2ban => "fail2ban.service",
+            // the scanner; freshclam and the socket follow it (clamav::power)
+            ManagedService::Clamav => "clamav-daemon.service",
         }
     }
 
@@ -70,6 +74,7 @@ impl ManagedService {
             ManagedService::NanoPanel => "NanoPanel",
             ManagedService::Redis => "Redis",
             ManagedService::Fail2ban => "Fail2ban",
+            ManagedService::Clamav => "ClamAV",
         }
     }
 }

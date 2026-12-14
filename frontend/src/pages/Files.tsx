@@ -74,7 +74,8 @@ function Editor({ site, path, onClose }: { site: string; path: string; onClose: 
 
 type Prompt = { kind: "mkdir" | "create" | "rename" | "chmod" | "zip" | "unzip"; entry?: FileEntry };
 
-export function FilesTab({ site }: { site: Site }) {
+/** A project's file manager. Container projects use it too (only the name and Linux user are needed). */
+export function FilesTab({ site }: { site: Pick<Site, "name" | "linux_user"> }) {
   const toast = useToast();
   const qc = useQueryClient();
   const [dir, setDir] = useState("");

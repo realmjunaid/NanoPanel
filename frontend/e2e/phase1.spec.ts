@@ -43,6 +43,7 @@ test("first-run setup, home, 2FA, sign out, sign in with 2FA", async ({ page }, 
   await expect(page.getByRole("heading", { name: "Home" })).toBeVisible();
   await expect(page.getByTestId("stats")).toContainText("Memory");
   await expect(page.getByTestId("services")).toContainText("Nginx");
+  await expect(page.getByTestId("services")).toContainText("ClamAV");
   await expect(page.getByText("Turn on two-factor sign-in")).toBeVisible();
 
   // enable 2FA

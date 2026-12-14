@@ -58,6 +58,17 @@ test("Containers: install Podman, refuse a malicious compose file, run a Compose
   await page.getByRole("tab", { name: "Logs" }).click();
   await expect(page.getByTestId("container-logs")).not.toHaveText("Loading...");
 
+  // files: the project's own folder, same file manager as other projects
+  await page.getByRole("tab", { name: "Files" }).click();
+  const files = page.getByTestId("file-list");
+  await page.getByRole("button", { name: "New folder" }).click();
+  await page.getByRole("dialog").getByLabel("Name").fill("notes");
+  await page.getByRole("button", { name: "OK" }).click();
+  await expect(files.getByRole("button", { name: "notes", exact: true })).toBeVisible();
+  await page.getByTestId("file-upload").setInputFiles({ name: "hello.txt", mimeType: "text/plain", buffer: Buffer.from("hi\n") });
+  await expect(page.getByText("Uploaded.")).toBeVisible();
+  await expect(page.getByTestId("file-hello.txt")).toBeVisible();
+
   // compose editor: shown on request, checked again on save
   await page.getByRole("tab", { name: "Settings" }).click();
   await page.getByTestId("open-compose").click();

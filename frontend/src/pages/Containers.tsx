@@ -15,6 +15,7 @@ import { METRIC } from "../lib/brand";
 import { slugify } from "./NewProject";
 import { SiteBackupSchedule, SiteRemoteBackups } from "./Backups";
 import { LocalBackups } from "./Project";
+import { FilesTab } from "./Files";
 
 export const CONTAINER_COLOR = { compose: "#2496ED", n8n: "#EA4B71", hermes: "#7C3AED", openclaw: "#E8590C" } as const;
 
@@ -355,7 +356,7 @@ const ACTIONS: { id: ContainerAction; label: string; icon: React.ReactNode; tone
   { id: "update", label: "Update", icon: <ArrowUpCircle className="size-4" /> },
 ];
 
-const TAB_NAMES = ["Overview", "Logs", "Settings", "Domain", "Resources", "Backups", "Danger zone"] as const;
+const TAB_NAMES = ["Overview", "Logs", "Files", "Settings", "Domain", "Resources", "Backups", "Danger zone"] as const;
 type TabName = (typeof TAB_NAMES)[number];
 
 function stateTone(s: string): "green" | "red" | "amber" | "neutral" {
@@ -378,6 +379,12 @@ export function ContainerProjectPage() {
       <Tabs items={TAB_NAMES} value={tab} onChange={setTab} className="mb-6" />
       {tab === "Overview" && <Overview p={p} />}
       {tab === "Logs" && <Logs p={p} />}
+      {tab === "Files" && (
+        <div className="space-y-3">
+          <p className="text-sm text-[var(--muted)]">The project's own folder on the server: its compose file, <code>.env</code> and the data folders it mounts. Files inside a container's image are not here. Some files a container wrote as another user cannot be changed from here.</p>
+          <FilesTab site={{ name: p.name, linux_user: p.linux_user }} />
+        </div>
+      )}
       {tab === "Settings" && (p.kind === "compose" ? <ComposeEditor p={p} /> : <AgentSettings p={p} />)}
       {tab === "Domain" && <DomainTab p={p} />}
       {tab === "Resources" && <ResourcesTab p={p} />}

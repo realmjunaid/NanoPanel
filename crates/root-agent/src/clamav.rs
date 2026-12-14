@@ -226,6 +226,26 @@ mod tests {
     }
 
     #[test]
+    fn home_and_services_controls_use_the_same_switch() {
+        use nanopanel_core::{protocol::ManagedService, system::ServiceAction};
+        let d = tempfile::tempdir().unwrap();
+        let paths = temp_paths(d.path(), false);
+        let h = FakeHost::with_paths(false, &paths);
+        fs::create_dir_all(paths.meminfo.parent().unwrap()).unwrap();
+        fs::write(&paths.meminfo, "MemAvailable: 3000000 kB\n").unwrap();
+        let ctl = |a| crate::system::service_control(&h, &paths, ManagedService::Clamav, a);
+        assert!(ManagedService::Clamav.can_toggle() && ManagedService::ALL.contains(&ManagedService::Clamav));
+        assert_eq!(ManagedService::Clamav.unit(), cv::DAEMON_UNIT);
+        assert!(ctl(ServiceAction::Start).unwrap_err().contains("not installed"));
+        setup(&h, &paths).unwrap();
+        // stop also stops freshclam and the socket, like the Services switch
+        assert!(ctl(ServiceAction::Stop).unwrap().contains("off"));
+        assert!(!status(&h, &paths).running && !status(&h, &paths).freshclam_running);
+        assert!(ctl(ServiceAction::Start).unwrap().contains("on"));
+        assert!(status(&h, &paths).running && status(&h, &paths).freshclam_running);
+    }
+
+    #[test]
     fn not_turned_on_without_memory() {
         let d = tempfile::tempdir().unwrap();
         let paths = temp_paths(d.path(), false);

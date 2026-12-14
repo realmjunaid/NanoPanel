@@ -385,6 +385,11 @@ pub fn service_control(host: &dyn Host, paths: &Paths, service: ManagedService, 
     if service == ManagedService::Postgresql {
         return crate::postgres::control(host, paths, action);
     }
+    // ClamAV: on/off also covers freshclam and the clamd socket, and checks
+    // free memory first, like the switch on the Services page
+    if service == ManagedService::Clamav && matches!(action, ServiceAction::Start | ServiceAction::Stop) {
+        return crate::clamav::power(host, paths, action == ServiceAction::Start);
+    }
     if matches!(action, ServiceAction::Start | ServiceAction::Stop) {
         let (verb, done) = if action == ServiceAction::Start { ("enable", "started") } else { ("disable", "stopped") };
         unit_ok(host, &[verb, "--now", unit], unit, verb)?;

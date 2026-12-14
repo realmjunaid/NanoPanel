@@ -16,6 +16,7 @@ export const BRAND = {
   php: "#777BB4",
   openlitespeed: "#2ba7df",
   fail2ban: "#b91c1c",
+  clamav: "#c2410c",
   nanopanel: "var(--accent)",
 } as const;
 
@@ -37,6 +38,7 @@ export function serviceColor(name: string): string {
   if (n.includes("redis")) return BRAND.redis;
   if (n.includes("litespeed") || n.includes("lshttpd")) return BRAND.openlitespeed;
   if (n.includes("fail2ban")) return BRAND.fail2ban;
+  if (n.includes("clamav")) return BRAND.clamav;
   if (n.includes("php")) return BRAND.php;
   if (n.includes("node")) return BRAND.node;
   if (n.includes("python")) return BRAND.python;
