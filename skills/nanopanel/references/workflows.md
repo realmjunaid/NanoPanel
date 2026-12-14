@@ -2,6 +2,8 @@
 
 Step-by-step recipes for jobs on a NanoPanel server, using its MCP tools. Each step names the tool and the arguments that matter. Check the result of every step before the next one.
 
+For the exact commands of a framework (Next.js, Nuxt, NestJS, Flask, FastAPI, Django, Streamlit, bots, Laravel) see `stacks.md` (MCP: `nanopanel_guide` topic `stacks`).
+
 ## Before any job
 
 1. `panel_overview`: get exact project names, your key's scope, what is installed and whether GitHub and Podman are ready.
@@ -113,6 +115,28 @@ Same as Node.js, with these differences:
 5. Changes later:
    - Edit the file: `container_update_compose`, then `container_action` with `action: "restart"`.
    - Newer images, with an automatic backup and rollback: `container_action` with `action: "update"`.
+
+## Ship new code to an existing app
+
+1. `get_project` and `list_releases`: what is live now.
+2. If env vars changed in the code, `set_env` first.
+3. GitHub projects: `git_deploy` (it takes the branch's latest commit; `git_status` shows which). Zip projects: `deploy_zip` with the new zip.
+4. `ok`: check `app_status` and open the domain. `failed`: the old release is still live; read `log_tail`, fix, deploy again.
+5. If the new release misbehaves after going live: `rollback_release` to the previous `release` id.
+
+## Add a domain to a project
+
+1. The owner points the new domain's A record at the server (`panel_overview` → `software.server_ips`).
+2. `add_domain` with `domain`. `dns_check` until it points here.
+3. `issue_ssl` again: the certificate is re-issued with every domain.
+4. To make it the main address: `make_primary_domain`. WordPress also needs `wordpress` `search_replace` from the old URL to the new one.
+
+## Move an app from another host
+
+1. Get the code (GitHub repo, or a zip from the owner) and the list of env vars from the old host.
+2. Create the project and settings for its stack (`stacks.md`), `set_env`, deploy.
+3. Data: SQLite files and uploads go into `data/` (`write_file` / `file_op` `unzip` into `shared/data`). For MySQL or PostgreSQL, the owner imports the dump on the panel's Databases page.
+4. Test on a temporary domain if the owner has one, then switch DNS of the real domain (`add_domain`, `dns_check`, `issue_ssl`).
 
 ## Databases for an app
 

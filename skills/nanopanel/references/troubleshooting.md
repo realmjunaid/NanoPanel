@@ -14,6 +14,32 @@ Symptom → where to look → usual fixes. Read before you change. Fix one cause
 | Container services | `container_status`, then `container_logs` with `service` |
 | What changed recently, and who changed it | `audit_log` |
 
+## Exact deploy and command errors
+
+Search the deploy's `log_tail` (or `deploy_status` `log`) for these messages. Stack-specific settings are in `references/stacks.md` (MCP: `nanopanel_guide` topic `stacks`).
+
+| Message (part) | What it means | Fix |
+|---|---|---|
+| `the app did not answer on port N within 60s` | The process runs but nothing answered on `PORT`. | Listen on `process.env.PORT` / `os.environ["PORT"]` and `127.0.0.1`, or put `{port}` in `start_cmd`. A slow start (big model, long migrations at boot): move that work to `build_cmd`. |
+| `the app stopped right after starting` | The start command crashed. | `app_logs`. Usual causes: wrong file in `start_cmd`, missing env var, missing build output (`dist/` not built: set `build_cmd`). |
+| `the bot stopped within 5 seconds` | The bot exited. | `app_logs`: wrong token, missing env var, or the script ends instead of polling. |
+| `` `npm ci` failed `` (or any `` `<cmd>` failed ``) | That install or build command exited with an error. | Read the lines above it in the log. `npm ci` needs `package-lock.json` in sync: use `npm install` otherwise. |
+| `is not allowed: commands run without a shell` | The command has `&&`, `\|`, `>`, `$`, `*`, `~` and so on. | One program per command; several steps go in a script run with `bash script.sh`. |
+| `the program must be a plain name like node, npm, python or ./start.sh` | The first word is a path (`/usr/bin/node`, `../x`, `venv/bin/python`). | Use the plain name: the venv and the Node runtime are already on the PATH. |
+| `{port} can only be used in the start command` | `{port}` in `install_cmd` or `build_cmd`. | Remove it there. |
+| `choose a Node.js version` / `Python apps do not use Node.js` | `node` is missing on a Node project, or set on a Python one. | `update_app_settings` with the right `node` (or create a `python` project). |
+| `python3 is not installed` / `could not create the Python virtualenv` | The server lacks `python3-venv`. | Tell the owner: `sudo apt-get install python3 python3-venv` on the server. |
+| `the zip has more than 50000 files` | `node_modules` or a venv is in the zip. | Leave them out (`git archive` makes a clean zip). |
+| `zip_base64 is not valid base64` / `This is not a .zip file` / `larger than 25 MB` | The encoded zip was cut, wrong, or too big. | Encode the whole file again (no line breaks); over 25 MB, use `git_connect` + `git_deploy`. |
+| `refusing to keep symlink in data/` | The code's `data/` folder has symlinks or special files. | Ship `data/` without links (or without `data/` at all). |
+| `there is no artisan file at the top of the code` | Laravel zip has the wrong top folder, or two levels. | Zip the Laravel root (where `artisan` is). |
+| `this site has no .env yet` | Laravel deploy without `app/.env`. | `write_file` `app/.env` first. |
+| `DB_DATABASE in .env is ...; it must be a database of this panel` | Laravel `.env` points at an outside or wrong database. | `create_database`, then fix `DB_DATABASE`. |
+| `Killed`, `JavaScript heap out of memory`, or the log stops mid-build | The build hit its memory limit (1024 MB default). | `set_limits` `build_memory_mb: 2048`; for Node also `NODE_OPTIONS=--max-old-space-size=1800` with `set_env`. |
+| Build stops after 15 minutes | Build timeout (900 s default). | `set_limits` `build_timeout_secs`, or make the build smaller. |
+| `EACCES` / `Read-only file system` at run time | The app writes outside its home, or into a release folder that is replaced. | Write into `data/` (kept) or `/tmp` (lost on restart). |
+| `Module not found` / `Cannot find module './Header'` only on the server | Linux file names are case-sensitive. | Match the import to the file name exactly. |
+
 ## 502 Bad Gateway on a Node.js or Python app
 
 The app is not listening where Nginx expects.

@@ -7,10 +7,11 @@ use serde_json::{json, Map, Value};
 
 use super::tools;
 
-pub const TOPICS: &[&str] = &["overview", "workflows", "troubleshooting", "tools"];
+pub const TOPICS: &[&str] = &["overview", "workflows", "stacks", "troubleshooting", "tools"];
 
 const SKILL: &str = include_str!("../../../../skills/nanopanel/SKILL.md");
 const WORKFLOWS: &str = include_str!("../../../../skills/nanopanel/references/workflows.md");
+const STACKS: &str = include_str!("../../../../skills/nanopanel/references/stacks.md");
 const TROUBLESHOOTING: &str = include_str!("../../../../skills/nanopanel/references/troubleshooting.md");
 const TOOLS: &str = include_str!("../../../../skills/nanopanel/references/tools.md");
 
@@ -25,7 +26,7 @@ Rules:
 6. Commands (start/install/build/cron) run without a shell: one program and its arguments. Web apps listen on 127.0.0.1:$PORT (or {port}).
 7. Do not repeat secrets (env values, passwords, tokens) in chat unless the owner asks.
 8. NanoPanel has no DNS server: the owner points DNS at the server; dns_check shows when it is right, then issue_ssl.
-For recipes call nanopanel_guide with topic 'workflows'; for errors, topic 'troubleshooting'. Every call is in the audit log as ai:<key name>. Agents that support skills can install the NanoPanel skill: https://github.com/realmjunaid/NanoPanel-Skill";
+For recipes call nanopanel_guide with topic 'workflows'; for exact settings per framework (Next.js, Django, Laravel, bots...), topic 'stacks'; for errors, topic 'troubleshooting'. Every call is in the audit log as ai:<key name>. Agents that support skills can install the NanoPanel skill: https://github.com/realmjunaid/NanoPanel-Skill";
 
 /// Skill frontmatter is for skill loaders, not for the reader.
 fn strip_frontmatter(s: &str) -> &str {
@@ -40,6 +41,7 @@ fn strip_frontmatter(s: &str) -> &str {
 pub fn topic(t: &str) -> &'static str {
     match t {
         "workflows" => WORKFLOWS,
+        "stacks" => STACKS,
         "troubleshooting" => TROUBLESHOOTING,
         "tools" => TOOLS,
         _ => strip_frontmatter(SKILL),
@@ -50,7 +52,8 @@ pub fn resources() -> Vec<Value> {
     let d = [
         ("overview", "NanoPanel: concepts and rules", "What NanoPanel is, how projects, deploys and containers work, and the rules for AI agents."),
         ("workflows", "NanoPanel: workflows", "Step-by-step recipes: deploy apps and bots, WordPress, Laravel, static sites, AI agents, Compose apps, databases, backups, staging."),
-        ("troubleshooting", "NanoPanel: troubleshooting", "Symptom -> where to look -> usual fixes."),
+        ("stacks", "NanoPanel: settings per framework", "Exact create_project settings, env vars and traps for Next.js, Express, Nuxt, NestJS, Flask, FastAPI, Django, bots, Laravel, WordPress and static sites; what a deploy does."),
+        ("troubleshooting", "NanoPanel: troubleshooting", "Exact error messages, symptom -> where to look -> usual fixes."),
         ("tools", "NanoPanel: tool reference", "Every MCP tool with its scope and arguments."),
     ];
     d.iter()
@@ -201,7 +204,7 @@ mod tests {
         for w in ["nginx_error", "nginx_access", "php_error", "php_access", "search_replace", "core_update", "plugin_update_all", "list_admins", "server_ips", "dry_run", "open_lite_speed", "log_tail", "network_mode", "cap_add", "bot_platform", "node_modules", "staging_of", "max_exec_secs", "php_memory_mb", "upload_mb", "build_memory_mb", "wait_secs", "start_cmd", "install_cmd", "build_cmd", "health_path", "admin_password", "admin_user", "admin_email", "dashboard_password", "panel_from", "www_redirect", "skip_dns_check", "timeout_secs", "content_base64", "zip_base64", "monthly_gb", "new_name", "cpu_percent", "memory_mb", "disk_mb", "build_timeout_secs"] {
             known.insert(w.to_string());
         }
-        for (doc, text) in [("SKILL.md", SKILL), ("workflows.md", WORKFLOWS), ("troubleshooting.md", TROUBLESHOOTING), ("INSTRUCTIONS", INSTRUCTIONS)] {
+        for (doc, text) in [("SKILL.md", SKILL), ("workflows.md", WORKFLOWS), ("stacks.md", STACKS), ("troubleshooting.md", TROUBLESHOOTING), ("INSTRUCTIONS", INSTRUCTIONS)] {
             for chunk in text.split('`').skip(1).step_by(2).chain(text.split_whitespace()) {
                 let w = chunk.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_');
                 let looks_like_tool = w.contains('_') && w.chars().all(|c| c.is_ascii_lowercase() || c == '_') && !w.starts_with('_') && !w.ends_with('_');

@@ -73,8 +73,41 @@ This skill lives at https://github.com/realmjunaid/NanoPanel-Skill (mirror: http
 | "My site is down" | `get_project` → `app_status` → `app_logs` / `site_log` (`nginx_error`, `php_error`) → `resource_usage` → fix → check again |
 | Update env and restart | `set_env` → `app_control restart` → `app_logs` |
 
-Full step-by-step recipes: `references/workflows.md` (MCP: `nanopanel_guide` topic `workflows`). Symptoms → causes → fixes: `references/troubleshooting.md` (topic `troubleshooting`). Every tool with its arguments: `references/tools.md` (topic `tools`).
+## 5. Before you deploy someone's code
 
-## 5. Reporting back
+Read the code first, then pick the kind and commands. Exact settings for each framework are in `references/stacks.md` (MCP: `nanopanel_guide` topic `stacks`).
+
+| The code has | Kind | Typical `app` settings |
+|---|---|---|
+| Express / Fastify / Hono server | `node` | `install_cmd: "npm ci"`, `start_cmd: "node server.js"` |
+| Next.js | `node` | `build_cmd: "npm run build"`, `start_cmd: "next start -H 127.0.0.1 -p {port}"` |
+| Vite / React / Vue front end only | `static` | build on your side, upload `dist/` into `public/` |
+| Flask | `python` | `install_cmd: "pip install -r requirements.txt"`, `start_cmd: "gunicorn -w 2 -b 127.0.0.1:{port} app:app"` |
+| FastAPI | `python` | `start_cmd: "uvicorn main:app --host 127.0.0.1 --port {port}"` |
+| Django | `python` | `build_cmd: "bash build.sh"` (collectstatic + migrate), `start_cmd: "gunicorn -w 2 -b 127.0.0.1:{port} mysite.wsgi:application"` |
+| Telegram / Discord bot (polling) | `bot` | `start_cmd: "python bot.py"` or `"node index.js"` with `node` set |
+| Laravel (`artisan`) | `laravel` | no `app`; write `app/.env`, build Vite assets on your side |
+| WordPress | `wordpress` | no `app`; `wordpress_install` after `issue_ssl` |
+
+Check these in the code before the first deploy; they cause most failed deploys:
+
+1. **Port and host**: a web app must listen on the `PORT` env var (or `{port}`) and `127.0.0.1`. Never a fixed port like 3000 or 8000.
+2. **One command each**: install, build and start are single commands without a shell. Several steps: a script in the code, run with `bash script.sh`.
+3. **Production server**: `next start`, `gunicorn`, `uvicorn`, `node dist/main.js`; not `npm run dev`, `nodemon` or `flask run`.
+4. **Env vars**: everything the code reads from the environment is set with `set_env` before the deploy (build-time variables such as `NEXT_PUBLIC_*` too).
+5. **Files that must survive a deploy** (SQLite, uploads, bot state) live in `data/`. Everything else in the release is replaced.
+6. **The health check** (`health_path`, default `/`) must answer below 500 within 60 seconds of start.
+7. **Clean zip**: no `node_modules`, venv, `.git` or `.env`; at most 25 MB (`git archive --format=zip -o app.zip HEAD` is a good way to make one). Bigger: `git_connect` + `git_deploy`.
+
+## 6. Where to read more
+
+| Need | File | MCP |
+|---|---|---|
+| Step-by-step jobs (new app, WordPress, Laravel, AI agent, Compose, databases, backups, staging, rollback) | `references/workflows.md` | `nanopanel_guide` topic `workflows` |
+| Exact settings, env vars and traps per framework; what a deploy does step by step | `references/stacks.md` | topic `stacks` |
+| Exact error messages, symptoms, causes and fixes | `references/troubleshooting.md` | topic `troubleshooting` |
+| Every tool with its arguments and key level | `references/tools.md` | topic `tools` |
+
+## 7. Reporting back
 
 The panel owner may not read code. When you finish, say in plain words what you changed, what you checked (for example "the site answers on https://..."), and anything they must do themselves (DNS records, a stronger key scope, a GitHub connection in Settings).

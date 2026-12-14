@@ -356,7 +356,7 @@ fn build_all() -> Vec<Tool> {
             none(), |_| Ok(Plan::Special(Special::Overview))),
         tool!("nanopanel_guide", "NanoPanel guide", Read, false,
             "How NanoPanel works and how to do common jobs with these tools: topic 'overview' (concepts and rules), 'workflows' (step-by-step recipes), 'troubleshooting' (symptom -> tool), 'tools' (every tool and its arguments). Read 'workflows' before a job you have not done here before.",
-            obj(json!({ "topic": e(&["overview", "workflows", "troubleshooting", "tools"], "Default overview.") }), &[]),
+            obj(json!({ "topic": e(&["overview", "workflows", "stacks", "troubleshooting", "tools"], "overview: concepts and rules; workflows: step-by-step jobs; stacks: exact settings per framework (Next.js, Django, Laravel, bots...); troubleshooting: error messages and fixes; tools: every tool. Default overview.") }), &[]),
             |a| {
                 let t = a.get("topic").and_then(Value::as_str).unwrap_or("overview");
                 if !super::guide::TOPICS.contains(&t) {
@@ -608,7 +608,7 @@ fn build_all() -> Vec<Tool> {
         // ----- operate: files, PHP sites, cron, limits, databases, staging -----
         tool!("write_file", "Write a file", Operate, false,
             "Create or replace one file in a project's folder (runs as the project's user). Give 'content' for text or 'content_base64' for any file, at most 5 MB. Saving a Laravel .env refreshes Laravel's cached settings. Node.js/Python/bot code changes need a deploy instead (files under releases/ are replaced by the next deploy).",
-            obj(json!({ "name": proj(), "path": s("File inside the project, e.g. 'public/index.html' or 'app/public/.env'."), "content": s("New text of the file."), "content_base64": s("New bytes, base64.") }), &["name", "path"]),
+            obj(json!({ "name": proj(), "path": s("File inside the project, e.g. 'public/index.html', or 'app/.env' for Laravel."), "content": s("New text of the file."), "content_base64": s("New bytes, base64.") }), &["name", "path"]),
             |a| {
                 let name = path_arg(a, "name")?;
                 let p = rel_path(a, "path")?;

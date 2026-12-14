@@ -150,7 +150,7 @@ No arguments.
 
 How NanoPanel works and how to do common jobs with these tools: topic 'overview' (concepts and rules), 'workflows' (step-by-step recipes), 'troubleshooting' (symptom -> tool), 'tools' (every tool and its arguments). Read 'workflows' before a job you have not done here before.
 
-- `topic` (`overview` \| `workflows` \| `troubleshooting` \| `tools`): Default overview.
+- `topic` (`overview` \| `workflows` \| `stacks` \| `troubleshooting` \| `tools`): overview: concepts and rules; workflows: step-by-step jobs; stacks: exact settings per framework (Next.js, Django, Laravel, bots...); troubleshooting: error messages and fixes; tools: every tool. Default overview.
 
 ### `dns_check`
 
@@ -418,7 +418,7 @@ Create or replace one file in a project's folder (runs as the project's user). G
 - `content` (string): New text of the file.
 - `content_base64` (string): New bytes, base64.
 - `name` (string, required): Project name as list_projects shows it, e.g. 'shop' (3-20 lowercase letters and digits).
-- `path` (string, required): File inside the project, e.g. 'public/index.html' or 'app/public/.env'.
+- `path` (string, required): File inside the project, e.g. 'public/index.html', or 'app/.env' for Laravel.
 
 ### `file_op`
 
