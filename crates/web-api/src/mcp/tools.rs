@@ -19,6 +19,8 @@ pub enum Payload {
     None,
     Json(Value),
     Zip(Vec<u8>),
+    /// Any bytes (a file's new content).
+    Raw(Vec<u8>),
 }
 
 pub struct Call {
@@ -30,6 +32,14 @@ pub struct Call {
 pub enum Special {
     /// Merge env vars into the current list (GET, then PUT).
     MergeEnv { name: String, set: Vec<(String, String)>, unset: Vec<String> },
+    /// Start a deploy (or look at one) and wait up to `wait_secs` for it to end.
+    WaitDeploy { name: String, start: Option<Call>, release: Option<String>, wait_secs: u64 },
+    /// One summary of the whole panel, from several read routes.
+    Overview,
+    /// Change some resource limits: read the current ones, merge, save.
+    MergeLimits { name: String, preset: Option<String>, fields: Map<String, Value> },
+    /// A page of the NanoPanel guide (the same text as the skill).
+    Guide { topic: String },
 }
 
 pub enum Plan {
@@ -185,6 +195,32 @@ fn rel_path(a: &Map<String, Value>, k: &str) -> Result<String, String> {
     Ok(p)
 }
 
+/// Largest file `write_file` accepts.
+pub const MAX_WRITE: usize = 5 * 1024 * 1024;
+
+fn nonempty(p: String, k: &str) -> Result<String, String> {
+    if p.is_empty() {
+        Err(format!("Give '{k}'."))
+    } else {
+        Ok(p)
+    }
+}
+
+/// A list of paths inside the project folder (1-200 of them).
+fn rel_paths(a: &Map<String, Value>, k: &str) -> Result<Vec<String>, String> {
+    let Some(Value::Array(v)) = a.get(k) else { return Err(format!("'{k}' must be a list of paths.")) };
+    if v.is_empty() || v.len() > 200 {
+        return Err(format!("'{k}' needs 1 to 200 paths."));
+    }
+    v.iter()
+        .map(|x| {
+            let mut m = Map::new();
+            m.insert("p".into(), x.clone());
+            nonempty(rel_path(&m, "p").map_err(|_| format!("Every entry of '{k}' must be a path inside the project folder, without '..'."))?, k)
+        })
+        .collect()
+}
+
 fn range(a: &Map<String, Value>) -> Result<String, String> {
     match a.get("range").and_then(Value::as_str).unwrap_or("1h") {
         r @ ("1h" | "6h" | "24h" | "7d" | "30d") => Ok(r.to_string()),
@@ -203,8 +239,15 @@ fn e(vals: &[&str], desc: &str) -> Value { json!({ "type": "string", "enum": val
 fn b(desc: &str) -> Value { json!({ "type": "boolean", "description": desc }) }
 fn n(min: u64, max: u64, desc: &str) -> Value { json!({ "type": "integer", "minimum": min, "maximum": max, "description": desc }) }
 fn map(desc: &str) -> Value { json!({ "type": "object", "additionalProperties": { "type": "string" }, "description": desc }) }
-fn proj() -> Value { s("Project name (the short name shown in the panel, e.g. 'shop').") }
-fn ctr() -> Value { s("Container project name.") }
+fn proj() -> Value { s("Project name as list_projects shows it, e.g. 'shop' (3-20 lowercase letters and digits).") }
+fn ctr() -> Value { s("Container project name as list_containers shows it.") }
+fn waits(default: u64) -> Value { n(0, 600, &format!("Seconds to wait for the deploy to finish (0 = do not wait). Default {default}. If it is still running then, call deploy_status with wait_secs.")) }
+
+/// Seconds to wait, 0..=600.
+fn wait_arg(a: &Map<String, Value>, default: u64) -> Result<u64, String> { Ok(opt_u64(a, "wait_secs", 600)?.unwrap_or(default)) }
+
+/// Default wait for deploys: under the 60-second tool timeout some clients use.
+pub const DEPLOY_WAIT: u64 = 50;
 fn confirm(what: &str) -> Value { s(&format!("Type the {what} again, exactly, to confirm. The same check as the panel's delete dialog.")) }
 fn ranges() -> Value { e(&["1h", "6h", "24h", "7d", "30d"], "Time range. Default 1h.") }
 
@@ -268,9 +311,9 @@ fn build_all() -> Vec<Tool> {
             "Deploy history (releases) of an app project; one is live.",
             obj(json!({ "name": proj() }), &["name"]), |a| get(format!("/sites/{}/releases", path_arg(a, "name")?))),
         tool!("deploy_status", "Deploy status", Read, false,
-            "Progress and build log of one deploy. Call it after deploy_zip or git_deploy until state is 'ok' or 'failed'.",
-            obj(json!({ "name": proj(), "release": s("Release id returned by the deploy.") }), &["name", "release"]),
-            |a| get(format!("/sites/{}/deploys/{}", path_arg(a, "name")?, path_arg(a, "release")?))),
+            "State ('running', 'ok' or 'failed') and build log of one deploy. Give wait_secs to wait until it ends.",
+            obj(json!({ "name": proj(), "release": s("Release id returned by the deploy."), "wait_secs": waits(0) }), &["name", "release"]),
+            |a| Ok(Plan::Special(Special::WaitDeploy { name: path_arg(a, "name")?, start: None, release: Some(path_arg(a, "release")?), wait_secs: wait_arg(a, 0)? }))),
         tool!("git_status", "GitHub source", Read, false,
             "The GitHub repository and branch a project deploys from, and its latest commit.",
             obj(json!({ "name": proj() }), &["name"]), |a| get(format!("/sites/{}/git", path_arg(a, "name")?))),
@@ -307,6 +350,56 @@ fn build_all() -> Vec<Tool> {
         tool!("list_cron", "List cron jobs", Read, false,
             "Scheduled (cron) jobs of a project, with their schedule, command and last run.",
             obj(json!({ "name": proj() }), &["name"]), |a| get(format!("/sites/{}/cron", path_arg(a, "name")?))),
+        // ----- read: guide, overview, more project details -----
+        tool!("panel_overview", "Panel overview", Read, false,
+            "Start here. One summary of the panel: version, your key's scope, server load, installed software, every project and container project with domains, and whether GitHub and Podman are ready.",
+            none(), |_| Ok(Plan::Special(Special::Overview))),
+        tool!("nanopanel_guide", "NanoPanel guide", Read, false,
+            "How NanoPanel works and how to do common jobs with these tools: topic 'overview' (concepts and rules), 'workflows' (step-by-step recipes), 'troubleshooting' (symptom -> tool), 'tools' (every tool and its arguments). Read 'workflows' before a job you have not done here before.",
+            obj(json!({ "topic": e(&["overview", "workflows", "troubleshooting", "tools"], "Default overview.") }), &[]),
+            |a| {
+                let t = a.get("topic").and_then(Value::as_str).unwrap_or("overview");
+                if !super::guide::TOPICS.contains(&t) {
+                    return Err("'topic' must be overview, workflows, troubleshooting or tools.".into());
+                }
+                Ok(Plan::Special(Special::Guide { topic: t.to_string() }))
+            }),
+        tool!("dns_check", "Check DNS", Read, false,
+            "Whether each domain of a project points at this server (A/AAAA records), and the server's addresses. Run it before issue_ssl.",
+            obj(json!({ "name": proj() }), &["name"]), |a| get(format!("/sites/{}/dns", path_arg(a, "name")?))),
+        tool!("resource_usage", "Resource usage", Read, false,
+            "A project's memory, CPU, processes and disk use now, against its limits.",
+            obj(json!({ "name": proj() }), &["name"]), |a| get(format!("/sites/{}/usage", path_arg(a, "name")?))),
+        tool!("get_limits", "Resource limits", Read, false,
+            "A project's resource limits (RAM, CPU, processes, disk, build limits), the presets, and how much room the server has.",
+            obj(json!({ "name": proj() }), &["name"]), |a| get(format!("/sites/{}/limits", path_arg(a, "name")?))),
+        tool!("project_databases", "Project databases", Read, false,
+            "Databases of one project (names, users, sizes). No passwords; see database_password.",
+            obj(json!({ "name": proj() }), &["name"]), |a| get(format!("/sites/{}/databases", path_arg(a, "name")?))),
+        tool!("database_tables", "Database tables", Read, false,
+            "Tables of a database with row counts and sizes. Give 'name' for a project's database, leave it out for a standalone one.",
+            obj(json!({ "name": proj(), "database": s("Database name.") }), &["database"]),
+            |a| match a.get("name").and_then(Value::as_str).filter(|x| !x.is_empty()) {
+                Some(n) => get(format!("/sites/{}/databases/{}/tables", seg(n)?, path_arg(a, "database")?)),
+                None => get(format!("/databases/standalone/{}/tables", path_arg(a, "database")?)),
+            }),
+        tool!("backups_overview", "Backups overview", Read, false,
+            "Backup storage (local, S3, Google Drive), schedules and the latest backup of every project.",
+            none(), |_| get("/backups".into())),
+        tool!("remote_backups", "Remote backups", Read, false,
+            "Backups of a project kept on the remote storage (S3 or Google Drive).",
+            obj(json!({ "name": proj() }), &["name"]), |a| get(format!("/sites/{}/backups/remote", path_arg(a, "name")?))),
+        tool!("github_repos", "GitHub repositories", Read, false,
+            "Repositories the panel's GitHub connection can deploy from (owner/repo, default branch).",
+            none(), |_| get("/github/repos".into())),
+        tool!("github_branches", "GitHub branches", Read, false,
+            "Branches of one repository.",
+            obj(json!({ "repo": s("owner/repo") }), &["repo"]),
+            |a| {
+                let r = req_str(a, "repo")?;
+                let (o, n) = r.split_once('/').ok_or("'repo' must be owner/repo.")?;
+                get(format!("/github/repos/{}/{}/branches", seg(o)?, seg(n)?))
+            }),
         // ----- read: containers -----
         tool!("container_runtime", "Container runtime", Read, false,
             "Whether Podman (rootless containers) is installed and ready.",
@@ -342,9 +435,9 @@ fn build_all() -> Vec<Tool> {
             }),
         // ----- operate: projects -----
         tool!("create_project", "Create project", Operate, false,
-            "Create a website, app or bot project. kind: static, wordpress, laravel, node, python or bot. Node/Python/bot need 'app' with start_cmd (bots: set node for a Node.js bot, leave it out for Python). Then deploy code with deploy_zip or git_connect + git_deploy.",
+            "Create a website, app or bot project. kind: static, wordpress, laravel, node, python or bot. Node/Python/bot need 'app' with start_cmd (bots: set node for a Node.js bot, leave it out for Python). Point the domain's DNS A record at the server first (dns_check), then issue_ssl. Deploy code with deploy_zip or git_connect + git_deploy; static and WordPress files go in with write_file.",
             obj(json!({
-                "name": s("Short name: lowercase letters, digits and dashes, e.g. 'shop'. Also the Linux user."),
+                "name": s("Short name: 3-20 lowercase letters and digits, starting with a letter, e.g. 'shop'. Becomes the Linux user np_<name>; cannot be changed later."),
                 "kind": e(&["static", "wordpress", "laravel", "node", "python", "bot"], "Project kind."),
                 "domain": s("Main domain, e.g. shop.example.com. Empty for bots."),
                 "display_name": s("Optional display name."),
@@ -357,9 +450,9 @@ fn build_all() -> Vec<Tool> {
                     "description": "Node.js, Python and bot projects.",
                     "properties": {
                         "node": e(&["18", "20", "22", "24"], "Node.js major version (Node apps and Node bots)."),
-                        "install_cmd": s("e.g. 'npm ci' or 'pip install -r requirements.txt'."),
+                        "install_cmd": s("e.g. 'npm ci' or 'pip install -r requirements.txt' (Python runs in its own venv)."),
                         "build_cmd": s("e.g. 'npm run build'. Optional."),
-                        "start_cmd": s("e.g. 'node server.js' or 'gunicorn app:app'. The app must listen on $PORT."),
+                        "start_cmd": s("One program and its arguments, no shell (no &&, |, $()). e.g. 'node server.js', 'gunicorn -b 127.0.0.1:{port} app:app', 'python bot.py'. Web apps must listen on 127.0.0.1 and the port in $PORT (or write {port})."),
                         "health_path": s("HTTP path checked after deploy. Default '/'.")
                     },
                     "required": ["start_cmd"]
@@ -383,8 +476,8 @@ fn build_all() -> Vec<Tool> {
             }), &["name", "start_cmd"]),
             |a| one(Method::PUT, format!("/sites/{}/app", path_arg(a, "name")?), Payload::Json(pick(a, &["node", "install_cmd", "build_cmd", "start_cmd", "health_path"])))),
         tool!("deploy_zip", "Deploy a zip", Operate, false,
-            "Deploy code to a Node.js, Python or bot project from a .zip file (base64, at most 25 MB). Returns a release id; follow it with deploy_status. For bigger projects use git_connect + git_deploy.",
-            obj(json!({ "name": proj(), "zip_base64": s("The .zip file, base64-encoded.") }), &["name", "zip_base64"]),
+            "Deploy code to a Laravel, Node.js, Python or bot project from a .zip file (base64, at most 25 MB; one top folder is stripped; leave out node_modules, venv and .git). Waits for the build and health check and returns the result with the end of the build log. If it fails the old release stays live. For bigger projects use git_connect + git_deploy.",
+            obj(json!({ "name": proj(), "zip_base64": s("The .zip file, base64-encoded."), "wait_secs": waits(DEPLOY_WAIT) }), &["name", "zip_base64"]),
             |a| {
                 let name = path_arg(a, "name")?;
                 let b64 = req_str(a, "zip_base64")?;
@@ -401,16 +494,21 @@ fn build_all() -> Vec<Tool> {
                 if !bytes.starts_with(b"PK") {
                     return Err("This is not a .zip file.".into());
                 }
-                one(Method::POST, format!("/sites/{name}/deploy"), Payload::Zip(bytes))
+                let start = Call { method: Method::POST, path: format!("/sites/{name}/deploy"), payload: Payload::Zip(bytes) };
+                Ok(Plan::Special(Special::WaitDeploy { name, start: Some(start), release: None, wait_secs: wait_arg(a, DEPLOY_WAIT)? }))
             }),
         tool!("git_connect", "Connect a GitHub repo", Operate, false,
             "Set the GitHub repository and branch an app project deploys from. GitHub must be connected in the panel's Settings first.",
             obj(json!({ "name": proj(), "repo": s("owner/repo"), "branch": s("Branch, e.g. main.") }), &["name", "repo", "branch"]),
             |a| one(Method::PUT, format!("/sites/{}/git", path_arg(a, "name")?), Payload::Json(pick(a, &["repo", "branch"])))),
         tool!("git_deploy", "Deploy from GitHub", Operate, false,
-            "Deploy the latest commit of the connected branch (or a given commit). Returns a release id; follow it with deploy_status.",
-            obj(json!({ "name": proj(), "sha": s("Optional full or short commit SHA.") }), &["name"]),
-            |a| one(Method::POST, format!("/sites/{}/git/deploy", path_arg(a, "name")?), Payload::Json(pick(a, &["sha"])))),
+            "Deploy the latest commit of the connected branch (or a given commit; see git_status). Waits like deploy_zip and returns the result with the end of the build log.",
+            obj(json!({ "name": proj(), "sha": s("Optional full or short commit SHA."), "wait_secs": waits(DEPLOY_WAIT) }), &["name"]),
+            |a| {
+                let name = path_arg(a, "name")?;
+                let start = Call { method: Method::POST, path: format!("/sites/{name}/git/deploy"), payload: Payload::Json(pick(a, &["sha"])) };
+                Ok(Plan::Special(Special::WaitDeploy { name, start: Some(start), release: None, wait_secs: wait_arg(a, DEPLOY_WAIT)? }))
+            }),
         tool!("app_control", "Start, stop or restart an app", Operate, false,
             "Start, stop or restart a Node.js, Python or bot project.",
             obj(json!({ "name": proj(), "action": e(&["start", "stop", "restart"], "What to do.") }), &["name", "action"]),
@@ -507,6 +605,147 @@ fn build_all() -> Vec<Tool> {
                 };
                 one(Method::POST, format!("/server/services/{}/{act}", path_arg(a, "service")?), Payload::None)
             }),
+        // ----- operate: files, PHP sites, cron, limits, databases, staging -----
+        tool!("write_file", "Write a file", Operate, false,
+            "Create or replace one file in a project's folder (runs as the project's user). Give 'content' for text or 'content_base64' for any file, at most 5 MB. Saving a Laravel .env refreshes Laravel's cached settings. Node.js/Python/bot code changes need a deploy instead (files under releases/ are replaced by the next deploy).",
+            obj(json!({ "name": proj(), "path": s("File inside the project, e.g. 'public/index.html' or 'app/public/.env'."), "content": s("New text of the file."), "content_base64": s("New bytes, base64.") }), &["name", "path"]),
+            |a| {
+                let name = path_arg(a, "name")?;
+                let p = rel_path(a, "path")?;
+                if p.is_empty() {
+                    return Err("Give the 'path' of a file.".into());
+                }
+                let bytes = match (a.get("content").and_then(Value::as_str), a.get("content_base64").and_then(Value::as_str)) {
+                    (Some(t), None) => t.as_bytes().to_vec(),
+                    (None, Some(b)) => base64::engine::general_purpose::STANDARD
+                        .decode(b.chars().filter(|c| !c.is_ascii_whitespace()).collect::<String>())
+                        .map_err(|_| "content_base64 is not valid base64.".to_string())?,
+                    _ => return Err("Give either 'content' or 'content_base64'.".into()),
+                };
+                if bytes.len() > MAX_WRITE {
+                    return Err("The file is larger than 5 MB.".into());
+                }
+                one(Method::POST, format!("/sites/{name}/files/upload?path={}", qv(&p)), Payload::Raw(bytes))
+            }),
+        tool!("file_op", "File operation", Operate, false,
+            "Change files in a project's folder (as the project's user): mkdir, create (empty file), rename (from -> to), chmod (mode like '644'), zip (paths -> dest .zip), unzip (path -> dest folder; existing files are replaced). Deleting is delete_files.",
+            obj(json!({
+                "name": proj(),
+                "op": e(&["mkdir", "create", "rename", "chmod", "zip", "unzip"], "What to do."),
+                "path": s("mkdir, create, chmod, unzip: the path."),
+                "from": s("rename: old path."), "to": s("rename: new path."),
+                "mode": s("chmod: octal permission bits, e.g. '644' or '755'."),
+                "paths": { "type": "array", "items": { "type": "string" }, "description": "zip: files and folders to put in the zip." },
+                "dest": s("zip: the new .zip file; unzip: the folder to extract into.")
+            }), &["name", "op"]),
+            |a| {
+                let name = path_arg(a, "name")?;
+                let body = match req_str(a, "op")? {
+                    o @ ("mkdir" | "create") => json!({ "op": o, "path": nonempty(rel_path(a, "path")?, "path")? }),
+                    "rename" => json!({ "op": "rename", "from": nonempty(rel_path(a, "from")?, "from")?, "to": nonempty(rel_path(a, "to")?, "to")? }),
+                    "chmod" => {
+                        let m = req_str(a, "mode")?;
+                        let mode = u32::from_str_radix(m, 8).ok().filter(|m| *m <= 0o777).ok_or("'mode' must be octal like '644'.")?;
+                        json!({ "op": "chmod", "path": nonempty(rel_path(a, "path")?, "path")?, "mode": mode })
+                    }
+                    "zip" => json!({ "op": "zip", "paths": rel_paths(a, "paths")?, "dest": nonempty(rel_path(a, "dest")?, "dest")? }),
+                    "unzip" => json!({ "op": "unzip", "path": nonempty(rel_path(a, "path")?, "path")?, "dest": rel_path(a, "dest")? }),
+                    _ => return Err("'op' must be mkdir, create, rename, chmod, zip or unzip.".into()),
+                };
+                one(Method::POST, format!("/sites/{name}/files/op"), Payload::Json(body))
+            }),
+        tool!("clear_cache", "Clear cache & reload", Operate, false,
+            "Laravel: clear and rebuild config, route and view caches. WordPress: flush its cache. Then reload PHP. Use after changing settings or code on these sites.",
+            obj(json!({ "name": proj() }), &["name"]), |a| one(Method::POST, format!("/sites/{}/clear-cache", path_arg(a, "name")?), Payload::None)),
+        tool!("update_project_settings", "Change site settings", Operate, false,
+            "Website settings: www redirect, PHP version, and for PHP sites the upload size, max run time and memory.",
+            obj(json!({ "name": proj(), "www_redirect": b("Redirect www to the main domain."), "php": e(&["7.4", "8.0", "8.1", "8.2", "8.3", "8.4"], "PHP version."), "upload_mb": n(1, 4096, "PHP upload limit, MB."), "max_exec_secs": n(1, 3600, "PHP max run time, seconds."), "php_memory_mb": n(16, 4096, "PHP memory limit, MB.") }), &["name", "www_redirect"]),
+            |a| one(Method::PUT, format!("/sites/{}/settings", path_arg(a, "name")?), Payload::Json(pick(a, &["www_redirect", "php", "upload_mb", "max_exec_secs", "php_memory_mb"])))),
+        tool!("make_primary_domain", "Make a domain primary", Operate, false,
+            "Make one of a project's domains its main domain.",
+            obj(json!({ "name": proj(), "domain": s("A domain the project already has.") }), &["name", "domain"]),
+            |a| one(Method::POST, format!("/sites/{}/domains/{}/primary", path_arg(a, "name")?, path_arg(a, "domain")?), Payload::None)),
+        tool!("set_limits", "Change resource limits", Operate, false,
+            "Change a project's resource limits. Give a preset (tiny, small, medium, large, unlimited), or single values (the rest stay as they are). See get_limits first.",
+            obj(json!({
+                "name": proj(),
+                "preset": e(&["tiny", "small", "medium", "large", "unlimited"], "Use a preset's values."),
+                "memory_mb": n(0, 1_048_576, "RAM limit, MB (0 = none)."), "cpu_percent": n(0, 10_000, "100 = one CPU core (0 = none)."),
+                "tasks": n(0, 100_000, "Max processes (0 = none)."), "disk_mb": n(0, 100_000_000, "Disk alert size, MB (0 = none)."),
+                "build_memory_mb": n(0, 1_048_576, "RAM for install/build steps, MB."), "build_timeout_secs": n(0, 86_400, "Time for install/build steps.")
+            }), &["name"]),
+            |a| {
+                let mut fields = Map::new();
+                for k in ["memory_mb", "cpu_percent", "tasks", "disk_mb", "build_memory_mb", "build_timeout_secs"] {
+                    if let Some(v) = opt_u64(a, k, 100_000_000)? {
+                        fields.insert(k.into(), json!(v));
+                    }
+                }
+                let preset = a.get("preset").and_then(Value::as_str).map(str::to_string);
+                if preset.is_none() && fields.is_empty() {
+                    return Err("Give a preset or at least one value.".into());
+                }
+                Ok(Plan::Special(Special::MergeLimits { name: path_arg(a, "name")?, preset, fields }))
+            }),
+        tool!("cron_job", "Change or run a cron job", Operate, false,
+            "update: replace a job's schedule, command, timeout and on/off. run: run a job once now. See list_cron for job ids.",
+            obj(json!({ "name": proj(), "job": n(1, 1_000_000, "Job id from list_cron."), "action": e(&["update", "run"], "What to do."), "schedule": s("update: 5-field cron schedule."), "command": s("update: command."), "timeout_secs": n(10, 86400, "update: time limit."), "enabled": b("update: on or off.") }), &["name", "job", "action"]),
+            |a| {
+                let name = path_arg(a, "name")?;
+                let job = opt_u64(a, "job", 1_000_000)?.ok_or("Give the 'job' id from list_cron.")?;
+                match req_str(a, "action")? {
+                    "run" => one(Method::POST, format!("/sites/{name}/cron/{job}/run"), Payload::None),
+                    "update" => {
+                        req_str(a, "schedule")?;
+                        req_str(a, "command")?;
+                        one(Method::PUT, format!("/sites/{name}/cron/{job}"), Payload::Json(pick(a, &["schedule", "command", "timeout_secs", "enabled"])))
+                    }
+                    _ => Err("'action' must be update or run.".into()),
+                }
+            }),
+        tool!("database_password", "Database password", Operate, false,
+            "The password of a database user (a secret; give it only to the app that needs it). Give 'name' for a project's database, leave it out for a standalone one.",
+            obj(json!({ "name": proj(), "database": s("Database name.") }), &["database"]),
+            |a| match a.get("name").and_then(Value::as_str).filter(|x| !x.is_empty()) {
+                Some(n) => get(format!("/sites/{}/databases/{}/password", seg(n)?, path_arg(a, "database")?)),
+                None => get(format!("/databases/standalone/{}/password", path_arg(a, "database")?)),
+            }),
+        tool!("connect_database", "Connect a database to an app", Operate, false,
+            "Put a standalone database's connection settings into a Node.js, Python or bot project's environment (DATABASE_URL and friends). Restart or deploy the app afterwards.",
+            obj(json!({ "database": s("Standalone database name."), "project": s("App project name.") }), &["database", "project"]),
+            |a| {
+                seg(req_str(a, "project")?)?;
+                one(Method::POST, format!("/databases/standalone/{}/connect", path_arg(a, "database")?), Payload::Json(pick(a, &["project"])))
+            }),
+        tool!("enable_redis", "Turn on Redis for a project", Operate, false,
+            "Give a project its own Redis user and password (Redis must be installed: server_software).",
+            obj(json!({ "name": proj() }), &["name"]), |a| one(Method::POST, format!("/sites/{}/redis", path_arg(a, "name")?), Payload::None)),
+        tool!("wordpress", "WordPress tools", Operate, false,
+            "WordPress maintenance with WP-CLI: info (version), list_admins, core_update, plugin_update_all, search_replace (from -> to in the database; dry_run true by default, set false to change). Make a backup first (create_backup) before updates.",
+            obj(json!({ "name": proj(), "action": e(&["info", "list_admins", "core_update", "plugin_update_all", "search_replace"], "What to do."), "from": s("search_replace: old text."), "to": s("search_replace: new text."), "dry_run": b("search_replace: only count. Default true.") }), &["name", "action"]),
+            |a| {
+                let body = match req_str(a, "action")? {
+                    x @ ("info" | "list_admins" | "core_update" | "plugin_update_all") => json!({ "action": x }),
+                    "search_replace" => json!({ "action": "search_replace", "from": req_str(a, "from")?, "to": req_str(a, "to")?, "dry_run": opt_bool(a, "dry_run")?.unwrap_or(true) }),
+                    _ => return Err("'action' must be info, list_admins, core_update, plugin_update_all or search_replace.".into()),
+                };
+                one(Method::POST, format!("/sites/{}/wordpress/cli", path_arg(a, "name")?), Payload::Json(body))
+            }),
+        tool!("wordpress_install", "Install WordPress", Operate, false,
+            "Install WordPress on an empty WordPress project (downloads it, makes the database, sets the admin). Use a strong random admin password and tell the owner.",
+            obj(json!({ "name": proj(), "title": s("Site title."), "admin_user": s("Admin user name."), "admin_email": s("Admin email."), "admin_password": s("Admin password, at least 12 characters.") }), &["name", "title", "admin_user", "admin_email", "admin_password"]),
+            |a| one(Method::POST, format!("/sites/{}/wordpress/install", path_arg(a, "name")?), Payload::Json(pick(a, &["title", "admin_user", "admin_email", "admin_password"])))),
+        tool!("create_staging", "Make a staging copy", Operate, false,
+            "Copy a project (files and databases) to a new staging project to try changes safely. Later push_staging copies it back over the live one.",
+            obj(json!({ "name": proj(), "domain": s("Optional domain for the copy.") }), &["name"]),
+            |a| one(Method::POST, format!("/sites/{}/staging", path_arg(a, "name")?), Payload::Json(pick(a, &["domain"])))),
+        tool!("clone_project", "Clone a project", Operate, false,
+            "Copy a project (files and databases) to a new project with its own name and domain.",
+            obj(json!({ "name": proj(), "new_name": s("Name of the copy."), "domain": s("Domain of the copy.") }), &["name", "new_name", "domain"]),
+            |a| {
+                let body = json!({ "name": seg(req_str(a, "new_name")?)?, "domain": req_str(a, "domain")? });
+                one(Method::POST, format!("/sites/{}/clone", path_arg(a, "name")?), Payload::Json(body))
+            }),
         // ----- operate: containers -----
         tool!("container_install_runtime", "Install Podman", Operate, false,
             "Install Podman (rootless containers) so container projects can run.",
@@ -514,7 +753,7 @@ fn build_all() -> Vec<Tool> {
         tool!("container_create", "Create a container project", Operate, false,
             "Create a Compose app (mode 'compose', give compose.yml and optional .env; see container_catalog) or an AI agent (mode 'agent', give template and its settings/secrets; see container_templates). The compose file is checked: no privileged mode, host mounts or host network. Set start true to start it right away.",
             obj(json!({
-                "name": s("Short name: lowercase letters, digits and dashes."),
+                "name": s("Short name: 3-20 lowercase letters and digits, starting with a letter."),
                 "mode": e(&["compose", "agent"], "Compose app or AI agent."),
                 "template": e(&["hermes", "openclaw", "n8n"], "AI agent template (mode 'agent')."),
                 "compose": s("compose.yml text (mode 'compose')."),
@@ -611,6 +850,21 @@ fn build_all() -> Vec<Tool> {
                 let job = opt_u64(a, "job", 1_000_000)?.ok_or("Give the 'job' id from list_cron.")?;
                 one(Method::DELETE, format!("/sites/{}/cron/{job}", path_arg(a, "name")?), Payload::None)
             }),
+        tool!("delete_files", "Delete files", Full, true,
+            "Delete files or folders in a project's folder. Cannot be undone; make a backup first (create_backup).",
+            obj(json!({ "name": proj(), "paths": { "type": "array", "items": { "type": "string" }, "description": "Files and folders to delete." } }), &["name", "paths"]),
+            |a| {
+                let paths = rel_paths(a, "paths")?;
+                one(Method::POST, format!("/sites/{}/files/op", path_arg(a, "name")?), Payload::Json(json!({ "op": "delete", "paths": paths })))
+            }),
+        tool!("push_staging", "Push staging to live", Full, true,
+            "Copy a staging project's files and databases over its live project (a backup of the live one is taken first). 'confirm' must repeat the LIVE project's name.",
+            obj(json!({ "name": s("The staging project's name."), "confirm": confirm("live project name") }), &["name", "confirm"]),
+            |a| one(Method::POST, format!("/sites/{}/push", path_arg(a, "name")?), Payload::Json(pick(a, &["confirm"])))),
+        tool!("restore_remote_backup", "Restore a remote backup", Full, true,
+            "Replace a project's files and databases with a backup from the remote storage (see remote_backups).",
+            obj(json!({ "name": proj(), "file": s("File name from remote_backups.") }), &["name", "file"]),
+            |a| one(Method::POST, format!("/sites/{}/backups/remote/{}/restore", path_arg(a, "name")?, path_arg(a, "file")?), Payload::None)),
         tool!("delete_release", "Delete a release", Full, true,
             "Delete an old (not live) release of an app project.",
             obj(json!({ "name": proj(), "release": s("Release id.") }), &["name", "release"]),
@@ -699,9 +953,56 @@ mod tests {
         let not_zip = base64::engine::general_purpose::STANDARD.encode(b"hello world");
         assert!((t.build)(&args(json!({"name": "a", "zip_base64": not_zip}))).is_err());
         let zip = base64::engine::general_purpose::STANDARD.encode(b"PK\x03\x04rest");
-        assert!(matches!((t.build)(&args(json!({"name": "a", "zip_base64": zip}))), Ok(Plan::One(_))));
+        assert!(matches!((t.build)(&args(json!({"name": "a", "zip_base64": zip.clone()}))), Ok(Plan::Special(Special::WaitDeploy { start: Some(_), wait_secs: DEPLOY_WAIT, .. }))));
+        assert!(matches!((t.build)(&args(json!({"name": "a", "zip_base64": zip, "wait_secs": 0}))), Ok(Plan::Special(Special::WaitDeploy { wait_secs: 0, .. }))));
+        assert!((t.build)(&args(json!({"name": "a", "zip_base64": "UEs=", "wait_secs": 601}))).is_err());
         let big = "A".repeat(MAX_ZIP / 3 * 4 + 2048);
         assert!((t.build)(&args(json!({"name": "a", "zip_base64": big}))).is_err());
+    }
+
+    #[test]
+    fn new_file_and_site_tools() {
+        let b = |name: &str, v: Value| (find(name).unwrap().build)(&args(v));
+        let body = |p: Result<Plan, String>| match p {
+            Ok(Plan::One(c)) => match c.payload {
+                Payload::Json(v) => (c.path, v),
+                Payload::Raw(r) => (c.path, json!(r.len())),
+                _ => (c.path, Value::Null),
+            },
+            _ => panic!("not one call"),
+        };
+        // chmod takes octal text
+        let (_, v) = body(b("file_op", json!({"name": "a", "op": "chmod", "path": "x.sh", "mode": "755"})));
+        assert_eq!(v, json!({"op": "chmod", "path": "x.sh", "mode": 0o755}));
+        for bad in ["999", "4755", "rwx", ""] {
+            assert!(b("file_op", json!({"name": "a", "op": "chmod", "path": "x", "mode": bad})).is_err(), "{bad}");
+        }
+        assert!(b("file_op", json!({"name": "a", "op": "delete", "path": "x"})).is_err(), "delete is its own full tool");
+        assert!(b("file_op", json!({"name": "a", "op": "rename", "from": "a", "to": "../b"})).is_err());
+        assert!(b("delete_files", json!({"name": "a", "paths": ["ok", "../../etc"]})).is_err());
+        assert!(b("delete_files", json!({"name": "a", "paths": []})).is_err());
+        let (p, v) = body(b("delete_files", json!({"name": "a", "paths": ["/public/old"]})));
+        assert_eq!((p.as_str(), v), ("/sites/a/files/op", json!({"op": "delete", "paths": ["public/old"]})));
+        // write_file: text or base64, bounded
+        let (p, n) = body(b("write_file", json!({"name": "a", "path": "public/index.html", "content": "<h1>hi</h1>"})));
+        assert_eq!((p.as_str(), n), ("/sites/a/files/upload?path=public%2Findex.html", json!(11)));
+        assert!(b("write_file", json!({"name": "a", "path": "x", "content": "a", "content_base64": "YQ=="})).is_err());
+        assert!(b("write_file", json!({"name": "a", "path": "", "content": "a"})).is_err());
+        assert!(b("write_file", json!({"name": "a", "path": "x", "content": "a".repeat(MAX_WRITE + 1)})).is_err());
+        // wordpress: fixed actions only, dry run by default
+        let (_, v) = body(b("wordpress", json!({"name": "a", "action": "search_replace", "from": "http://a", "to": "https://a"})));
+        assert_eq!(v["dry_run"], true);
+        assert!(b("wordpress", json!({"name": "a", "action": "reset_password", "user": "x", "password": "y"})).is_err());
+        assert!(b("wordpress", json!({"name": "a", "action": "eval"})).is_err());
+        // limits need something to change; preset is checked when applied
+        assert!(b("set_limits", json!({"name": "a"})).is_err());
+        assert!(matches!(b("set_limits", json!({"name": "a", "memory_mb": 512})), Ok(Plan::Special(Special::MergeLimits { .. }))));
+        // database tools pick project or standalone routes
+        assert_eq!(body(b("database_tables", json!({"name": "shop", "database": "shop_main"}))).0, "/sites/shop/databases/shop_main/tables");
+        assert_eq!(body(b("database_password", json!({"database": "sa_x"}))).0, "/databases/standalone/sa_x/password");
+        assert!(b("github_branches", json!({"repo": "nope"})).is_err());
+        assert!(b("github_branches", json!({"repo": "a/../b"})).is_err());
+        assert!(b("cron_job", json!({"name": "a", "job": 1, "action": "update"})).is_err(), "update needs schedule and command");
     }
 
     #[test]

@@ -400,3 +400,129 @@ async fn env_vars_merge_and_zip_checks() {
     let (err, text, _) = t.tool(&op, "deploy_zip", json!({"name": "tgbot", "zip_base64": "aGVsbG8="})).await;
     assert!(err && text.contains("zip"), "{text}");
 }
+
+#[tokio::test]
+async fn guide_resources_prompts_and_overview() {
+    let t = T::new().await;
+    let read = t.key("reader", "read").await;
+    let op = t.key("op", "operate").await;
+
+    // initialize carries the rules and announces resources and prompts
+    let v = t.rpc(&read, "initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}})).await;
+    let r = &v["result"];
+    assert!(r["instructions"].as_str().unwrap().contains("panel_overview"));
+    assert!(r["capabilities"]["resources"].is_object() && r["capabilities"]["prompts"].is_object());
+
+    // the guide as resources
+    let v = t.rpc(&read, "resources/list", json!({})).await;
+    let uris: Vec<String> = v["result"]["resources"].as_array().unwrap().iter().map(|r| r["uri"].as_str().unwrap().to_string()).collect();
+    assert!(uris.contains(&"nanopanel://guide/workflows".to_string()), "{uris:?}");
+    let v = t.rpc(&read, "resources/read", json!({"uri": "nanopanel://guide/workflows"})).await;
+    assert!(v["result"]["contents"][0]["text"].as_str().unwrap().contains("Deploy a Node.js web app"));
+    let v = t.rpc(&read, "resources/read", json!({"uri": "file:///etc/passwd"})).await;
+    assert_eq!(v["error"]["code"], -32002);
+
+    // and as a tool, for clients without resources
+    let (err, text, _) = t.tool(&read, "nanopanel_guide", json!({"topic": "tools"})).await;
+    assert!(!err && text.contains("### `deploy_zip`"), "{}", &text[..200.min(text.len())]);
+    let (err, text, _) = t.tool(&read, "nanopanel_guide", json!({})).await;
+    assert!(!err && text.contains("## 2. Rules") && !text.starts_with("---"));
+    let (err, _, _) = t.tool(&read, "nanopanel_guide", json!({"topic": "../../etc/passwd"})).await;
+    assert!(err);
+
+    // prompts
+    let v = t.rpc(&read, "prompts/list", json!({})).await;
+    assert!(v["result"]["prompts"].as_array().unwrap().iter().any(|p| p["name"] == "fix_site"));
+    let v = t.rpc(&read, "prompts/get", json!({"name": "deploy_app", "arguments": {"project": "shop", "source": "local"}})).await;
+    assert!(v["result"]["messages"][0]["content"]["text"].as_str().unwrap().contains("'shop'"));
+    let v = t.rpc(&read, "prompts/get", json!({"name": "deploy_app", "arguments": {}})).await;
+    assert_eq!(v["error"]["code"], -32602);
+
+    // overview: names, scope and next step in one call
+    let (err, text, _) = t.tool(&op, "create_project", json!({"name": "blog", "kind": "static", "domain": "blog.example.com"})).await;
+    assert!(!err, "{text}");
+    let (err, text, r) = t.tool(&read, "panel_overview", json!({})).await;
+    assert!(!err, "{text}");
+    let o = &r["structuredContent"];
+    assert_eq!(o["your_key"]["scope"], "read");
+    assert_eq!(o["projects"][0]["name"], "blog");
+    assert_eq!(o["projects"][0]["primary_domain"], "blog.example.com");
+    assert!(o["server"].is_object() && o["next"].is_string());
+
+    // a wrong name tells the AI where to look
+    let (err, text, _) = t.tool(&read, "get_project", json!({"name": "blgo"})).await;
+    assert!(err && text.contains("list_projects"), "{text}");
+}
+
+#[tokio::test]
+async fn files_limits_and_dns_through_mcp() {
+    let t = T::new().await;
+    let op = t.key("op", "operate").await;
+    let full = t.key("full", "full").await;
+    let (err, text, _) = t.tool(&op, "create_project", json!({"name": "site", "kind": "static", "domain": "site.example.com"})).await;
+    assert!(!err, "{text}");
+
+    // write, read back, mkdir, rename
+    let (err, text, _) = t.tool(&op, "write_file", json!({"name": "site", "path": "public/index.html", "content": "<h1>made by AI</h1>"})).await;
+    assert!(!err, "{text}");
+    let (err, text, _) = t.tool(&op, "read_file", json!({"name": "site", "path": "public/index.html"})).await;
+    assert!(!err && text.contains("made by AI"), "{text}");
+    let (err, text, _) = t.tool(&op, "file_op", json!({"name": "site", "op": "mkdir", "path": "public/img"})).await;
+    assert!(!err, "{text}");
+    let (err, text, _) = t.tool(&op, "file_op", json!({"name": "site", "op": "rename", "from": "public/index.html", "to": "public/home.html"})).await;
+    assert!(!err, "{text}");
+    let (err, text, _) = t.tool(&op, "list_files", json!({"name": "site", "path": "public"})).await;
+    assert!(!err && text.contains("home.html") && text.contains("img"), "{text}");
+    // escaping the project folder is refused, by the tool and again by the agent
+    let (err, _, _) = t.tool(&op, "write_file", json!({"name": "site", "path": "../../etc/cron.d/x", "content": "x"})).await;
+    assert!(err);
+    let (err, _, _) = t.tool(&op, "write_file", json!({"name": "site", "path": "/etc/cron.d/x", "content": "x"})).await;
+    assert!(err || !std::path::Path::new("/etc/cron.d/x").exists());
+    // deleting needs a full key
+    let (err, text, _) = t.tool(&op, "delete_files", json!({"name": "site", "paths": ["public/img"]})).await;
+    assert!(err && text.contains("Refused"), "{text}");
+    let (err, text, _) = t.tool(&full, "delete_files", json!({"name": "site", "paths": ["public/img"]})).await;
+    assert!(!err, "{text}");
+
+    // limits: change one value, keep the rest
+    let (_, _, before) = t.tool(&op, "get_limits", json!({"name": "site"})).await;
+    let tasks = before["structuredContent"]["limits"]["tasks"].clone();
+    let (err, text, r) = t.tool(&op, "set_limits", json!({"name": "site", "disk_mb": 2048})).await;
+    assert!(!err, "{text}");
+    assert_eq!(r["structuredContent"]["limits"]["disk_mb"], 2048);
+    assert_eq!(r["structuredContent"]["limits"]["tasks"], tasks);
+    assert_eq!(r["structuredContent"]["limits"]["preset"], "custom");
+    let (err, _, _) = t.tool(&op, "set_limits", json!({"name": "site", "preset": "huge"})).await;
+    assert!(err);
+
+    // dns and cron
+    let (err, text, _) = t.tool(&op, "dns_check", json!({"name": "site"})).await;
+    assert!(!err, "{text}");
+    let (err, text, _) = t.tool(&op, "create_cron", json!({"name": "site", "schedule": "0 3 * * *", "command": "echo hi"})).await;
+    assert!(!err, "{text}");
+    let (err, text, _) = t.tool(&op, "create_cron", json!({"name": "site", "schedule": "0 3 * * *", "command": "echo hi && reboot"})).await;
+    assert!(err, "{text}");
+}
+
+#[tokio::test]
+async fn deploy_waits_and_reports_a_failure_with_the_log() {
+    let t = T::new().await;
+    let op = t.key("op", "operate").await;
+    let (err, text, _) = t.tool(&op, "create_project", json!({"name": "pybot", "kind": "bot", "app": {"start_cmd": "python bot.py"}})).await;
+    assert!(!err, "{text}");
+    // starts like a zip, but is not one: the agent's unzip fails
+    use base64::Engine;
+    let junk = base64::engine::general_purpose::STANDARD.encode([b"PK\x03\x04".as_slice(), &[b'x'; 200]].concat());
+    let started = std::time::Instant::now();
+    let (err, text, _) = t.tool(&op, "deploy_zip", json!({"name": "pybot", "zip_base64": junk, "wait_secs": 30})).await;
+    assert!(err, "{text}");
+    assert!(text.contains("failed") && text.contains("previous release is still live") && text.contains("Next:"), "{text}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(30), "returned as soon as it ended");
+    // the same release, looked up later
+    let (_, _, r) = t.tool(&op, "list_releases", json!({"name": "pybot"})).await;
+    let id = r["content"][0]["text"].as_str().unwrap().to_string();
+    let list: Value = serde_json::from_str(&id).unwrap();
+    let rel = list[0]["id"].as_str().unwrap();
+    let (err, text, _) = t.tool(&op, "deploy_status", json!({"name": "pybot", "release": rel, "wait_secs": 5})).await;
+    assert!(err && text.contains("failed"), "{text}");
+}

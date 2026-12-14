@@ -437,6 +437,27 @@ still to do.
 - Security fix found while testing: a MariaDB import ran the dump through `mariadb` as root, so a dump line like `\! command` ran as root. Imports and restores now use `--sandbox`. PostgreSQL imports run as the unprivileged `nobody` user over 127.0.0.1 with the role's own login (password in a file only `nobody` can read) and in one transaction, so a failed import changes nothing. psql has no sandbox switch: only import dumps you trust.
 - Tests: db_api `postgres_databases_connect_to_projects` (real PostgreSQL), MariaDB shell-escape test, e2e phase19.
 
+## Unreleased: better MCP for AI agents, and the `nanopanel` skill
+- New `skills/nanopanel/` Agent Skill: SKILL.md (concepts, rules, short recipes), references/workflows.md, references/troubleshooting.md, and references/tools.md, which is generated from the tool table; a test fails if it goes stale. Install with `npx skills add realmjunaid/NanoPanel --skill nanopanel -g`, or copy the folder.
+- The MCP server serves the same text:
+  - a longer `instructions` text at initialize, with the rules;
+  - the `nanopanel_guide` tool (topics overview, workflows, troubleshooting, tools);
+  - MCP resources `nanopanel://guide/*`;
+  - MCP prompts `deploy_app`, `fix_site`, `new_wordpress`, `server_health`, `ai_agent`.
+- `panel_overview`: one call shows the version, the key's scope, server load, software, every project and container project, GitHub and Podman.
+- Deploys wait. `deploy_zip` and `git_deploy` wait up to `wait_secs` (default 50, under the 60-second tool timeout of some clients) and return ok, failed (with the last 40 lines of the build log and what to do next) or running. `deploy_status` can wait too.
+- Errors say what to try next. For example, an unknown project name points to list_projects or list_containers.
+- New tools:
+  - read: `dns_check`, `resource_usage`, `get_limits`, `project_databases`, `database_tables`, `backups_overview`, `remote_backups`, `github_repos`, `github_branches`.
+  - operate: `write_file` (5 MB), `file_op` (mkdir, create, rename, chmod, zip, unzip), `clear_cache`, `update_project_settings`, `make_primary_domain`, `set_limits` (merges with the current limits), `cron_job` (update, run), `database_password`, `connect_database`, `enable_redis`, `wordpress` (info, list_admins, core_update, plugin_update_all, search_replace with dry run by default), `wordpress_install`, `create_staging`, `clone_project`.
+  - full: `delete_files`, `push_staging`, `restore_remote_backup`.
+- Fixed wrong text: project names are 3-20 lowercase letters and digits (the tools said dashes were allowed). The start command text now explains `{port}` and that commands run without a shell.
+- Tests:
+  - mcp_api `guide_resources_prompts_and_overview`, `files_limits_and_dns_through_mcp`, `deploy_waits_and_reports_a_failure_with_the_log`;
+  - unit tests for the new tools (path escapes, chmod, wordpress actions);
+  - `guide_names_only_real_tools`: every tool named in the skill exists;
+  - `tools_reference_is_up_to_date`.
+
 ## v0.3.7 (2026-12-14): stuck deletes, Antigravity
 - Deleting a project that is already gone from the server (an earlier delete finished there but its browser request was cut off) now removes it from the panel instead of failing with "site not found" forever. Found on the real VPS (a compose project that could not be deleted).
 - Deletes (sites and container projects) finish on the server even when the browser leaves mid-delete, so the panel's record and the server stay in step.

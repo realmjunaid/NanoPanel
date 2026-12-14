@@ -2,3 +2,4 @@
 # and breaks updates on servers that already applied the LF version.
 crates/web-api/migrations/*.sql text eol=lf
 *.sh text eol=lf
+skills/** text eol=lf
