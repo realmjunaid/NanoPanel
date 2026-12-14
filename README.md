@@ -148,13 +148,15 @@ The page also shows ready setup for Cursor, Codex, OpenCode and Hermes Agent. Ov
 
 **Teach your AI agent NanoPanel (the `nanopanel` skill)**
 
-The repo has an [Agent Skill](skills/nanopanel/SKILL.md) that explains NanoPanel to an AI: how projects, deploys and containers work, safe rules, step-by-step recipes and a troubleshooting map. Install it for Claude Code, Cursor, Codex, OpenCode and many other agents (needs Node.js 22.20 or later):
+The [NanoPanel skill](https://github.com/realmjunaid/NanoPanel-Skill) ([GitLab mirror](https://gitlab.com/realmjunaid/NanoPanel-Skill)) explains NanoPanel to an AI: how projects, deploys and containers work, safe rules, step-by-step recipes and a troubleshooting map. Install it before you connect the MCP server. It works with Claude Code, Codex, Cursor, OpenCode, Gemini CLI, Antigravity, Hermes Agent and many other agents (needs Node.js 22.20 or later):
 
 ```bash
-npx skills add realmjunaid/NanoPanel --skill nanopanel -g
+npx skills add realmjunaid/NanoPanel-Skill -g
 ```
 
-Or copy the `skills/nanopanel` folder into your agent's skills folder (Claude Code: `~/.claude/skills/nanopanel`). Agents without skills get the same guide from the MCP server itself (`nanopanel_guide` tool, `nanopanel://guide/...` resources and ready prompts such as `fix_site` and `deploy_app`).
+The [skill's README](https://github.com/realmjunaid/NanoPanel-Skill#readme) has the command and folder for each agent, and a `git clone` way without Node.js. Agents without skills get the same guide from the MCP server itself (`nanopanel_guide` tool, `nanopanel://guide/...` resources and ready prompts such as `fix_site` and `deploy_app`).
+
+The skill's source is [`skills/nanopanel`](skills/nanopanel/SKILL.md) in this repo; `scripts/sync-skill.sh` copies it into a checkout of the skill repo.
 
 ### Domains, data and backups
 

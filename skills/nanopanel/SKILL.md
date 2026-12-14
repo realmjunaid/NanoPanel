@@ -4,6 +4,7 @@ description: Manage a NanoPanel hosting panel (one Linux VPS) through its MCP se
 license: AGPL-3.0-only
 metadata:
   homepage: https://github.com/realmjunaid/NanoPanel
+  repository: https://github.com/realmjunaid/NanoPanel-Skill
 ---
 
 # NanoPanel
@@ -18,6 +19,8 @@ The panel serves MCP (Streamable HTTP) at `https://<panel address>/mcp`. The own
 - Other clients (Cursor, Codex, OpenCode, Hermes Agent, Antigravity and so on): the AI access page has a ready snippet for each one.
 
 If the `nanopanel` tools (`panel_overview`, `list_projects`, ...) are not available, ask the owner to connect the MCP server. Never ask for their panel password: AI keys are the only way in.
+
+This skill lives at https://github.com/realmjunaid/NanoPanel-Skill (mirror: https://gitlab.com/realmjunaid/NanoPanel-Skill). Update it with `npx skills update`. The panel's MCP server also serves this guide (`nanopanel_guide`), and that copy always matches the panel's version.
 
 ## 2. Rules
 

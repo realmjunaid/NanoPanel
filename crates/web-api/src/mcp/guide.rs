@@ -25,7 +25,7 @@ Rules:
 6. Commands (start/install/build/cron) run without a shell: one program and its arguments. Web apps listen on 127.0.0.1:$PORT (or {port}).
 7. Do not repeat secrets (env values, passwords, tokens) in chat unless the owner asks.
 8. NanoPanel has no DNS server: the owner points DNS at the server; dns_check shows when it is right, then issue_ssl.
-For recipes call nanopanel_guide with topic 'workflows'; for errors, topic 'troubleshooting'. Every call is in the audit log as ai:<key name>.";
+For recipes call nanopanel_guide with topic 'workflows'; for errors, topic 'troubleshooting'. Every call is in the audit log as ai:<key name>. Agents that support skills can install the NanoPanel skill: https://github.com/realmjunaid/NanoPanel-Skill";
 
 /// Skill frontmatter is for skill loaders, not for the reader.
 fn strip_frontmatter(s: &str) -> &str {

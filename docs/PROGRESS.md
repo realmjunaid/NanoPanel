@@ -438,7 +438,7 @@ still to do.
 - Tests: db_api `postgres_databases_connect_to_projects` (real PostgreSQL), MariaDB shell-escape test, e2e phase19.
 
 ## Unreleased: better MCP for AI agents, and the `nanopanel` skill
-- New `skills/nanopanel/` Agent Skill: SKILL.md (concepts, rules, short recipes), references/workflows.md, references/troubleshooting.md, and references/tools.md, which is generated from the tool table; a test fails if it goes stale. Install with `npx skills add realmjunaid/NanoPanel --skill nanopanel -g`, or copy the folder.
+- New `skills/nanopanel/` Agent Skill: SKILL.md (concepts, rules, short recipes), references/workflows.md, references/troubleshooting.md, and references/tools.md, which is generated from the tool table; a test fails if it goes stale. Published as its own repo, github.com/realmjunaid/NanoPanel-Skill (GitLab mirror gitlab.com/realmjunaid/NanoPanel-Skill); install with `npx skills add realmjunaid/NanoPanel-Skill -g`. `scripts/sync-skill.sh` copies `skills/nanopanel` (the source) into a checkout of that repo.
 - The MCP server serves the same text:
   - a longer `instructions` text at initialize, with the rules;
   - the `nanopanel_guide` tool (topics overview, workflows, troubleshooting, tools);
