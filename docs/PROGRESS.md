@@ -437,6 +437,9 @@ still to do.
 - Security fix found while testing: a MariaDB import ran the dump through `mariadb` as root, so a dump line like `\! command` ran as root. Imports and restores now use `--sandbox`. PostgreSQL imports run as the unprivileged `nobody` user over 127.0.0.1 with the role's own login (password in a file only `nobody` can read) and in one transaction, so a failed import changes nothing. psql has no sandbox switch: only import dumps you trust.
 - Tests: db_api `postgres_databases_connect_to_projects` (real PostgreSQL), MariaDB shell-escape test, e2e phase19.
 
+## v0.4.0 (2026-12-14): version bump, same code as v0.3.12
+- No code changes since v0.3.12; the owner asked for a version bump after all tests passed. Full Rust suite in WSL: all passed, none failed.
+
 ## v0.3.12 (2026-12-14): ClamAV scans work on the real server
 - Found on the VPS: every scan failed with "Not a regular file". The agent runs with PrivateTmp (its own mount namespace), and clamd's AppArmor profile refuses files passed from another namespace. clamdscan now runs through `systemd-run` in the normal namespace, at low CPU and disk priority (Nice=15, idle I/O) so sites stay fast. A scan counts as done when clamdscan prints its summary, even if a few files could not be read.
 - Tested on the VPS: install, signatures (version 28211), clamd at about 960 MB, off frees it, on again, scans of real projects.
