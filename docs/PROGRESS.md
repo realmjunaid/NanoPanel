@@ -457,6 +457,7 @@ still to do.
   - unit tests for the new tools (path escapes, chmod, wordpress actions);
   - `guide_names_only_real_tools`: every tool named in the skill exists;
   - `tools_reference_is_up_to_date`.
+- AI access page: "Connect an AI agent" now starts with Step 1, install the NanoPanel skill (GitHub link, GitLab mirror, the `npx skills add` command for the chosen agent and a `git clone` way), then Step 2, add the MCP server. Playwright phase21 checks the links and the command for each agent.
 
 ## v0.3.7 (2026-12-14): stuck deletes, Antigravity
 - Deleting a project that is already gone from the server (an earlier delete finished there but its browser request was cut off) now removes it from the panel instead of failing with "site not found" forever. Found on the real VPS (a compose project that could not be deleted).

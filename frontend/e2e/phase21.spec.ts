@@ -50,11 +50,23 @@ test("AI access (MCP): create a key, connect with it, scopes hold, revoke it", a
   await expect(page.getByLabel("MCP URL")).toHaveValue(url);
   await expect(page.getByTestId("client-snippet")).toContainText(`claude mcp add --transport http nanopanel ${url}`);
   await expect(page.getByTestId("client-snippet")).toContainText(`Bearer ${key}`);
-  for (const [tab, text] of [["Cursor", "mcpServers"], ["Codex", "[mcp_servers.nanopanel]"], ["Antigravity", "\"serverUrl\""], ["OpenCode", "\"type\": \"remote\""], ["Hermes Agent", "mcp_servers:"]] as const) {
+  // step 1: install the NanoPanel skill first, with its repo links
+  const skill = page.getByTestId("skill-step");
+  await expect(skill.getByRole("heading", { name: /Step 1: First install the NanoPanel skill/ })).toBeVisible();
+  await expect(skill.getByRole("link", { name: /NanoPanel skill on GitHub/ })).toHaveAttribute("href", "https://github.com/realmjunaid/NanoPanel-Skill");
+  await expect(skill.getByRole("link", { name: /GitLab mirror/ })).toHaveAttribute("href", "https://gitlab.com/realmjunaid/NanoPanel-Skill");
+  await expect(page.getByTestId("skill-command")).toHaveText("npx skills add realmjunaid/NanoPanel-Skill -g -a claude-code");
+  await expect(page.getByTestId("skill-clone")).toHaveText("git clone https://github.com/realmjunaid/NanoPanel-Skill ~/.claude/skills/nanopanel");
+  await expect(page.getByRole("heading", { name: /Step 2: Add the panel's MCP server/ })).toBeVisible();
+  for (const [tab, text, agent] of [["Cursor", "mcpServers", "cursor"], ["Codex", "[mcp_servers.nanopanel]", "codex"], ["Antigravity", "\"serverUrl\"", "antigravity"], ["OpenCode", "\"type\": \"remote\"", "opencode"], ["Hermes Agent", "mcp_servers:", "hermes-agent"]] as const) {
     await page.getByRole("tab", { name: tab }).click();
     await expect(page.getByTestId("client-snippet")).toContainText(text);
     await expect(page.getByTestId("client-snippet")).toContainText(url);
+    await expect(page.getByTestId("skill-command")).toHaveText(`npx skills add realmjunaid/NanoPanel-Skill -g -a ${agent}`);
   }
+  await page.getByRole("tab", { name: "Other" }).click();
+  await expect(page.getByTestId("skill-command")).toHaveText("npx skills add realmjunaid/NanoPanel-Skill -g");
+  await expect(page.getByTestId("skill-clone")).toHaveCount(0);
 
   // the key works on /mcp, and its scope holds
   let r = await mcp(request, key, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "e2e", version: "1" } });

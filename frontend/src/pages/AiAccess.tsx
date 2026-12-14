@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Bot, Copy, KeyRound, Plug, ShieldAlert, Trash2 } from "lucide-react";
+import { BookOpen, Bot, Copy, ExternalLink, KeyRound, Plug, ShieldAlert, Trash2 } from "lucide-react";
 import { api, type AiKey, type AiKeyCreated, type AiScope } from "../lib/api";
 import { Badge, Button, Card, CardTitle, ConfirmDialog, Dialog, EmptyState, ErrorBox, Field, Input, Select, Skeleton, Tabs, useToast } from "../components/ui";
 import { PageHeader } from "../components/Layout";
@@ -27,6 +27,25 @@ function ClientLogo({ c }: { c: Client }) {
   if (l) return <Logo name={l} className="size-4" />;
   if (c === "Hermes Agent") return <img src="/logos/hermes.svg" alt="" aria-hidden className="size-4 object-contain" />;
   return <Plug className="size-4" aria-hidden />;
+}
+
+const SKILL_REPO = "https://github.com/realmjunaid/NanoPanel-Skill";
+const SKILL_MIRROR = "https://gitlab.com/realmjunaid/NanoPanel-Skill";
+
+/** Agent id for `npx skills add -a` and the agent's global skills folder (vercel-labs/skills). */
+const SKILL_AGENT: Partial<Record<Client, { id: string; dir: string }>> = {
+  "Claude Code": { id: "claude-code", dir: "~/.claude/skills" },
+  Cursor: { id: "cursor", dir: "~/.cursor/skills" },
+  Codex: { id: "codex", dir: "~/.agents/skills" },
+  Antigravity: { id: "antigravity", dir: "~/.gemini/config/skills" },
+  OpenCode: { id: "opencode", dir: "~/.config/opencode/skills" },
+  "Hermes Agent": { id: "hermes-agent", dir: "~/.hermes/skills" },
+};
+
+function skillInstall(client: Client): { cmd: string; clone?: string } {
+  const a = SKILL_AGENT[client];
+  if (!a) return { cmd: "npx skills add realmjunaid/NanoPanel-Skill -g" };
+  return { cmd: `npx skills add realmjunaid/NanoPanel-Skill -g -a ${a.id}`, clone: `git clone ${SKILL_REPO} ${a.dir}/nanopanel` };
 }
 
 function snippet(client: Client, url: string, key: string): { file?: string; code: string; note?: string } {
@@ -167,6 +186,7 @@ export function AiAccessPage() {
   const [lastKey, setLastKey] = useState<string | null>(null);
   const key = lastKey ?? "YOUR_AI_KEY";
   const s = snippet(client, url, key);
+  const k = skillInstall(client);
   return (
     <>
       <PageHeader title="AI access (MCP)" subtitle="Let AI agents (Claude Code, Cursor, Codex, Antigravity, OpenCode, Hermes Agent) manage this panel through MCP." />
@@ -191,16 +211,44 @@ export function AiAccessPage() {
 
         <Card>
           <CardTitle icon={<Plug className="size-4" />}>Connect an AI agent</CardTitle>
-          <div className="space-y-4">
-            <Field label="MCP URL" htmlFor="mcp-url" help="Streamable HTTP. The key goes in the Authorization header.">
-              <Input id="mcp-url" readOnly value={url} onFocus={(e) => e.currentTarget.select()} />
-            </Field>
+          <div className="space-y-6">
             <Tabs items={CLIENTS} value={client} onChange={setClient} icon={(c) => <ClientLogo c={c} />} />
-            {s.file && <p className="text-sm text-[var(--muted)]">Put this in <code className="font-mono">{s.file}</code>:</p>}
-            <CopyBlock code={s.code} label={`Copy ${client} setup`} testId="client-snippet" />
-            {s.note && <p className="text-sm text-[var(--muted)]">{s.note}</p>}
-            {!lastKey && <p className="text-xs text-[var(--muted)]">Replace YOUR_AI_KEY with a key you created. Keys are shown once.</p>}
-            <p className="text-xs text-[var(--muted)]">If the panel uses a self-signed certificate, AI tools may refuse it. Give the panel a domain with a real certificate (Settings → Panel domain), or connect over Tailscale.</p>
+
+            <section className="space-y-3" aria-labelledby="step-skill" data-testid="skill-step">
+              <h3 id="step-skill" className="flex items-center gap-2 font-medium"><BookOpen className="size-4" aria-hidden /> Step 1: First install the NanoPanel skill in your agent</h3>
+              <p className="text-sm text-[var(--muted)]">
+                The skill teaches your agent how this panel works: project types, deploys, safe rules, exact settings for each framework and what each error means. With it, the agent does the job right the first time.
+              </p>
+              <p className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+                <a href={SKILL_REPO} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1 font-medium text-accent">NanoPanel skill on GitHub <ExternalLink className="size-3.5" aria-hidden /></a>
+                <a href={SKILL_MIRROR} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1 text-accent">GitLab mirror <ExternalLink className="size-3.5" aria-hidden /></a>
+              </p>
+              <p className="text-sm text-[var(--muted)]">Run in a terminal (needs Node.js 22.20 or later):</p>
+              <CopyBlock code={k.cmd} label={`Copy skill install command for ${client}`} testId="skill-command" />
+              {k.clone ? (
+                <>
+                  <p className="text-sm text-[var(--muted)]">No Node.js? Clone it into the agent's skills folder instead:</p>
+                  <CopyBlock code={k.clone} label={`Copy skill clone command for ${client}`} testId="skill-clone" />
+                </>
+              ) : (
+                <p className="text-sm text-[var(--muted)]">The installer asks which agents to add it to. The skill's GitHub page lists the folder for each agent.</p>
+              )}
+              <p className="text-xs text-[var(--muted)]">Update it later with <code className="font-mono">npx skills update</code>. Agents without skills still get the same guide from the MCP server (the nanopanel_guide tool).</p>
+            </section>
+
+            <section className="space-y-4" aria-labelledby="step-mcp">
+              <h3 id="step-mcp" className="flex items-center gap-2 font-medium"><Plug className="size-4" aria-hidden /> Step 2: Add the panel's MCP server</h3>
+              <Field label="MCP URL" htmlFor="mcp-url" help="Streamable HTTP. The key goes in the Authorization header.">
+                <Input id="mcp-url" readOnly value={url} onFocus={(e) => e.currentTarget.select()} />
+              </Field>
+              {s.file && <p className="text-sm text-[var(--muted)]">Put this in <code className="font-mono">{s.file}</code>:</p>}
+              <CopyBlock code={s.code} label={`Copy ${client} setup`} testId="client-snippet" />
+              {s.note && <p className="text-sm text-[var(--muted)]">{s.note}</p>}
+              {!lastKey && <p className="text-xs text-[var(--muted)]">Replace YOUR_AI_KEY with a key you created. Keys are shown once.</p>}
+              <p className="text-xs text-[var(--muted)]">If the panel uses a self-signed certificate, AI tools may refuse it. Give the panel a domain with a real certificate (Settings → Panel domain), or connect over Tailscale.</p>
+            </section>
+
+            <p className="text-sm text-[var(--muted)]">Then ask your agent: <span className="font-medium text-[var(--fg)]">“Give me an overview of my NanoPanel server.”</span></p>
           </div>
         </Card>
       </div>
