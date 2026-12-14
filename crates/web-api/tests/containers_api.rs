@@ -43,7 +43,8 @@ impl T {
 
     async fn build(ols: bool, podman: bool) -> T {
         let dir = tempfile::tempdir().unwrap();
-        let cfg = Config::for_tests(dir.path().join("data"));
+        let mut cfg = Config::for_tests(dir.path().join("data"));
+        cfg.public_ips = vec!["203.0.113.7".parse().unwrap()];
         let st = AppState::new(cfg).await.unwrap();
         let paths = temp_paths(&dir.path().join("sys"), ols);
         let mut fake = FakeHost::with_paths(ols, &paths);
@@ -330,4 +331,22 @@ async fn a_template_is_shown_as_compose_and_the_domain_can_come_later() {
     let (s, v) = t.call("PUT", "/api/containers/later/domains", Some(json!({"domains": [], "www_redirect": false}))).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert!(!t.paths.nginx_conf("later").exists());
+    // a temporary domain from the Domain tab; one per project
+    let (s, v) = t.call("POST", "/api/containers/later/domains/temp", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["primary_domain"], "later.203-0-113-7.sslip.io");
+    assert!(std::fs::read_to_string(t.paths.nginx_conf("later")).unwrap().contains("later.203-0-113-7.sslip.io"));
+    let (s, _) = t.call("POST", "/api/containers/later/domains/temp", None).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    // own domain added next to it, then the temporary one removed
+    let (s, v) = t.call("PUT", "/api/containers/later/domains", Some(json!({"domains": ["later.203-0-113-7.sslip.io", "later.example.com"], "www_redirect": false}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = t.call("PUT", "/api/containers/later/domains", Some(json!({"domains": ["later.example.com"], "www_redirect": false}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["primary_domain"], "later.example.com");
+
+    // created with a temporary domain
+    let (s, v) = t.call("POST", "/api/containers", Some(json!({"name": "quick", "mode": "compose", "compose": "services:\n  web:\n    image: nginx:1.27\n    ports: [\"127.0.0.1:18095:80\"]\n", "temp_domain": true, "start": false}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["primary_domain"], "quick.203-0-113-7.sslip.io");
 }

@@ -65,9 +65,16 @@ pub struct IssueReq {
 }
 
 /// DNS check of every host of a site, for an HTTP-checked certificate.
+/// The spec of a site or of a container project.
+async fn any_spec(st: &AppState, name: &str) -> ApiResult<nanopanel_core::site::SiteSpec> {
+    match load_pub(st, name).await {
+        Ok((_, v)) => Ok(spec_pub(&v)),
+        Err(e) => crate::routes::containers::spec_of_name(st, name).await.map_err(|_| e),
+    }
+}
+
 async fn dns_results(st: &AppState, name: &str) -> ApiResult<(String, Vec<netinfo::DnsResult>)> {
-    let (_, v) = load_pub(st, name).await?;
-    let spec = spec_pub(&v);
+    let spec = any_spec(st, name).await?;
     let ips = server_ips(st).await;
     let out = crate::routes::sites::check_hosts(st, &spec.all_hosts(), &ips).await;
     Ok((spec.primary().to_string(), out))
@@ -130,7 +137,7 @@ pub fn refresh_cert_in_background(st: &AppState, name: &str, actor: &str) {
     let (st, name, actor) = (st.clone(), name.to_string(), actor.to_string());
     tokio::spawn(async move {
         // a temporary sslip.io domain is not in the owner's Cloudflare zone: it needs HTTP checks
-        let has_temp = load_pub(&st, &name).await.map(|(_, v)| v.domains.iter().any(|d| crate::routes::sites::is_temp_domain(&d.domain))).unwrap_or(false);
+        let has_temp = any_spec(&st, &name).await.map(|s| s.domains.iter().any(|d| crate::routes::sites::is_temp_domain(d))).unwrap_or(false);
         let method = if secret(&st, "cloudflare_token").await.is_some() && !has_temp { CertMethod::Cloudflare } else { CertMethod::Http };
         // Leave out hosts that have no DNS record yet, so one missing www does not fail the rest.
         let skip = match method {

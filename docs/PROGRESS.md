@@ -437,6 +437,12 @@ still to do.
 - Security fix found while testing: a MariaDB import ran the dump through `mariadb` as root, so a dump line like `\! command` ran as root. Imports and restores now use `--sandbox`. PostgreSQL imports run as the unprivileged `nobody` user over 127.0.0.1 with the role's own login (password in a file only `nobody` can read) and in one transaction, so a failed import changes nothing. psql has no sandbox switch: only import dumps you trust.
 - Tests: db_api `postgres_databases_connect_to_projects` (real PostgreSQL), MariaDB shell-escape test, e2e phase19.
 
+## v0.3.10 (2026-12-14): temporary domains for container projects
+- New container project: "Use a free temporary domain" makes `<path name>.<server IPv4 with dashes>.sslip.io` (shown while typing); HTTPS is set up by itself in the background.
+- Container Domain tab: "Get temporary domain" (one per project). Remove it by deleting its line and saving, like any domain.
+- API `POST /api/containers/{name}/domains/temp`, `temp_domain` on create; MCP `container_add_temp_domain` and `container_create` `temp_domain`.
+- The SSL helpers (DNS check, automatic certificate, certificate refresh) now find container projects too.
+
 ## v0.3.9 (2026-12-14): temporary domains, DNS check through Cloudflare
 - Temporary domains (sslip.io). New Project has "My own domain" or "Temporary domain". A temporary one is `<path name>.<server IPv4 with dashes>.sslip.io`, works at once (sslip.io answers with the IP in the name, no DNS record) and gets HTTPS by itself in the background (`ssl.auto` in the audit log; `temp_domain_ssl = false` in config.toml turns that off). No www for it.
 - Domains tab: "Get temporary domain" (one per project, also for projects made with their own domain), a Temporary badge, and every domain can be removed, the primary too (the next one becomes primary); only the last one stays. API `POST /api/sites/{name}/domains/temp`; MCP `add_temp_domain` and `create_project` `temp_domain`.

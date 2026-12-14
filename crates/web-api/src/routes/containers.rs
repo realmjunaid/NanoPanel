@@ -118,6 +118,11 @@ fn spec_of(r: &Row) -> ApiResult<SiteSpec> {
     })
 }
 
+/// A container project's spec (for the SSL and DNS checks).
+pub(crate) async fn spec_of_name(st: &AppState, name: &str) -> ApiResult<SiteSpec> {
+    Ok(load(st, name).await?.spec)
+}
+
 async fn load(st: &AppState, name: &str) -> ApiResult<Loaded> {
     site::site_name(name).map_err(|_| ApiError::not_found())?;
     let row: Row = sqlx::query_as(&format!("SELECT {COLS} FROM containers WHERE name = ?")).bind(name).fetch_optional(&st.db).await?.ok_or_else(ApiError::not_found)?;
@@ -361,6 +366,9 @@ pub struct CreateReq {
     /// Optional: a project can get its domain later (Domain tab).
     #[serde(default)]
     pub domain: String,
+    /// Use a free temporary domain (`<name>.<server-ip>.sslip.io`) instead of `domain`.
+    #[serde(default)]
+    pub temp_domain: bool,
     /// Compose: the 127.0.0.1 port the domain goes to (must be published).
     #[serde(default)]
     pub port: Option<u16>,
@@ -405,7 +413,7 @@ pub async fn create(State(st): State<AppState>, user: AuthUser, Json(req): Json<
         site::display_name(&display_name)?;
     }
     let folder_id = crate::routes::folders::resolve(&st, req.folder.as_deref()).await?;
-    let domain = req.domain.trim().to_lowercase();
+    let domain = if req.temp_domain { crate::routes::sites::temp_domain(&st, &name).await? } else { req.domain.trim().to_lowercase() };
     let limits = ResourceLimits::preset(req.preset.unwrap_or(Preset::Medium));
     container::check_limits(&limits)?;
     let (mode, compose_text, env_text, secrets, port) = match req.mode {
@@ -501,6 +509,9 @@ pub async fn create(State(st): State<AppState>, user: AuthUser, Json(req): Json<
         .await?;
     if req.start {
         run_in_background(&st, &name, ContainerAction::Up, &user.username, &user.ip);
+    }
+    if req.temp_domain {
+        crate::routes::ssl::auto_cert_for_temp_domain(&st, &name, &user.username);
     }
     let l = load(&st, &name).await?;
     Ok(Json(view(&st, &l).await?))
@@ -666,6 +677,35 @@ pub async fn put_domains(State(st): State<AppState>, user: AuthUser, Path(name):
         .await?;
     if l.row.ssl && spec.domains != l.spec.domains {
         crate::routes::ssl::refresh_cert_in_background(&st, &name, &user.username);
+    }
+    let l = load(&st, &name).await?;
+    Ok(Json(view(&st, &l).await?))
+}
+
+/// Add the project's temporary sslip.io domain (one per project).
+pub async fn add_temp_domain(State(st): State<AppState>, user: AuthUser, Path(name): Path<String>) -> ApiResult<Json<ContainerView>> {
+    let l = load(&st, &name).await?;
+    if l.spec.domains.iter().any(|d| crate::routes::sites::is_temp_domain(d)) {
+        return Err(ApiError::bad_request("This project already has a temporary domain."));
+    }
+    let d = crate::routes::sites::temp_domain(&st, &name).await?;
+    let mut spec = l.spec.clone();
+    spec.domains.push(d.clone());
+    spec.validate()?;
+    crate::routes::sites::check_domains_free(&st, &spec).await?;
+    let r = call_api(&st.cfg.agent_socket, &AgentCommand::ApplySite { spec: spec.clone() }).await;
+    audit::record(&st.db, Entry { actor: &user.username, action: "container.domains", target: &name, ip: &user.ip, ok: r.is_ok(), detail: r.as_ref().err().map(|e| e.message.as_str()).unwrap_or(&d) }).await;
+    r?;
+    sqlx::query("UPDATE containers SET domains_json = ?, updated_at = ? WHERE id = ?")
+        .bind(serde_json::to_string(&spec.domains).unwrap())
+        .bind(now())
+        .bind(l.row.id)
+        .execute(&st.db)
+        .await?;
+    if l.row.ssl {
+        crate::routes::ssl::refresh_cert_in_background(&st, &name, &user.username);
+    } else {
+        crate::routes::ssl::auto_cert_for_temp_domain(&st, &name, &user.username);
     }
     let l = load(&st, &name).await?;
     Ok(Json(view(&st, &l).await?))
