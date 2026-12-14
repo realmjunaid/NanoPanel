@@ -562,7 +562,7 @@ pub fn render_ols_section(sites: &[SiteSpec]) -> String {
     let mut out = format!("{OLS_BEGIN}\n# Do not edit: NanoPanel rewrites this section.\n");
     for s in &sites {
         out += &format!(
-            "virtualhost np_{name} {{\n  vhRoot                  {home}\n  configFile              $SERVER_ROOT/conf/vhosts/np_{name}/vhconf.conf\n  allowSymbolLink         0\n  enableScript            1\n  restrained              1\n  setUIDMode              2\n}}\n\n",
+            "virtualhost np_{name} {{\n  vhRoot                  {home}\n  configFile              $SERVER_ROOT/conf/vhosts/np_{name}/vhconf.conf\n  allowSymbolLink         2\n  enableScript            1\n  restrained              1\n  setUIDMode              2\n}}\n\n",
             name = s.name,
             home = s.home()
         );
@@ -578,6 +578,14 @@ pub fn render_ols_section(sites: &[SiteSpec]) -> String {
 }
 
 /// Replace (or append) the managed section inside an existing httpd_config.conf.
+/// The managed section currently in `config` (from OLS_BEGIN to OLS_END), to
+/// tell whether the file on disk was written by an older panel.
+pub fn managed_ols_section(config: &str) -> Option<&str> {
+    let b = config.find(OLS_BEGIN)?;
+    let e = config[b..].find(OLS_END)? + b;
+    Some(&config[b..e + OLS_END.len()])
+}
+
 pub fn splice_ols_section(config: &str, section: &str) -> String {
     match (config.find(OLS_BEGIN), config.find(OLS_END)) {
         (Some(b), Some(e)) if e > b => {
@@ -749,9 +757,24 @@ mod tests {
     }
 
     #[test]
+    fn managed_ols_section_is_found_for_comparison() {
+        let sec = render_ols_section(&[spec(SiteKind::Wordpress)]);
+        let conf = splice_ols_section("serverName x\n", &sec);
+        assert_eq!(managed_ols_section(&conf), Some(sec.trim_end()));
+        assert_eq!(managed_ols_section("serverName x\n"), None);
+        let stale = conf.replace("allowSymbolLink         2", "allowSymbolLink         0");
+        assert_ne!(managed_ols_section(&stale), Some(sec.trim_end()));
+    }
+
+    #[test]
     fn ols_section_and_splice() {
         let sec = render_ols_section(&[spec(SiteKind::Wordpress), spec(SiteKind::Static)]);
         assert_eq!(sec.matches("virtualhost ").count(), 1, "static sites are not in OLS");
+        // Laravel's public/storage is a symlink: follow links only when link and
+        // target have the same owner, and never outside the site's home (restrained)
+        assert!(sec.contains("allowSymbolLink         2"));
+        assert!(sec.contains("restrained              1"));
+        assert!(!sec.contains("allowSymbolLink         1"));
         assert!(sec.contains("address                 127.0.0.1:8088"));
         assert!(sec.contains("map                     np_blog example.com, alias.example.org, www.example.com"));
         let base = "serverName x\nlistener Other {\n}\n";

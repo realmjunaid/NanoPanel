@@ -300,6 +300,25 @@ fn agent_start_restarts_ols_running_an_old_config() {
 }
 
 #[test]
+fn agent_start_rewrites_an_ols_section_from_an_older_panel() {
+    // Before v0.4.1 every PHP vhost had allowSymbolLink 0, so Laravel's
+    // public/storage link answered 403 and uploaded images were broken.
+    let (_d, paths, h) = setup(true);
+    sites::apply_site(&h, &paths, &spec("shop", SiteKind::Laravel, "shop.example.com")).unwrap();
+    let conf = paths.ols_root.join("conf/httpd_config.conf");
+    let old = std::fs::read_to_string(&conf).unwrap().replace("allowSymbolLink         2", "allowSymbolLink         0");
+    std::fs::write(&conf, old).unwrap();
+    h.calls.lock().unwrap().clear();
+    assert_eq!(sites::secure_ols_on_start(&h, &paths), Ok(true));
+    let main = std::fs::read_to_string(&conf).unwrap();
+    assert!(main.contains("allowSymbolLink         2"), "{main}");
+    assert!(!main.contains("allowSymbolLink         0"), "{main}");
+    assert!(h.calls.lock().unwrap().iter().any(|c| c == "Systemctl restart lshttpd.service"));
+    // up to date now: left alone
+    assert_eq!(sites::secure_ols_on_start(&h, &paths), Ok(false));
+}
+
+#[test]
 fn issue_cert_can_leave_out_www_without_dns() {
     use nanopanel_core::protocol::CertMethod;
     let (_d, paths, h) = setup(false);

@@ -466,12 +466,20 @@ fn ols_older_than_config(host: &dyn Host, paths: &Paths) -> bool {
     changed.is_some_and(|c| c.as_secs() > started)
 }
 
+/// The managed section on disk differs from what this panel writes (a config
+/// from an older panel, e.g. allowSymbolLink 0 before v0.4.1).
+fn ols_section_stale(paths: &Paths) -> bool {
+    let Ok(conf) = fs::read_to_string(paths.ols_main()) else { return false };
+    let want = site::render_ols_section(&load_specs(paths));
+    site::managed_ols_section(&conf).is_some_and(|have| have != want.trim_end())
+}
+
 /// At agent start: when OpenLiteSpeed still listens on 8088 or 7080 for every
-/// address, or runs a config older than the one on disk (servers where
-/// earlier versions' restarts silently failed), rewrite its config and
-/// restart it fully. Returns whether it had to.
+/// address, runs a config older than the one on disk (servers where earlier
+/// versions' restarts silently failed), or its managed section was written by
+/// an older panel, rewrite its config and restart it fully. Returns whether it had to.
 pub fn secure_ols_on_start(host: &dyn Host, paths: &Paths) -> R<bool> {
-    if !host.exists(Prog::Lswsctrl) || (!ols_public(paths) && !ols_older_than_config(host, paths)) {
+    if !host.exists(Prog::Lswsctrl) || (!ols_public(paths) && !ols_older_than_config(host, paths) && !ols_section_stale(paths)) {
         return Ok(false);
     }
     crate::components::lock_admin(paths)?;
