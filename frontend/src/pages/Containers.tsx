@@ -21,7 +21,9 @@ export const CONTAINER_COLOR = { compose: "#2496ED", n8n: "#EA4B71", hermes: "#7
 
 // Real logos: Simple Icons marks (CC0) inline; Hermes and OpenClaw from
 // their own repositories (MIT); Rakazo's mark from its repository
-// (Apache-2.0). Served from /logos.
+// (Apache-2.0); nanobot, Manifest and TierGates marks from their
+// repositories (MIT).
+// Served from /logos.
 const TEMPLATE_LOGO: Record<string, { mark: LogoName } | { src: string; color: string }> = {
   n8n: { mark: "n8n" },
   "uptime-kuma": { mark: "uptimekuma" },
@@ -30,6 +32,9 @@ const TEMPLATE_LOGO: Record<string, { mark: LogoName } | { src: string; color: s
   hermes: { src: "/logos/hermes.svg", color: "#7C3AED" },
   openclaw: { src: "/logos/openclaw.svg", color: "#E8590C" },
   rakazo: { src: "/logos/rakazo.webp", color: "#F97316" },
+  nanobot: { src: "/logos/nanobot.svg", color: "#0EA5E9" },
+  manifest: { src: "/logos/manifest.webp", color: "#2430F0" },
+  tiergates: { src: "/logos/tiergates.svg", color: "#2BE1B7" },
 };
 
 /** The logo of a template (compose app or AI agent) on a tinted tile. */

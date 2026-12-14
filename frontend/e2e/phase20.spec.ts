@@ -158,8 +158,19 @@ test("Containers: sidebar page, a template shown as editable compose, the domain
   await expect(page.getByRole("textbox", { name: ".env" })).toHaveValue(/HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=\S+/);
 
   // a ready-made compose app: its compose is filled in and can be edited
-  await page.getByTestId("pick-tpl-uptime-kuma").click();
   const yml = page.getByRole("textbox", { name: "compose.yml" });
+  // nanobot and the two LLM gateways (with their own PostgreSQL)
+  await page.getByTestId("pick-tpl-nanobot").click();
+  await expect(yml).toHaveValue(/nanobot-ai@latest/);
+  await expect(page.getByRole("textbox", { name: ".env" })).toHaveValue(/NANOBOT_WEB_PASSWORD=\S+/);
+  await expect(page.getByTestId("pick-tpl-nanobot").locator("img")).toHaveAttribute("src", "/logos/nanobot.svg");
+  await page.getByTestId("pick-tpl-manifest").click();
+  await expect(yml).toHaveValue(/manifestdotbuild\/manifest:latest[\s\S]*postgres:16-alpine|postgres:16-alpine[\s\S]*manifestdotbuild\/manifest:latest/);
+  await expect(page.getByTestId("pick-tpl-manifest").locator("img")).toHaveAttribute("src", "/logos/manifest.webp");
+  await expect(page.getByTestId("pick-tpl-tiergates").locator("img")).toHaveAttribute("src", "/logos/tiergates.svg");
+  await page.getByTestId("pick-tpl-tiergates").click();
+  await expect(yml).toHaveValue(/faisalahammad\/tiergates:latest/);
+  await page.getByTestId("pick-tpl-uptime-kuma").click();
   await expect(yml).toHaveValue(/louislam\/uptime-kuma:2/);
   await expect(page.getByTestId("pick-tpl-gitea").locator("[data-logo=gitea] svg")).toBeVisible();
   await expect(page.getByTestId("pick-hermes").locator("img")).toHaveAttribute("src", "/logos/hermes.svg");

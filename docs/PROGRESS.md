@@ -437,6 +437,13 @@ still to do.
 - Security fix found while testing: a MariaDB import ran the dump through `mariadb` as root, so a dump line like `\! command` ran as root. Imports and restores now use `--sandbox`. PostgreSQL imports run as the unprivileged `nobody` user over 127.0.0.1 with the role's own login (password in a file only `nobody` can read) and in one transaction, so a failed import changes nothing. psql has no sandbox switch: only import dumps you trust.
 - Tests: db_api `postgres_databases_connect_to_projects` (real PostgreSQL), MariaDB shell-escape test, e2e phase19.
 
+## v0.4.3 (2026-12-15): nanobot, Manifest and TierGates templates
+- Three ready-made compose apps in the container catalog, each with its own logo from its repository (MIT):
+  - nanobot (github.com/HKUDS/nanobot): the official `nanobot-ai` package (web UI included) run by the official uv image, configured by `NANOBOT_*` variables; no database (files). Web UI password `NANOBOT_WEB_PASSWORD` is made by the panel.
+  - Manifest (mnfst/llm-gateway) and TierGates (faisalahammad/tiergates, a Manifest fork): LLM gateways from their official compose, each with its own PostgreSQL 16 (neither supports SQLite). Sign-in follows the domain (`BETTER_AUTH_URL=${NP_URL}`); database password and keys made by the panel; telemetry and Autofix off.
+- Every service runs as uid 1000, read-only, all capabilities dropped, with a health check. Tested for real under those settings in Podman: nanobot web UI 200 (about 180 MB), Manifest and TierGates health 200 and setup page 200 (about 330 MB + 15 MB PostgreSQL).
+- Tests: core `llm_gateways_and_nanobot_run_as_their_own_user_read_only` (validator, user, read-only, only the web port published, secrets in .env, domain followed); Playwright phase20 opens the three templates and checks their logos.
+
 ## v0.4.2 (2026-12-15): honest container RAM, ClamAV and Fail2ban logos
 - Container cards showed memory.current with the page cache in it, so idle Node apps looked far bigger than they are. They now leave out inactive_file, the same number Monitoring shows (`used_memory`, unit test).
 - The Home and Server services lists show the real ClamAV logo (from the ClamAV repository) and a Fail2ban logo instead of a generic icon (e2e checks both).
