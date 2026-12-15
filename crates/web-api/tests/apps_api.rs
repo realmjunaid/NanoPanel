@@ -696,3 +696,57 @@ async fn clear_cache_for_laravel_and_wordpress_only() {
     let (_, v) = t.call("GET", "/api/audit", None).await;
     assert!(v.to_string().contains("site.clear_cache"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rust_app_with_queue_worker_through_the_api() {
+    if !std::path::Path::new("/usr/bin/python3").exists() {
+        return;
+    }
+    let _ports = PORTS.lock().await;
+    let t = T::new().await;
+    // no Node.js, no shell tricks, no {port} in the worker, a plain program name
+    for (extra, why) in [
+        (json!({"node": "22", "start_cmd": "./laravel-store serve --port {port}"}), "node"),
+        (json!({"start_cmd": "./laravel-store serve --port {port}", "worker_cmd": "./laravel-store queue:work; reboot"}), "worker shell"),
+        (json!({"start_cmd": "./laravel-store serve --port {port}", "worker_cmd": "./laravel-store queue:work --port {port}"}), "worker port"),
+        (json!({"start_cmd": "./laravel-store serve --port {port}", "worker_cmd": "/bin/sh -c id"}), "worker path"),
+        (json!({"start_cmd": "../laravel-store"}), "start path"),
+        (json!({"start_cmd": ""}), "no start"),
+    ] {
+        let (s, v) = t.call("POST", "/api/sites", Some(json!({"name": "rapp", "kind": "rust", "domain": "r.example.com", "app": extra}))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{why}: {v}");
+    }
+    let (s, v) = t.call("POST", "/api/sites", Some(json!({"name": "rapp", "kind": "rust", "domain": "r.example.com", "www_redirect": false,
+        "app": {"start_cmd": "./laravel-store serve --port {port}", "worker_cmd": "./laravel-store queue:work", "health_path": "/up"}}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["kind"], "rust");
+    assert_eq!(v["kind_label"], "Rust app");
+    assert_eq!(v["app"]["worker_cmd"], "./laravel-store queue:work");
+    assert!(v["app"]["node"].is_null());
+
+    let bin = "#!/usr/bin/python3\nimport os, sys, time, http.server\nif len(sys.argv) > 1 and sys.argv[1] == 'queue:work':\n    while True:\n        time.sleep(1)\nclass H(http.server.BaseHTTPRequestHandler):\n    def do_GET(self):\n        self.send_response(200)\n        self.end_headers()\n        self.wfile.write(b'ok')\n    def log_message(self, *a):\n        pass\nhttp.server.HTTPServer((os.environ['SERVER_HOST'], int(os.environ['SERVER_PORT'])), H).serve_forever()\n";
+    let v = t.deploy("rapp", zip(&[("laravel-store", bin), ("public/app.css", "body{}")])).await;
+    assert_eq!(v["release"]["state"], "ok", "{}", v["log"]);
+    let (_, st) = t.call("GET", "/api/sites/rapp/app", None).await;
+    assert_eq!(st["state"], "active", "{st}");
+    assert_eq!(st["worker"], "active", "{st}");
+
+    // a Windows build is refused with a plain message and the live release stays
+    let v = t.deploy("rapp", zip(&[("laravel-store", "MZ not linux")])).await;
+    assert_eq!(v["release"]["state"], "failed", "{v}");
+    assert!(v["log"].as_str().unwrap().contains("Windows program"), "{v}");
+    let (_, st) = t.call("GET", "/api/sites/rapp/app", None).await;
+    assert_eq!(st["state"], "active", "{st}");
+
+    // the worker command can be changed and removed; the settings are in the audit log
+    let (s, v) = t.call("PUT", "/api/sites/rapp/app", Some(json!({"start_cmd": "./laravel-store serve --port {port}", "worker_cmd": "./laravel-store schedule:work", "health_path": "/up"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, a) = t.call("GET", "/api/audit", None).await;
+    assert!(a.to_string().contains("worker: ./laravel-store schedule:work"), "{a}");
+    let (s, v) = t.call("PUT", "/api/sites/rapp/app", Some(json!({"start_cmd": "./laravel-store serve --port {port}", "worker_cmd": "", "health_path": "/up"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["app"]["worker_cmd"], "");
+
+    let (s, v) = t.call("DELETE", "/api/sites/rapp", Some(json!({"confirm": "rapp"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+}

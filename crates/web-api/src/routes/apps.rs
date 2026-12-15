@@ -32,7 +32,7 @@ async fn app_site(st: &AppState, name: &str) -> ApiResult<(i64, SiteView)> {
 async fn deploy_site(st: &AppState, name: &str) -> ApiResult<(i64, SiteView)> {
     let (id, v) = sites::load_pub(st, name).await?;
     if !v.kind.is_app() && v.kind != SiteKind::Laravel {
-        return Err(ApiError::bad_request("Deploys are for Laravel, Node.js, Python and bot projects."));
+        return Err(ApiError::bad_request("Deploys are for Laravel, Node.js, Python, Rust and bot projects."));
     }
     Ok((id, v))
 }
@@ -51,7 +51,7 @@ pub async fn update_app(State(st): State<AppState>, user: AuthUser, Path(name): 
     sites::apply(&st, &spec).await?;
     sites::save_app(&st, id, &spec.app).await?;
     let a = spec.app.as_ref().unwrap();
-    audit::record(&st.db, Entry { actor: &user.username, action: "app.settings", target: &name, ip: &user.ip, ok: true, detail: &format!("start: {}", a.start_cmd) }).await;
+    audit::record(&st.db, Entry { actor: &user.username, action: "app.settings", target: &name, ip: &user.ip, ok: true, detail: &format!("start: {}{}", a.start_cmd, if a.worker_cmd.is_empty() { String::new() } else { format!("; worker: {}", a.worker_cmd) }) }).await;
     Ok(Json(sites::load_pub(&st, &name).await?.1))
 }
 

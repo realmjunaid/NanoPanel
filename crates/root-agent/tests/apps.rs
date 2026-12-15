@@ -44,6 +44,7 @@ fn node_spec(name: &str, port: u16, start: &str) -> SiteSpec {
             port_a: port,
             port_b: port + 1,
             health_path: "/health".into(),
+            worker_cmd: String::new(),
             active: Slot::A,
         }),
         limits: None,
@@ -277,6 +278,7 @@ async fn python_bot_runs_in_venv() {
             port_a: 29990,
             port_b: 29991,
             health_path: "/".into(),
+            worker_cmd: String::new(),
             active: Slot::A,
         }),
         limits: None,
@@ -338,4 +340,151 @@ fn unzip_rejects_unsafe_archives() {
     assert!(!std::path::Path::new("/abs.txt").exists());
     std::fs::write(d.path().join("t.zip"), b"not a zip").unwrap();
     assert!(apps::unzip(&h, &d.path().join("t.zip"), &dest, 0, 0).unwrap_err().contains("zip"));
+}
+
+// ---------------------------------------------------------------- Rust apps
+
+fn rust_spec(name: &str, port: u16, worker: &str) -> SiteSpec {
+    let mut s = node_spec(name, port, "./laravel-store serve --port {port}");
+    s.kind = SiteKind::Rust;
+    let a = s.app.as_mut().unwrap();
+    a.node = None;
+    a.install_cmd = String::new();
+    a.health_path = "/".into();
+    a.worker_cmd = worker.into();
+    s
+}
+
+/// A stand-in for a compiled program: a `#!` script that serves HTTP on
+/// SERVER_PORT, or (as `queue:work`) writes a marker and keeps running.
+const FAKE_BIN: &str = r#"#!/usr/bin/python3
+import os, sys, time, http.server
+if len(sys.argv) > 1 and sys.argv[1] == "queue:work":
+    open("worker.ran", "a").write(os.environ.get("GREETING", "") + "\n")
+    while True:
+        time.sleep(1)
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = ("host=" + os.environ["SERVER_HOST"] + " port=" + os.environ["SERVER_PORT"] + " v=" + open("version.txt").read().strip()).encode()
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *a):
+        pass
+http.server.HTTPServer((os.environ["SERVER_HOST"], int(os.environ["SERVER_PORT"])), H).serve_forever()
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rust_app_runs_binary_with_queue_worker() {
+    if !std::path::Path::new("/usr/bin/python3").exists() {
+        return;
+    }
+    let (_d, agent, _host) = setup();
+    let p = port_base() + 6;
+    let spec = rust_spec("rshop", p, "./laravel-store queue:work");
+    sites::apply_site(agent.host.as_ref(), &agent.paths, &spec).unwrap();
+    assert!(std::fs::read_to_string(agent.paths.nginx_conf_dir.join("np-rshop.conf")).unwrap().contains(&format!("proxy_pass http://127.0.0.1:{p};")));
+    handle(AgentCommand::SetEnv { name: "rshop".into(), vars: vec![("GREETING".into(), "one".into())] }, &agent).await;
+
+    // the zip has no executable bit (made on Windows): the agent must fix that
+    let up = make_zip(&agent.paths, &[("laravel-store", FAKE_BIN), ("version.txt", "v1")], None);
+    let (r1, log) = deploy(&agent, "rshop", up).await;
+    assert_eq!(r1.state, ReleaseState::Ok, "{log}");
+    assert!(log.contains("Rust app"), "{log}");
+    assert!(log.contains("==> Worker") && log.contains("Worker running"), "{log}");
+    let body = get(p);
+    assert!(body.contains(&format!("host=127.0.0.1 port={p} v=v1")), "{body}");
+    use std::os::unix::fs::PermissionsExt;
+    let rel = agent.paths.home_root.join("np_rshop/releases").join(&r1.id);
+    assert!(std::fs::metadata(rel.join("laravel-store")).unwrap().permissions().mode() & 0o100 != 0);
+
+    // the worker is its own unit, pointing at this release
+    let wu = std::fs::read_to_string(agent.paths.systemd_dir.join("np-rshop-worker.service")).unwrap();
+    assert!(wu.contains(&format!("/releases/{}/laravel-store\" \"queue:work\"", r1.id)), "{wu}");
+    assert!(std::fs::read_to_string(agent.paths.systemd_dir.join("np-rshop-worker.service.d/50-limits.conf")).unwrap().contains("MemoryMax"));
+    let t = Instant::now();
+    while !rel.join("worker.ran").exists() {
+        assert!(t.elapsed() < Duration::from_secs(10), "worker never ran");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(std::fs::read_to_string(rel.join("worker.ran")).unwrap().trim(), "one");
+    let AgentResponse::App { app } = handle(AgentCommand::AppStatus { name: "rshop".into() }, &agent).await else { panic!() };
+    assert_eq!(app.state, ServiceState::Active);
+    assert_eq!(app.worker, Some(ServiceState::Active));
+
+    // SERVER_PORT / SERVER_HOST are set by the panel
+    let r = handle(AgentCommand::SetEnv { name: "rshop".into(), vars: vec![("SERVER_PORT".into(), "80".into())] }, &agent).await;
+    assert!(matches!(r, AgentResponse::Error { .. }), "{r:?}");
+
+    // stop and start take the worker along
+    handle(AgentCommand::AppControl { name: "rshop".into(), action: AppAction::Stop }, &agent).await;
+    let AgentResponse::App { app } = handle(AgentCommand::AppStatus { name: "rshop".into() }, &agent).await else { panic!() };
+    assert_eq!((app.state, app.worker), (ServiceState::Inactive, Some(ServiceState::Inactive)));
+    handle(AgentCommand::AppControl { name: "rshop".into(), action: AppAction::Start }, &agent).await;
+    let AgentResponse::App { app } = handle(AgentCommand::AppStatus { name: "rshop".into() }, &agent).await else { panic!() };
+    assert_eq!(app.worker, Some(ServiceState::Active));
+
+    // the next release moves the worker to the new folder
+    let up = make_zip(&agent.paths, &[("laravel-store", FAKE_BIN), ("version.txt", "v2")], None);
+    let (r2, log) = deploy(&agent, "rshop", up).await;
+    assert_eq!(r2.state, ReleaseState::Ok, "{log}");
+    assert!(get(p + 1).contains("v=v2"));
+    let wu = std::fs::read_to_string(agent.paths.systemd_dir.join("np-rshop-worker.service")).unwrap();
+    assert!(wu.contains(&format!("/releases/{}/", r2.id)) && !wu.contains(&r1.id), "{wu}");
+
+    // a spec without a worker removes the unit on the next deploy
+    let mut s2 = sites::load_specs(&agent.paths).into_iter().find(|s| s.name == "rshop").unwrap();
+    s2.app.as_mut().unwrap().worker_cmd = String::new();
+    sites::apply_site(agent.host.as_ref(), &agent.paths, &s2).unwrap();
+    let up = make_zip(&agent.paths, &[("laravel-store", FAKE_BIN), ("version.txt", "v3")], None);
+    let (r3, log) = deploy(&agent, "rshop", up).await;
+    assert_eq!(r3.state, ReleaseState::Ok, "{log}");
+    assert!(!agent.paths.systemd_dir.join("np-rshop-worker.service").exists());
+    let AgentResponse::App { app } = handle(AgentCommand::AppStatus { name: "rshop".into() }, &agent).await else { panic!() };
+    assert_eq!(app.worker, None);
+
+    // removing the site removes the worker unit too
+    let r = handle(AgentCommand::RemoveSite { name: "rshop".into() }, &agent).await;
+    assert!(matches!(r, AgentResponse::Done { .. }), "{r:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rust_deploy_rejects_wrong_programs() {
+    let (_d, agent, _host) = setup();
+    let p = port_base() + 8;
+    sites::apply_site(agent.host.as_ref(), &agent.paths, &rust_spec("rbad", p, "")).unwrap();
+    // a Windows build
+    let up = make_zip(&agent.paths, &[("laravel-store", "MZ\u{90} this is an exe")], None);
+    let (r, log) = deploy(&agent, "rbad", up).await;
+    assert_eq!(r.state, ReleaseState::Failed, "{log}");
+    assert!(log.contains("Windows program"), "{log}");
+    // not a program at all
+    let up = make_zip(&agent.paths, &[("laravel-store", "just some text")], None);
+    let (r, log) = deploy(&agent, "rbad", up).await;
+    assert_eq!(r.state, ReleaseState::Failed, "{log}");
+    assert!(log.contains("not a Linux program"), "{log}");
+    // the program is missing from the zip
+    let up = make_zip(&agent.paths, &[("readme.txt", "hi")], None);
+    let (r, log) = deploy(&agent, "rbad", up).await;
+    assert_eq!(r.state, ReleaseState::Failed, "{log}");
+    assert!(log.contains("was not found in the upload"), "{log}");
+    // nothing was started, nginx still has no live release
+    assert!(!agent.paths.systemd_dir.join("np-rbad-worker.service").exists());
+}
+
+#[test]
+fn program_header_checks() {
+    use nanopanel_root_agent::apps::check_program_header as chk;
+    let mut elf = vec![0x7f, b'E', b'L', b'F'];
+    elf.resize(20, 0);
+    let (good, other) = if cfg!(target_arch = "aarch64") { (0xB7u8, 0x3Eu8) } else { (0x3Eu8, 0xB7u8) };
+    elf[18] = good;
+    assert!(chk(&elf, "./app").is_ok());
+    elf[18] = other;
+    assert!(chk(&elf, "./app").unwrap_err().contains("another CPU"));
+    assert!(chk(b"#!/bin/sh\necho", "./start.sh").is_ok());
+    assert!(chk(b"MZ\x90\x00", "./app.exe").unwrap_err().contains("Windows"));
+    assert!(chk(&[0xCF, 0xFA, 0xED, 0xFE, 0, 0], "./app").unwrap_err().contains("macOS"));
+    assert!(chk(b"", "./app").is_err());
+    assert!(chk(b"\x7fELF", "./app").is_err(), "a truncated header is refused");
 }

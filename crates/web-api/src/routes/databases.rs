@@ -508,7 +508,16 @@ async fn read_env(st: &AppState, project: &str) -> ApiResult<Vec<(String, String
 /// Replace the connection variables in the project's environment (None removes them). Restarts a running app.
 async fn write_connection(st: &AppState, project: &str, vars: Option<Vec<(String, String)>>) -> ApiResult<String> {
     let mut env: Vec<(String, String)> = read_env(st, project).await?.into_iter().filter(|(k, _)| !CONNECT_KEYS.contains(&k.as_str())).collect();
-    env.extend(vars.unwrap_or_default());
+    let mut vars = vars.unwrap_or_default();
+    // Laravel for Rust picks the SQL dialect from the scheme: MariaDB is its own scheme
+    if sites::load_pub(st, project).await.map(|(_, v)| v.kind == SiteKind::Rust).unwrap_or(false) {
+        for (_, v) in vars.iter_mut().filter(|(k, _)| k == "DATABASE_URL") {
+            if let Some(rest) = v.strip_prefix("mysql://") {
+                *v = format!("mariadb://{rest}");
+            }
+        }
+    }
+    env.extend(vars);
     Ok(done_msg(call_api(&st.cfg.agent_socket, &AgentCommand::SetEnv { name: project.to_string(), vars: env }).await?))
 }
 
@@ -537,7 +546,7 @@ pub async fn sa_connect(State(st): State<AppState>, user: AuthUser, Path(db): Pa
     let (_, password) = owned(&st, cdb::STANDALONE, &db).await?;
     let (_, project) = sites::load_pub(&st, &req.project).await?;
     if !project.kind.is_app() {
-        return Err(ApiError::bad_request("Automatic connection works for Node.js, Python and bot projects.")
+        return Err(ApiError::bad_request("Automatic connection works for Node.js, Python, Rust and bot projects.")
             .hint("For WordPress and Laravel, copy the connection details into the project's wp-config.php or .env."));
     }
     let current: Option<(Option<String>,)> = sqlx::query_as("SELECT connected_site FROM standalone_databases WHERE name = ?").bind(&db).fetch_optional(&st.db).await?;

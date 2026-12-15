@@ -87,18 +87,18 @@ export interface PanelDomainView {
   server_ips: string[];
 }
 
-export type SiteKind = "static" | "wordpress" | "laravel" | "node" | "python" | "bot";
-export const isApp = (k: SiteKind) => k === "node" || k === "python" || k === "bot";
+export type SiteKind = "static" | "wordpress" | "laravel" | "node" | "python" | "rust" | "bot";
+export const isApp = (k: SiteKind) => k === "node" || k === "python" || k === "rust" || k === "bot";
 export type NodeVersion = "18" | "20" | "22" | "24";
 export interface AppSpec {
   node: NodeVersion | null; install_cmd: string; build_cmd: string; start_cmd: string;
-  port_a: number; port_b: number; health_path: string; active: "a" | "b";
+  port_a: number; port_b: number; health_path: string; worker_cmd: string; active: "a" | "b";
 }
 export type ReleaseState = "running" | "ok" | "failed";
 export interface CommitRef { repo: string; branch: string; sha: string; message: string }
 export interface ReleaseInfo { id: string; created_at: number; state: ReleaseState; message: string; live: boolean; commit?: CommitRef }
 export interface DeployProgress { release: ReleaseInfo; log: string }
-export interface AppRunState { state: ServiceState; release: string | null; port: number | null; memory: number | null; since: number | null }
+export interface AppRunState { state: ServiceState; release: string | null; port: number | null; memory: number | null; since: number | null; worker?: ServiceState | null }
 export interface EnvVar { key: string; value: string }
 export type PhpVersion = "7.4" | "8.0" | "8.1" | "8.2" | "8.3" | "8.4";
 export interface DomainView { domain: string; primary: boolean }

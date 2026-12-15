@@ -79,6 +79,10 @@ pub struct AppSpec {
     pub port_b: u16,
     /// HTTP path checked after start (web apps).
     pub health_path: String,
+    /// Optional background worker (for example `./app queue:work`), run as its own service.
+    /// Empty means no worker.
+    #[serde(default)]
+    pub worker_cmd: String,
     /// Which slot serves traffic. Owned by the agent; ignored on input.
     #[serde(default)]
     pub active: Slot,
@@ -100,6 +104,7 @@ impl AppSpec {
         match (kind, self.node) {
             (SiteKind::Node, None) => return bad("choose a Node.js version"),
             (SiteKind::Python, Some(_)) => return bad("Python apps do not use Node.js"),
+            (SiteKind::Rust, Some(_)) => return bad("Rust apps do not use Node.js"),
             // a bot runs on Node.js when a version is set, otherwise Python
             (SiteKind::Bot, _) => {}
             _ => {}
@@ -108,12 +113,18 @@ impl AppSpec {
             ("install command", &self.install_cmd, false),
             ("build command", &self.build_cmd, false),
             ("start command", &self.start_cmd, true),
+            ("worker command", &self.worker_cmd, false),
         ] {
             if required && cmd.trim().is_empty() {
                 return Err(ValidationError::Other(format!("{field} is required")));
             }
             if !cmd.trim().is_empty() {
                 command_words(cmd).map_err(|e| ValidationError::Other(format!("{field}: {e}")))?;
+            }
+        }
+        if let Ok(w) = command_words(&self.worker_cmd) {
+            if w.iter().any(|x| x.contains(PORT_TOKEN)) {
+                return bad("worker command: {port} can only be used in the start command");
             }
         }
         for p in [self.port_a, self.port_b] {
@@ -250,7 +261,14 @@ pub fn render_unit(name: &str, kind: SiteKind, app: &AppSpec, slot: Slot, exec: 
     } else {
         String::new()
     };
-    let node_env = if app.node.is_some() { "Environment=NODE_ENV=production\n" } else { "Environment=PYTHONUNBUFFERED=1\n" };
+    let node_env = if app.node.is_some() {
+        "Environment=NODE_ENV=production\n".to_string()
+    } else if kind == SiteKind::Rust {
+        // Laravel for Rust reads SERVER_HOST / SERVER_PORT
+        format!("Environment=SERVER_HOST=127.0.0.1\nEnvironment=SERVER_PORT={}\nEnvironment=RUST_BACKTRACE=1\n", app.port(slot))
+    } else {
+        "Environment=PYTHONUNBUFFERED=1\n".to_string()
+    };
     format!(
         "# Managed by NanoPanel. Do not edit: changes are overwritten.
 [Unit]
@@ -302,8 +320,77 @@ WantedBy=multi-user.target
     )
 }
 
+/// The unit of the background worker. Same sandbox as the app, no port, and
+/// it is stopped and started again on every deploy so it never runs old code.
+pub fn render_worker_unit(name: &str, kind: SiteKind, app: &AppSpec, exec: &[String], ctx: &UnitCtx) -> String {
+    let user = crate::site::linux_user_for(name);
+    let home = if ctx.home.is_empty() { format!("{}/{}", crate::site::HOME_ROOT, user) } else { ctx.home.to_string() };
+    let workdir = if ctx.workdir.is_empty() { format!("{home}/current") } else { ctx.workdir.to_string() };
+    let path = app_path(app, &workdir, ctx.runtimes);
+    let exec_line = exec.iter().map(|a| systemd_quote(a)).collect::<Vec<_>>().join(" ");
+    let lang_env = if app.node.is_some() {
+        "Environment=NODE_ENV=production\n"
+    } else if kind == SiteKind::Rust {
+        "Environment=RUST_BACKTRACE=1\n"
+    } else {
+        "Environment=PYTHONUNBUFFERED=1\n"
+    };
+    format!(
+        "# Managed by NanoPanel. Do not edit: changes are overwritten.
+[Unit]
+Description=NanoPanel worker of {name}
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User={user}
+Group={user}
+WorkingDirectory={workdir}
+EnvironmentFile=-{home}/shared/.env
+{lang_env}Environment=PATH={path}
+Environment=HOME={home}
+ExecStart={exec_line}
+Restart=always
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=30
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=np-{name}-worker
+
+# limits: np-{name}-worker.service.d/50-limits.conf (Resources tab)
+MemorySwapMax=0
+
+# sandbox
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindPaths={home}
+ReadOnlyPaths={runtimes}
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictNamespaces=yes
+
+[Install]
+WantedBy=multi-user.target
+",
+        runtimes = ctx.runtimes,
+    )
+}
+
 pub fn unit_name(name: &str, slot: Slot) -> String {
     format!("np-{name}-{}.service", slot.tag())
+}
+
+/// The background worker of an app (one service, restarted on every deploy).
+pub fn worker_unit_name(name: &str) -> String {
+    format!("np-{name}-worker.service")
 }
 
 /// Valid `.env` key.
@@ -343,6 +430,7 @@ mod tests {
             port_a: 20001,
             port_b: 20002,
             health_path: "/".into(),
+            worker_cmd: String::new(),
             active: Slot::A,
         }
     }
@@ -401,6 +489,53 @@ mod tests {
         let bot = render_unit("bot1", SiteKind::Bot, &AppSpec { node: None, ..app() }, Slot::A, &exec, &UnitCtx::default());
         assert!(!bot.contains("PORT="));
         assert!(bot.contains("/home/np_bot1/current/.venv/bin"));
+    }
+
+    fn rust_app() -> AppSpec {
+        AppSpec {
+            node: None,
+            install_cmd: String::new(),
+            build_cmd: String::new(),
+            start_cmd: "./laravel-store serve --port {port}".into(),
+            worker_cmd: "./laravel-store queue:work".into(),
+            ..app()
+        }
+    }
+
+    #[test]
+    fn rust_app_rules() {
+        assert!(rust_app().validate(SiteKind::Rust).is_ok());
+        assert!(app().validate(SiteKind::Rust).is_err(), "a Rust app has no Node.js version");
+        let mut a = rust_app();
+        a.start_cmd = String::new();
+        assert!(a.validate(SiteKind::Rust).is_err(), "start command is required");
+        for bad in ["./app queue:work && reboot", "./app | tee x", "/bin/sh -c id", "./app $(id)", "./app --port {port}", "../x"] {
+            let mut a = rust_app();
+            a.worker_cmd = bad.into();
+            assert!(a.validate(SiteKind::Rust).is_err(), "{bad:?}");
+        }
+        let mut a = rust_app();
+        a.worker_cmd = String::new();
+        assert!(a.validate(SiteKind::Rust).is_ok(), "the worker is optional");
+        assert!(SiteKind::Rust.is_app() && SiteKind::Rust.is_web());
+        assert_eq!(SiteKind::Rust.docroot(), "current");
+    }
+
+    #[test]
+    fn rust_units() {
+        let exec = vec!["/home/np_shop/releases/20260101-000000/laravel-store".to_string(), "serve".into(), "--port".into(), "{port}".into()];
+        let u = render_unit("shop", SiteKind::Rust, &rust_app(), Slot::A, &exec, &UnitCtx::default());
+        assert!(u.contains("Environment=SERVER_HOST=127.0.0.1"), "{u}");
+        assert!(u.contains("Environment=SERVER_PORT=20001"), "{u}");
+        assert!(u.contains("\"--port\" \"20001\""), "{u}");
+        assert!(!u.contains("NODE_ENV") && !u.contains("PYTHONUNBUFFERED"));
+        let w = render_worker_unit("shop", SiteKind::Rust, &rust_app(), &["/home/np_shop/releases/x/laravel-store".to_string(), "queue:work".into()], &UnitCtx::default());
+        assert!(w.contains("User=np_shop") && w.contains("SyslogIdentifier=np-shop-worker"), "{w}");
+        assert!(w.contains("ExecStart=\"/home/np_shop/releases/x/laravel-store\" \"queue:work\""), "{w}");
+        assert!(w.contains("EnvironmentFile=-/home/np_shop/shared/.env"));
+        assert!(w.contains("NoNewPrivileges=yes") && w.contains("ProtectSystem=strict"));
+        assert!(!w.contains("PORT"), "a worker has no port");
+        assert_eq!(worker_unit_name("shop"), "np-shop-worker.service");
     }
 
     #[test]

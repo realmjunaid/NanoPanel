@@ -1,3 +1,4 @@
+import { Cog } from "lucide-react";
 import type { BotPlatform, SiteKind } from "../lib/api";
 import { cn } from "../lib/utils";
 import { LOGOS, type LogoName } from "./logos";
@@ -16,7 +17,7 @@ export function Logo({ name, className, title }: { name: LogoName; className?: s
   );
 }
 
-const KIND_LOGO: Record<SiteKind, { logo: LogoName; badge?: LogoName }> = {
+const KIND_LOGO: Record<Exclude<SiteKind, "rust">, { logo: LogoName; badge?: LogoName }> = {
   wordpress: { logo: "wordpress" },
   laravel: { logo: "laravel" },
   static: { logo: "html5" },
@@ -27,6 +28,13 @@ const KIND_LOGO: Record<SiteKind, { logo: LogoName; badge?: LogoName }> = {
 
 /** A project's icon: its logo on a soft tile of its brand colour. A bot shows its platform (Telegram / Discord) as a badge. */
 export function KindIcon({ kind, platform, node, className }: { kind: SiteKind; platform?: BotPlatform | null; node?: boolean; className?: string }) {
+  if (kind === "rust") {
+    return (
+      <span className={cn("np-tint relative flex size-10 shrink-0 items-center justify-center rounded-[var(--r-card)]", className)} style={{ "--c": kindColor(kind) } as React.CSSProperties} data-kind={kind}>
+        <Cog className="size-5" style={{ color: kindColor(kind) }} aria-hidden />
+      </span>
+    );
+  }
   let k = KIND_LOGO[kind];
   if (kind === "bot") k = { logo: node ? "nodedotjs" : "python", badge: platform ?? undefined };
   const color = kindColor(kind, node, platform);

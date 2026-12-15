@@ -58,6 +58,58 @@ pub(crate) fn log_file(paths: &Paths, name: &str, id: &str) -> PathBuf {
 fn unit_path(paths: &Paths, name: &str, slot: Slot) -> PathBuf {
     paths.systemd_dir.join(app::unit_name(name, slot))
 }
+fn worker_unit_path(paths: &Paths, name: &str) -> PathBuf {
+    paths.systemd_dir.join(app::worker_unit_name(name))
+}
+
+/// First bytes of a program must be a Linux program for this machine (or a
+/// `#!` script). Gives a plain message for the usual mistakes (a Windows or
+/// macOS build, or the wrong CPU) instead of a start failure in systemd.
+pub fn check_program_header(head: &[u8], label: &str) -> R<()> {
+    if head.starts_with(b"#!") {
+        return Ok(());
+    }
+    if head.starts_with(b"MZ") {
+        return Err(format!("{label} is a Windows program (.exe). Build it for Linux (x86_64-unknown-linux-gnu)."));
+    }
+    if head.len() >= 4 && matches!(&head[..4], [0xCF, 0xFA, 0xED, 0xFE] | [0xCA, 0xFE, 0xBA, 0xBE] | [0xFE, 0xED, 0xFA, 0xCF]) {
+        return Err(format!("{label} is a macOS program. Build it for Linux."));
+    }
+    if head.len() < 20 || &head[..4] != b"\x7fELF" {
+        return Err(format!("{label} is not a Linux program (expected an ELF binary)."));
+    }
+    let machine = u16::from_le_bytes([head[18], head[19]]);
+    let (want, name) = if cfg!(target_arch = "aarch64") { (0xB7, "aarch64") } else { (0x3E, "x86_64") };
+    if machine != want {
+        return Err(format!("{label} was built for another CPU. This server is {name}."));
+    }
+    Ok(())
+}
+
+/// Rust apps ship a compiled program: check it and make it executable.
+/// Runs as root on the unpacked, root-only release folder.
+fn prepare_programs(app: &AppSpec, rel: &Path, log: &Log) -> R<()> {
+    for (what, cmd) in [("start program", &app.start_cmd), ("worker program", &app.worker_cmd)] {
+        if cmd.trim().is_empty() {
+            continue;
+        }
+        let words = app::command_words(cmd)?;
+        let Some(local) = words[0].strip_prefix("./") else {
+            return Err(format!("the {what} must be a file of your upload, like ./laravel-store"));
+        };
+        let p = rel.join(local);
+        let meta = fs::symlink_metadata(&p).map_err(|_| format!("{} was not found in the upload", words[0]))?;
+        if !meta.is_file() {
+            return Err(format!("{} is not a file", words[0]));
+        }
+        let mut head = [0u8; 20];
+        let n = fs::File::open(&p).and_then(|mut f| f.read(&mut head)).map_err(io("read program"))?;
+        check_program_header(&head[..n], &words[0])?;
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o750)).map_err(io("chmod program"))?;
+        log.line(&format!("{} is ready ({})", words[0], what));
+    }
+    Ok(())
+}
 
 fn release_id(s: &str) -> R<()> {
     let ok = s.len() == 15
@@ -392,6 +444,9 @@ pub fn set_env(host: &dyn Host, paths: &Paths, name: &str, vars: &[(String, Stri
         if matches!(k.as_str(), "PORT" | "HOST" | "PATH" | "HOME") {
             return Err(format!("{k} is reserved; the panel sets it for the app"));
         }
+        if spec.kind == SiteKind::Rust && matches!(k.as_str(), "SERVER_HOST" | "SERVER_PORT") {
+            return Err(format!("{k} is reserved; the panel sets it for the app"));
+        }
     }
     let text = app::render_env(vars).map_err(|e| e.to_string())?;
     if text.len() > 48 * 1024 {
@@ -406,6 +461,13 @@ pub fn set_env(host: &dyn Host, paths: &Paths, name: &str, vars: &[(String, Stri
         let o = host.run(Prog::Systemctl, &["restart", &unit]).map_err(io("systemctl"))?;
         if !o.ok {
             return Err(format!("saved, but the app did not restart: {}", o.stderr.trim()));
+        }
+        let worker = app::worker_unit_name(name);
+        if worker_unit_path(paths, name).exists() && unit_active(host, &worker) {
+            let o = host.run(Prog::Systemctl, &["restart", &worker]).map_err(io("systemctl"))?;
+            if !o.ok {
+                return Err(format!("saved, but the worker did not restart: {}", o.stderr.trim()));
+            }
         }
         return Ok("Saved. The app was restarted.".into());
     }
@@ -525,6 +587,43 @@ impl Ctx<'_> {
             return Err(format!("systemctl {} failed: {}", args.join(" "), o.stderr.trim()));
         }
         Ok(())
+    }
+}
+
+/// Start (or remove) the background worker so it runs the live release.
+/// A worker problem never fails the deploy: traffic is already switched.
+fn sync_worker(ctx: &Ctx, id: &str, log: &Log) {
+    let name = &ctx.spec.name;
+    let unit = app::worker_unit_name(name);
+    let path = worker_unit_path(ctx.paths, name);
+    if ctx.app.worker_cmd.trim().is_empty() {
+        if path.exists() {
+            let _ = ctx.host.run(Prog::Systemctl, &["disable", "--now", "--quiet", &unit]);
+            let _ = fs::remove_file(&path);
+            let _ = fs::remove_dir_all(ctx.paths.systemd_dir.join(format!("{unit}.d")));
+            let _ = ctx.host.run(Prog::Systemctl, &["daemon-reload"]);
+            log.line("Worker removed (no worker command)");
+        }
+        return;
+    }
+    log.step("Worker");
+    let rel = releases_dir(ctx.paths, name).join(id);
+    let r = (|| -> R<()> {
+        let words = app::command_words(&ctx.app.worker_cmd)?;
+        let argv = resolve(&words, &rel, &ctx.search_path(&rel))?;
+        let home = ctx.home().to_string_lossy().into_owned();
+        let runtimes = ctx.paths.runtimes.to_string_lossy().into_owned();
+        let workdir = rel.to_string_lossy().into_owned();
+        let text = app::render_worker_unit(name, ctx.spec.kind, ctx.app, &argv, &UnitCtx { home: &home, runtimes: &runtimes, workdir: &workdir });
+        write_dropins(ctx.paths, ctx.spec)?;
+        sites::write_atomic(&path, &text, 0o644)?;
+        ctx.systemctl(&["daemon-reload"])?;
+        ctx.systemctl(&["enable", "--quiet", &unit])?;
+        ctx.systemctl(&["restart", &unit])
+    })();
+    match r {
+        Ok(()) => log.line(&format!("Worker running: {}", ctx.app.worker_cmd)),
+        Err(e) => log.line(&format!("The worker could not be started: {e}")),
     }
 }
 
@@ -659,6 +758,7 @@ fn activate(lock: Option<&tokio::sync::Mutex<()>>, ctx: &Ctx, id: &str, log: &Lo
     if let Err(e) = save_releases(ctx.paths, name, &list) {
         log.line(&format!("could not record the live release: {e}"));
     }
+    sync_worker(ctx, id, log);
     Ok(())
 }
 
@@ -999,6 +1099,9 @@ fn run_deploy(agent: &Arc<Agent>, spec: &SiteSpec, id: &str, zip: &Path, log: &L
     sites::mkdir(host, &rel, 0, 0, 0o700)?;
     let bytes = unzip(host, zip, &rel, 0, 0)?;
     log.line(&format!("Unpacked {:.1} MB", bytes as f64 / 1e6));
+    if spec.kind == SiteKind::Rust {
+        prepare_programs(app, &rel, log)?;
+    }
     let dotenv = rel.join(".env");
     if fs::symlink_metadata(&dotenv).is_err() {
         std::os::unix::fs::symlink(env_file(paths, &spec.name), &dotenv).map_err(io("link .env"))?;
@@ -1010,6 +1113,9 @@ fn run_deploy(agent: &Arc<Agent>, spec: &SiteSpec, id: &str, zip: &Path, log: &L
     fs::set_permissions(&rel, fs::Permissions::from_mode(0o750)).map_err(io("chmod"))?;
 
     step("Runtime");
+    if spec.kind == SiteKind::Rust {
+        log.line("Rust app: the compiled program is run as it is (no runtime to install)");
+    } else {
     match app.node {
         Some(v) => {
             if !node_dir(paths, v).join("bin/node").exists() {
@@ -1047,6 +1153,7 @@ fn run_deploy(agent: &Arc<Agent>, spec: &SiteSpec, id: &str, zip: &Path, log: &L
                 return Err("could not create the Python virtualenv. Run: sudo apt-get install python3-venv".into());
             }
         }
+    }
     }
     if !app.install_cmd.trim().is_empty() {
         step("Install");
@@ -1153,6 +1260,18 @@ pub fn control(host: &dyn Host, paths: &Paths, name: &str, action: AppAction) ->
     if !o.ok {
         return Err(format!("systemctl failed: {}", o.stderr.trim()));
     }
+    let worker = app::worker_unit_name(name);
+    if worker_unit_path(paths, name).exists() {
+        let wargs: &[&str] = match action {
+            AppAction::Start => &["enable", "--now", "--quiet", &worker],
+            AppAction::Stop => &["disable", "--now", "--quiet", &worker],
+            AppAction::Restart => &["restart", &worker],
+        };
+        let o = host.run(Prog::Systemctl, wargs).map_err(io("systemctl"))?;
+        if !o.ok {
+            return Err(format!("the app was changed but the worker failed: {}", o.stderr.trim()));
+        }
+    }
     Ok(match action {
         AppAction::Start => "Started.",
         AppAction::Stop => "Stopped. It stays stopped after a reboot until you start it.",
@@ -1166,7 +1285,7 @@ pub fn status(host: &dyn Host, paths: &Paths, name: &str) -> R<AppRunState> {
     let app = spec.app.as_ref().unwrap();
     let live = live_release(paths, name);
     if live.is_none() {
-        return Ok(AppRunState { state: ServiceState::Inactive, release: None, port: None, memory: None, since: None });
+        return Ok(AppRunState { state: ServiceState::Inactive, release: None, port: None, memory: None, since: None, worker: None });
     }
     let unit = app::unit_name(name, app.active);
     let o = host
@@ -1196,6 +1315,16 @@ pub fn status(host: &dyn Host, paths: &Paths, name: &str) -> R<AppRunState> {
         port: spec.kind.is_web().then(|| app.active_port()),
         memory,
         since,
+        worker: worker_unit_path(paths, name).exists().then(|| {
+            host.run(Prog::Systemctl, &["is-active", &app::worker_unit_name(name)])
+                .map(|o| match (o.ok, o.stdout.trim()) {
+                    (true, _) => ServiceState::Active,
+                    (_, "failed") => ServiceState::Failed,
+                    (_, "activating") => ServiceState::Activating,
+                    _ => ServiceState::Inactive,
+                })
+                .unwrap_or(ServiceState::Unknown)
+        }),
     })
 }
 
@@ -1204,8 +1333,9 @@ pub fn logs(host: &dyn Host, paths: &Paths, name: &str, lines: u32) -> R<String>
     let n = lines.clamp(10, 2000).to_string();
     let a = app::unit_name(name, Slot::A);
     let b = app::unit_name(name, Slot::B);
+    let w = app::worker_unit_name(name);
     let o = host
-        .run(Prog::Journalctl, &["-u", &a, "-u", &b, "-n", &n, "--no-pager", "--quiet", "-o", "short-iso"])
+        .run(Prog::Journalctl, &["-u", &a, "-u", &b, "-u", &w, "-n", &n, "--no-pager", "--quiet", "-o", "short-iso"])
         .map_err(io("journalctl"))?;
     let t = o.stdout;
     let max = 56 * 1024;
@@ -1252,8 +1382,12 @@ pub fn recover_interrupted(paths: &Paths) {
 
 fn write_dropins(paths: &Paths, spec: &SiteSpec) -> R<()> {
     let text = spec.limits().render_dropin();
-    for slot in [Slot::A, Slot::B] {
-        let f = paths.systemd_dir.join(format!("{}.d/50-limits.conf", app::unit_name(&spec.name, slot)));
+    let mut units = vec![app::unit_name(&spec.name, Slot::A), app::unit_name(&spec.name, Slot::B)];
+    if spec.app.as_ref().map(|a| !a.worker_cmd.trim().is_empty()).unwrap_or(false) {
+        units.push(app::worker_unit_name(&spec.name));
+    }
+    for unit in units {
+        let f = paths.systemd_dir.join(format!("{unit}.d/50-limits.conf"));
         sites::write_atomic(&f, &text, 0o644)?;
     }
     Ok(())
@@ -1289,6 +1423,10 @@ pub fn remove_units(host: &dyn Host, paths: &Paths, name: &str) {
         let _ = fs::remove_file(unit_path(paths, name, slot));
         let _ = fs::remove_dir_all(paths.systemd_dir.join(format!("{unit}.d")));
     }
+    let wu = app::worker_unit_name(name);
+    let _ = host.run(Prog::Systemctl, &["disable", "--now", "--quiet", &wu]);
+    let _ = fs::remove_file(worker_unit_path(paths, name));
+    let _ = fs::remove_dir_all(paths.systemd_dir.join(format!("{wu}.d")));
     let _ = host.run(Prog::Systemctl, &["daemon-reload"]);
     let _ = fs::remove_file(releases_file(paths, name));
     if let Ok(rd) = fs::read_dir(&paths.deploy_logs) {

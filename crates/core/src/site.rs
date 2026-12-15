@@ -19,6 +19,8 @@ pub enum SiteKind {
     Laravel,
     Node,
     Python,
+    /// A compiled Rust web app (for example Laravel for Rust): one binary behind Nginx.
+    Rust,
     /// A bot (Discord/Telegram, polling): a service, no web server. Runs on
     /// Node.js when its app has a Node version, otherwise Python.
     Bot,
@@ -38,7 +40,7 @@ impl SiteKind {
     }
     /// Runs as a deployed app with systemd services and releases.
     pub fn is_app(self) -> bool {
-        matches!(self, SiteKind::Node | SiteKind::Python | SiteKind::Bot)
+        matches!(self, SiteKind::Node | SiteKind::Python | SiteKind::Rust | SiteKind::Bot)
     }
     /// Answers HTTP through Nginx.
     pub fn is_web(self) -> bool {
@@ -51,6 +53,7 @@ impl SiteKind {
             SiteKind::Laravel => "Laravel",
             SiteKind::Node => "Node.js app",
             SiteKind::Python => "Python web app",
+            SiteKind::Rust => "Rust app",
             SiteKind::Bot => "Bot",
             SiteKind::Compose => "Compose app",
             SiteKind::Agent => "AI agent",
@@ -61,7 +64,7 @@ impl SiteKind {
         match self {
             SiteKind::Static | SiteKind::Wordpress => "public",
             SiteKind::Laravel => "app/public",
-            SiteKind::Node | SiteKind::Python | SiteKind::Bot => "current",
+            SiteKind::Node | SiteKind::Python | SiteKind::Rust | SiteKind::Bot => "current",
             SiteKind::Compose | SiteKind::Agent => "data",
         }
     }
@@ -446,7 +449,7 @@ pub fn render_nginx_as(spec: &SiteSpec, paused: bool) -> String {
             let port = spec.container.as_ref().map(|c| c.port).unwrap_or(0);
             out += &crate::container::nginx::locations(spec, port);
         }
-        SiteKind::Node | SiteKind::Python => {
+        SiteKind::Node | SiteKind::Python | SiteKind::Rust => {
             let port = spec.app.as_ref().map(|a| a.active_port()).unwrap_or(0);
             out += &format!(
                 "\n    location / {{\n        proxy_pass http://127.0.0.1:{port};\n        proxy_http_version 1.1;\n        proxy_set_header Host $host;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header X-Forwarded-For $remote_addr;\n        proxy_set_header X-Forwarded-Proto $scheme;\n        proxy_set_header X-Forwarded-Host $host;\n        proxy_set_header Upgrade $http_upgrade;\n        proxy_set_header Connection $np_connection_upgrade;\n        proxy_read_timeout 300s;\n    }}\n"

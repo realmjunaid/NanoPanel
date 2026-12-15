@@ -279,6 +279,9 @@ pub struct AppReq {
     pub start_cmd: String,
     #[serde(default = "root_path")]
     pub health_path: String,
+    /// Optional background worker command (for example `./app queue:work`).
+    #[serde(default)]
+    pub worker_cmd: String,
 }
 fn root_path() -> String { "/".into() }
 
@@ -292,6 +295,7 @@ impl AppReq {
             port_a,
             port_b,
             health_path: self.health_path.trim().to_string(),
+            worker_cmd: self.worker_cmd.trim().to_string(),
             active,
         }
     }

@@ -176,6 +176,7 @@ fn generated_nginx_config_passes_real_nginx_test() {
                 port_a: 20000 + i as u16 * 2,
                 port_b: 20001 + i as u16 * 2,
                 health_path: "/".into(),
+                worker_cmd: String::new(),
                 active: Default::default(),
             });
         }

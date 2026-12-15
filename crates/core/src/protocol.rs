@@ -414,6 +414,9 @@ pub struct AppRunState {
     /// Main process memory use in bytes, when running.
     pub memory: Option<u64>,
     pub since: Option<i64>,
+    /// State of the background worker, when the app has one.
+    #[serde(default)]
+    pub worker: Option<ServiceState>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

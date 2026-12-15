@@ -17,6 +17,7 @@ const TABS = [
   { id: "php", label: "PHP", kinds: ["wordpress", "laravel"] as Choice[] },
   { id: "node", label: "Node.js", kinds: ["node", "nodebot"] as Choice[] },
   { id: "python", label: "Python", kinds: ["python", "bot"] as Choice[] },
+  { id: "rust", label: "Rust", kinds: ["rust"] as Choice[] },
   { id: "static", label: "Static", kinds: ["static"] as Choice[] },
 ];
 const INFO: Record<Choice, { title: string; text: string }> = {
@@ -25,14 +26,17 @@ const INFO: Record<Choice, { title: string; text: string }> = {
   static: { title: "Static", text: "HTML, CSS and JS served directly by Nginx." },
   node: { title: "Node.js app", text: "Express, Next.js, Nest, Fastify... behind Nginx, zero-downtime deploys." },
   python: { title: "Python web app", text: "Flask, Django, FastAPI with gunicorn or uvicorn, behind Nginx." },
+  rust: { title: "Laravel Rust", text: "A Laravel-for-Rust app: one compiled Linux program behind Nginx, with an optional queue worker." },
   bot: { title: "Python bot", text: "Telegram or Discord bot. Runs as a service, no domain needed." },
   nodebot: { title: "Node.js bot", text: "Telegram or Discord bot (discord.js, Telegraf, grammY). Runs as a service, no domain needed." },
 };
-const PRESET: Partial<Record<Choice, { install: string; build: string; start: string; health: string }>> = {
-  node: { install: "npm ci", build: "", start: "npm start", health: "/" },
-  python: { install: "pip install -r requirements.txt", build: "", start: "gunicorn -b 127.0.0.1:{port} app:app", health: "/" },
-  bot: { install: "pip install -r requirements.txt", build: "", start: "python bot.py", health: "/" },
-  nodebot: { install: "npm ci", build: "", start: "node index.js", health: "/" },
+type Cmds = { install: string; build: string; start: string; health: string; worker: string };
+const PRESET: Partial<Record<Choice, Cmds>> = {
+  node: { install: "npm ci", build: "", start: "npm start", health: "/", worker: "" },
+  python: { install: "pip install -r requirements.txt", build: "", start: "gunicorn -b 127.0.0.1:{port} app:app", health: "/", worker: "" },
+  rust: { install: "", build: "", start: "./laravel-store serve --port {port}", health: "/up", worker: "./laravel-store queue:work" },
+  bot: { install: "pip install -r requirements.txt", build: "", start: "python bot.py", health: "/", worker: "" },
+  nodebot: { install: "npm ci", build: "", start: "node index.js", health: "/", worker: "" },
 };
 const NODE_VERSIONS: NodeVersion[] = ["24", "22", "20", "18"];
 
@@ -98,14 +102,14 @@ export function NewProjectPage() {
   const [www, setWww] = useState(true);
   const [php, setPhp] = useState<PhpVersion | "">("");
   const [node, setNode] = useState<NodeVersion>("22");
-  const [cmds, setCmds] = useState<Partial<Record<Choice, { install: string; build: string; start: string; health: string }>>>(PRESET);
+  const [cmds, setCmds] = useState<Partial<Record<Choice, Cmds>>>(PRESET);
   const app = cmds[kind];
   // one-click WordPress (Softaculous style): create the project, then install
   const [wp, setWp] = useState({ on: true, title: "", user: "", password: genPassword(), email: "" });
   const [step, setStep] = useState("");
   const [done, setDone] = useState<{ site: Site; url: string; user: string; password: string } | null>(null);
   const setW = (k: "title" | "user" | "password" | "email") => (e: React.ChangeEvent<HTMLInputElement>) => setWp({ ...wp, [k]: e.target.value });
-  const setCmd = (k: "install" | "build" | "start" | "health", v: string) => setCmds((c) => ({ ...c, [kind]: { ...c[kind]!, [k]: v } }));
+  const setCmd = (k: keyof Cmds, v: string) => setCmds((c) => ({ ...c, [kind]: { ...c[kind]!, [k]: v } }));
 
   const stack = ws.data?.stack;
   const phpVersions = stack?.php ?? [];
@@ -114,6 +118,7 @@ export function NewProjectPage() {
   const apiKind: SiteKind = kind === "nodebot" ? "bot" : kind;
   const usesNode = kind === "node" || kind === "nodebot";
   const isBot = apiKind === "bot";
+  const isRust = kind === "rust";
   const [platform, setPlatform] = useState<BotPlatform>("telegram");
   const phpBlocked = isPhp && !!stack && (!stack.openlitespeed || phpVersions.length === 0);
   // what the owner types ("My Telegram Bot"), and the short path name made from it
@@ -137,7 +142,7 @@ export function NewProjectPage() {
       setStep("Creating the project");
       const site = await api.post<Site>("/sites", {
         name: effName, display_name: effTitle.trim() || effName, kind: apiKind, bot_platform: isBot ? platform : null, domain: isBot || temp ? "" : domain.trim(), temp_domain: temp, www_redirect: www && !isBot && !temp, php: isPhp ? chosenPhp : null,
-        app: isApp(apiKind) && app ? { node: usesNode ? node : null, install_cmd: app.install, build_cmd: app.build, start_cmd: app.start, health_path: app.health || "/" } : null,
+        app: isApp(apiKind) && app ? { node: usesNode ? node : null, install_cmd: app.install, build_cmd: app.build, start_cmd: app.start, health_path: app.health || "/", worker_cmd: app.worker.trim() } : null,
         folder: folder || null,
       });
       if (!oneClick) return { site, wp: null };
@@ -246,6 +251,10 @@ export function NewProjectPage() {
                       {NODE_VERSIONS.map((v) => <option key={v} value={v}>Node.js {v}{v === "22" ? " (LTS)" : ""}</option>)}
                     </Select>
                   </Field>
+                ) : isRust ? (
+                  <Field label="Runtime" htmlFor="rustv" help="Nothing is installed on the server: you upload the program built for Linux.">
+                    <Input id="rustv" value="Compiled Linux program" readOnly />
+                  </Field>
                 ) : (
                   <Field label="Runtime" htmlFor="pyv" help="System Python 3 with a virtualenv per deploy.">
                     <Input id="pyv" value={stack && !stack.python ? "python3 not installed" : "Python 3 (venv)"} readOnly />
@@ -256,19 +265,26 @@ export function NewProjectPage() {
                     <Input id="health" value={app.health} onChange={(e) => setCmd("health", e.target.value)} className="font-mono" />
                   </Field>
                 )}
-                <Field label="Install command" htmlFor="install" help="Optional. Runs after every upload.">
+                {!isRust && <><Field label="Install command" htmlFor="install" help="Optional. Runs after every upload.">
                   <Input id="install" value={app.install} onChange={(e) => setCmd("install", e.target.value)} className="font-mono" autoComplete="off" />
                 </Field>
                 <Field label="Build command" htmlFor="build" help="Optional, for example npm run build.">
                   <Input id="build" value={app.build} onChange={(e) => setCmd("build", e.target.value)} className="font-mono" placeholder="npm run build" autoComplete="off" />
-                </Field>
+                </Field></>}
                 <div className="sm:col-span-2">
                   <Field label="Start command" htmlFor="start" help={isBot ? "Runs your bot. It is restarted if it crashes." : "Your app must listen on the PORT environment variable (or use {port} here)."}>
                     <Input id="start" value={app.start} onChange={(e) => setCmd("start", e.target.value)} className="font-mono" required autoComplete="off" />
                   </Field>
                 </div>
+                {!isBot && (
+                  <div className="sm:col-span-2">
+                    <Field label="Queue worker command" htmlFor="worker" help="Optional. Runs as its own service next to the app (jobs, mail, events). Empty means no worker.">
+                      <Input id="worker" value={app.worker} onChange={(e) => setCmd("worker", e.target.value)} className="font-mono" placeholder="./laravel-store queue:work" autoComplete="off" />
+                    </Field>
+                  </div>
+                )}
               </div>
-              <p className="mt-3 text-xs text-[var(--muted)]">Commands run without a shell: one program and its arguments, so no &&, | or $VAR. Put more steps in a script (./build.sh) or package.json. Environment variables are set after creating the project.</p>
+              <p className="mt-3 text-xs text-[var(--muted)]">Commands run without a shell: one program and its arguments, so no &&, | or $VAR. Put more steps in a script (./build.sh) or package.json. Environment variables are set after creating the project.{isRust && " Upload your Linux build as a .zip (the program, public/, resources/, storage/) in the Deploy tab."}</p>
             </Card>
           )}
 

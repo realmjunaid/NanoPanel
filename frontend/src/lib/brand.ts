@@ -6,6 +6,7 @@ export const BRAND = {
   laravel: "#FF2D20",
   node: "#5FA04E",
   python: "#3776AB",
+  rust: "#CE412B",
   static: "#E34F26",
   telegram: "#26A5E4",
   discord: "#5865F2",
