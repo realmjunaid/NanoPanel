@@ -83,6 +83,9 @@ pub struct AppSpec {
     /// Empty means no worker.
     #[serde(default)]
     pub worker_cmd: String,
+    /// Optional scheduler service (for example `./app schedule:work`). Empty means none.
+    #[serde(default)]
+    pub scheduler_cmd: String,
     /// Which slot serves traffic. Owned by the agent; ignored on input.
     #[serde(default)]
     pub active: Slot,
@@ -114,6 +117,7 @@ impl AppSpec {
             ("build command", &self.build_cmd, false),
             ("start command", &self.start_cmd, true),
             ("worker command", &self.worker_cmd, false),
+            ("scheduler command", &self.scheduler_cmd, false),
         ] {
             if required && cmd.trim().is_empty() {
                 return Err(ValidationError::Other(format!("{field} is required")));
@@ -122,9 +126,11 @@ impl AppSpec {
                 command_words(cmd).map_err(|e| ValidationError::Other(format!("{field}: {e}")))?;
             }
         }
-        if let Ok(w) = command_words(&self.worker_cmd) {
-            if w.iter().any(|x| x.contains(PORT_TOKEN)) {
-                return bad("worker command: {port} can only be used in the start command");
+        for (what, cmd) in [("worker", &self.worker_cmd), ("scheduler", &self.scheduler_cmd)] {
+            if let Ok(w) = command_words(cmd) {
+                if w.iter().any(|x| x.contains(PORT_TOKEN)) {
+                    return Err(ValidationError::Other(format!("{what} command: {{port}} can only be used in the start command")));
+                }
             }
         }
         for p in [self.port_a, self.port_b] {
@@ -198,9 +204,15 @@ pub fn command_words(cmd: &str) -> Result<Vec<String>, String> {
     let Some(prog) = words.first() else {
         return Err("empty command".into());
     };
-    let rel = prog.strip_prefix("./").unwrap_or(prog);
-    if rel.is_empty() || rel.contains('/') || !rel.chars().all(|c| c.is_ascii_alphanumeric() || "._+-".contains(c)) {
-        return Err("the program must be a plain name like node, npm, python or ./start.sh".into());
+    // a plain name (node), or a file of the release: ./start.sh or ./bin/app (no .., no absolute path)
+    let local = prog.strip_prefix("./");
+    let ok = |seg: &str| !seg.is_empty() && seg != "." && seg != ".." && seg.chars().all(|c| c.is_ascii_alphanumeric() || "._+-".contains(c));
+    let valid = match local {
+        Some(p) => p.split('/').all(ok),
+        None => ok(prog),
+    };
+    if !valid {
+        return Err("the program must be a plain name like node, npm, python or a file like ./start.sh or ./bin/app".into());
     }
     Ok(words)
 }
@@ -230,6 +242,8 @@ pub fn app_path(app: &AppSpec, release_dir: &str, runtimes: &str) -> String {
         p.push(format!("{release_dir}/.venv/bin"));
     }
     p.push(format!("{release_dir}/node_modules/.bin"));
+    // the Rust toolchain the panel installs for builds on the server
+    p.push(format!("{runtimes}/rust/bin"));
     p.extend(["/usr/local/bin", "/usr/bin", "/bin"].map(String::from));
     p.join(":")
 }
@@ -323,6 +337,12 @@ WantedBy=multi-user.target
 /// The unit of the background worker. Same sandbox as the app, no port, and
 /// it is stopped and started again on every deploy so it never runs old code.
 pub fn render_worker_unit(name: &str, kind: SiteKind, app: &AppSpec, exec: &[String], ctx: &UnitCtx) -> String {
+    render_aux_unit(name, kind, app, exec, ctx, "worker")
+}
+
+/// A background service of an app next to the web process: the queue `worker`
+/// or the `scheduler`. Same sandbox, no port.
+pub fn render_aux_unit(name: &str, kind: SiteKind, app: &AppSpec, exec: &[String], ctx: &UnitCtx, role: &str) -> String {
     let user = crate::site::linux_user_for(name);
     let home = if ctx.home.is_empty() { format!("{}/{}", crate::site::HOME_ROOT, user) } else { ctx.home.to_string() };
     let workdir = if ctx.workdir.is_empty() { format!("{home}/current") } else { ctx.workdir.to_string() };
@@ -338,7 +358,7 @@ pub fn render_worker_unit(name: &str, kind: SiteKind, app: &AppSpec, exec: &[Str
     format!(
         "# Managed by NanoPanel. Do not edit: changes are overwritten.
 [Unit]
-Description=NanoPanel worker of {name}
+Description=NanoPanel {role} of {name}
 After=network-online.target
 Wants=network-online.target
 
@@ -357,9 +377,9 @@ KillMode=mixed
 TimeoutStopSec=30
 StandardOutput=journal
 StandardError=journal
-SyslogIdentifier=np-{name}-worker
+SyslogIdentifier=np-{name}-{role}
 
-# limits: np-{name}-worker.service.d/50-limits.conf (Resources tab)
+# limits: np-{name}-{role}.service.d/50-limits.conf (Resources tab)
 MemorySwapMax=0
 
 # sandbox
@@ -392,6 +412,14 @@ pub fn unit_name(name: &str, slot: Slot) -> String {
 pub fn worker_unit_name(name: &str) -> String {
     format!("np-{name}-worker.service")
 }
+
+/// The scheduler (for example `schedule:work`): one more background service.
+pub fn scheduler_unit_name(name: &str) -> String {
+    format!("np-{name}-scheduler.service")
+}
+
+/// The Rust toolchain the panel installs for builds on the server.
+pub const RUST_TOOLCHAIN: &str = "1.100.1";
 
 /// Valid `.env` key.
 pub fn env_key(k: &str) -> Result<(), ValidationError> {
@@ -431,6 +459,7 @@ mod tests {
             port_b: 20002,
             health_path: "/".into(),
             worker_cmd: String::new(),
+            scheduler_cmd: String::new(),
             active: Slot::A,
         }
     }
@@ -441,6 +470,10 @@ mod tests {
         assert_eq!(command_words("gunicorn 'app:create_app()' -w 2").unwrap(), vec!["gunicorn", "app:create_app()", "-w", "2"]);
         assert_eq!(command_words("python -c \"print('hi there')\"").unwrap(), vec!["python", "-c", "print('hi there')"]);
         assert_eq!(command_words("./start.sh").unwrap(), vec!["./start.sh"]);
+        assert_eq!(command_words("./bin/laravel-store serve --port {port}").unwrap()[0], "./bin/laravel-store");
+        for bad in ["./bin/../x", "./../x", "bin/app", "./bin//app", "./bin/", "./", "././x", "/bin/app", "./bin/a b/c"] {
+            assert!(command_words(bad).is_err() || bad == "./bin/a b/c", "{bad:?}");
+        }
         assert_eq!(command_words("gunicorn -b 127.0.0.1:{port} app:app").unwrap()[2], "127.0.0.1:{port}");
         assert!(command_words("node {x}").is_err());
         for bad in [
@@ -498,6 +531,7 @@ mod tests {
             build_cmd: String::new(),
             start_cmd: "./laravel-store serve --port {port}".into(),
             worker_cmd: "./laravel-store queue:work".into(),
+            scheduler_cmd: String::new(),
             ..app()
         }
     }
@@ -517,6 +551,14 @@ mod tests {
         let mut a = rust_app();
         a.worker_cmd = String::new();
         assert!(a.validate(SiteKind::Rust).is_ok(), "the worker is optional");
+        for bad in ["./app schedule:work | tee x", "./app --port {port}", "/bin/sh -c id", "./bin/../app"] {
+            let mut a = rust_app();
+            a.scheduler_cmd = bad.into();
+            assert!(a.validate(SiteKind::Rust).is_err(), "{bad:?}");
+        }
+        let mut a = rust_app();
+        a.scheduler_cmd = "./laravel-store schedule:work".into();
+        assert!(a.validate(SiteKind::Rust).is_ok());
         assert!(SiteKind::Rust.is_app() && SiteKind::Rust.is_web());
         assert_eq!(SiteKind::Rust.docroot(), "current");
     }
@@ -536,6 +578,9 @@ mod tests {
         assert!(w.contains("NoNewPrivileges=yes") && w.contains("ProtectSystem=strict"));
         assert!(!w.contains("PORT"), "a worker has no port");
         assert_eq!(worker_unit_name("shop"), "np-shop-worker.service");
+        assert_eq!(scheduler_unit_name("shop"), "np-shop-scheduler.service");
+        let s = render_aux_unit("shop", SiteKind::Rust, &rust_app(), &["/x/laravel-store".to_string(), "schedule:work".into()], &UnitCtx::default(), "scheduler");
+        assert!(s.contains("SyslogIdentifier=np-shop-scheduler") && s.contains("Description=NanoPanel scheduler of shop"), "{s}");
     }
 
     #[test]

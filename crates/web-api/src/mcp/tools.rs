@@ -291,13 +291,13 @@ fn build_all() -> Vec<Tool> {
             none(), |_| get("/traffic".into())),
         // ----- read: projects -----
         tool!("list_projects", "List projects", Read, false,
-            "All website, app and bot projects (static, WordPress, Laravel, Node.js, Python, bots) with domains and state.",
+            "All website, app and bot projects (static, WordPress, Laravel, Node.js, Python, Rust, bots) with domains and state.",
             none(), |_| get("/sites".into())),
         tool!("get_project", "Project details", Read, false,
             "Details of one project: kind, domains, SSL, app settings.",
             obj(json!({ "name": proj() }), &["name"]), |a| get(format!("/sites/{}", path_arg(a, "name")?))),
         tool!("app_status", "App status", Read, false,
-            "Whether a Node.js, Python or bot project is running, its live release, port and memory.",
+            "Whether a Node.js, Python, Rust or bot project is running, its live release, port, memory and worker/scheduler state.",
             obj(json!({ "name": proj() }), &["name"]), |a| get(format!("/sites/{}/app", path_arg(a, "name")?))),
         tool!("app_logs", "App logs", Read, false,
             "The last lines of a Node.js, Python or bot project's output (systemd journal).",
@@ -435,10 +435,10 @@ fn build_all() -> Vec<Tool> {
             }),
         // ----- operate: projects -----
         tool!("create_project", "Create project", Operate, false,
-            "Create a website, app or bot project. kind: static, wordpress, laravel, node, python or bot. Node/Python/bot need 'app' with start_cmd (bots: set node for a Node.js bot, leave it out for Python). Point the domain's DNS A record at the server first (dns_check), then issue_ssl. Deploy code with deploy_zip or git_connect + git_deploy; static and WordPress files go in with write_file.",
+            "Create a website, app or bot project. kind: static, wordpress, laravel, node, python, rust or bot. Node/Python/Rust/bot need 'app' with start_cmd (bots: set node for a Node.js bot, leave it out for Python). Rust (Laravel for Rust) is a compiled Linux program: upload a zip built for Linux (start_cmd like './laravel-store serve --port {port}'), or set build_cmd 'cargo install --path . --root . --locked' with start_cmd './bin/<program> serve --port {port}' to build from GitHub on the server (needs ~2 GB free RAM). worker_cmd and scheduler_cmd run a queue worker / scheduler as their own services. Point the domain's DNS A record at the server first (dns_check), then issue_ssl. Deploy code with deploy_zip or git_connect + git_deploy; static and WordPress files go in with write_file.",
             obj(json!({
                 "name": s("Short name: 3-20 lowercase letters and digits, starting with a letter, e.g. 'shop'. Becomes the Linux user np_<name>; cannot be changed later."),
-                "kind": e(&["static", "wordpress", "laravel", "node", "python", "bot"], "Project kind."),
+                "kind": e(&["static", "wordpress", "laravel", "node", "python", "rust", "bot"], "Project kind."),
                 "domain": s("Main domain, e.g. shop.example.com. Empty for bots, or with temp_domain."),
                 "temp_domain": b("Use a free temporary domain <name>.<server-ip>.sslip.io instead of 'domain' (works at once, no DNS; HTTPS is set up by itself). Add the real domain later with add_domain."),
                 "display_name": s("Optional display name."),
@@ -448,13 +448,15 @@ fn build_all() -> Vec<Tool> {
                 "folder": s("Optional folder name to put the project in."),
                 "app": {
                     "type": "object", "additionalProperties": false,
-                    "description": "Node.js, Python and bot projects.",
+                    "description": "Node.js, Python, Rust and bot projects.",
                     "properties": {
                         "node": e(&["18", "20", "22", "24"], "Node.js major version (Node apps and Node bots)."),
                         "install_cmd": s("e.g. 'npm ci' or 'pip install -r requirements.txt' (Python runs in its own venv)."),
                         "build_cmd": s("e.g. 'npm run build'. Optional."),
                         "start_cmd": s("One program and its arguments, no shell (no &&, |, $()). e.g. 'node server.js', 'gunicorn -b 127.0.0.1:{port} app:app', 'python bot.py'. Web apps must listen on 127.0.0.1 and the port in $PORT (or write {port})."),
-                        "health_path": s("HTTP path checked after deploy. Default '/'.")
+                        "health_path": s("HTTP path checked after deploy. Default '/'."),
+                        "worker_cmd": s("Optional queue worker run as its own service, e.g. './laravel-store queue:work'. No {port}."),
+                        "scheduler_cmd": s("Optional scheduler run as its own service, e.g. './laravel-store schedule:work'. No {port}.")
                     },
                     "required": ["start_cmd"]
                 }
@@ -463,7 +465,7 @@ fn build_all() -> Vec<Tool> {
                 seg(req_str(a, "name")?)?;
                 let mut body = pick(a, &["name", "kind", "domain", "temp_domain", "display_name", "www_redirect", "php", "bot_platform", "folder"]);
                 if let Some(Value::Object(app)) = a.get("app") {
-                    body["app"] = pick(app, &["node", "install_cmd", "build_cmd", "start_cmd", "health_path"]);
+                    body["app"] = pick(app, &["node", "install_cmd", "build_cmd", "start_cmd", "health_path", "worker_cmd", "scheduler_cmd"]);
                 }
                 one(Method::POST, "/sites".into(), Payload::Json(body))
             }),
@@ -473,11 +475,12 @@ fn build_all() -> Vec<Tool> {
                 "name": proj(),
                 "node": e(&["18", "20", "22", "24"], "Node.js major version."),
                 "install_cmd": s("Install command."), "build_cmd": s("Build command."),
-                "start_cmd": s("Start command."), "health_path": s("Health check path.")
+                "start_cmd": s("Start command."), "health_path": s("Health check path."),
+                "worker_cmd": s("Optional queue worker command (its own service)."), "scheduler_cmd": s("Optional scheduler command (its own service).")
             }), &["name", "start_cmd"]),
-            |a| one(Method::PUT, format!("/sites/{}/app", path_arg(a, "name")?), Payload::Json(pick(a, &["node", "install_cmd", "build_cmd", "start_cmd", "health_path"])))),
+            |a| one(Method::PUT, format!("/sites/{}/app", path_arg(a, "name")?), Payload::Json(pick(a, &["node", "install_cmd", "build_cmd", "start_cmd", "health_path", "worker_cmd", "scheduler_cmd"])))),
         tool!("deploy_zip", "Deploy a zip", Operate, false,
-            "Deploy code to a Laravel, Node.js, Python or bot project from a .zip file (base64, at most 25 MB; one top folder is stripped; leave out node_modules, venv and .git). Waits for the build and health check and returns the result with the end of the build log. If it fails the old release stays live. For bigger projects use git_connect + git_deploy.",
+            "Deploy code to a Laravel, Node.js, Python, Rust or bot project from a .zip file (base64, at most 25 MB; one top folder is stripped; leave out node_modules, venv and .git). Waits for the build and health check and returns the result with the end of the build log. If it fails the old release stays live. For bigger projects use git_connect + git_deploy.",
             obj(json!({ "name": proj(), "zip_base64": s("The .zip file, base64-encoded."), "wait_secs": waits(DEPLOY_WAIT) }), &["name", "zip_base64"]),
             |a| {
                 let name = path_arg(a, "name")?;
@@ -511,7 +514,7 @@ fn build_all() -> Vec<Tool> {
                 Ok(Plan::Special(Special::WaitDeploy { name, start: Some(start), release: None, wait_secs: wait_arg(a, DEPLOY_WAIT)? }))
             }),
         tool!("app_control", "Start, stop or restart an app", Operate, false,
-            "Start, stop or restart a Node.js, Python or bot project.",
+            "Start, stop or restart a Node.js, Python, Rust or bot project (its worker and scheduler follow).",
             obj(json!({ "name": proj(), "action": e(&["start", "stop", "restart"], "What to do.") }), &["name", "action"]),
             |a| {
                 let act = match req_str(a, "action")? {
@@ -716,7 +719,7 @@ fn build_all() -> Vec<Tool> {
                 None => get(format!("/databases/standalone/{}/password", path_arg(a, "database")?)),
             }),
         tool!("connect_database", "Connect a database to an app", Operate, false,
-            "Put a standalone database's connection settings into a Node.js, Python or bot project's environment (DATABASE_URL and friends). Restart or deploy the app afterwards.",
+            "Put a standalone database's connection settings into a Node.js, Python, Rust or bot project's environment (DATABASE_URL and friends). Restart or deploy the app afterwards.",
             obj(json!({ "database": s("Standalone database name."), "project": s("App project name.") }), &["database", "project"]),
             |a| {
                 seg(req_str(a, "project")?)?;

@@ -75,6 +75,8 @@ impl ResourceLimits {
             SiteKind::Wordpress | SiteKind::Laravel | SiteKind::Compose => Self::preset(Preset::Medium),
             // AI agents (n8n, OpenClaw) use close to 1 GB while starting
             SiteKind::Agent => Self::preset(Preset::Large),
+            // building a Rust app on the server needs far more than the default build limits
+            SiteKind::Rust => ResourceLimits { build_memory_mb: 3072, build_cpu_percent: 200, build_timeout_secs: 3600, ..Self::preset(Preset::Small) },
             _ => Self::preset(Preset::Small),
         }
     }

@@ -50,7 +50,7 @@ No arguments.
 
 ### `list_projects`
 
-All website, app and bot projects (static, WordPress, Laravel, Node.js, Python, bots) with domains and state.
+All website, app and bot projects (static, WordPress, Laravel, Node.js, Python, Rust, bots) with domains and state.
 
 No arguments.
 
@@ -62,7 +62,7 @@ Details of one project: kind, domains, SSL, app settings.
 
 ### `app_status`
 
-Whether a Node.js, Python or bot project is running, its live release, port and memory.
+Whether a Node.js, Python, Rust or bot project is running, its live release, port, memory and worker/scheduler state.
 
 - `name` (string, required): Project name as list_projects shows it, e.g. 'shop' (3-20 lowercase letters and digits).
 
@@ -262,14 +262,14 @@ The compose.yml and .env of one catalog template, ready to pass to container_cre
 
 ### `create_project`
 
-Create a website, app or bot project. kind: static, wordpress, laravel, node, python or bot. Node/Python/bot need 'app' with start_cmd (bots: set node for a Node.js bot, leave it out for Python). Point the domain's DNS A record at the server first (dns_check), then issue_ssl. Deploy code with deploy_zip or git_connect + git_deploy; static and WordPress files go in with write_file.
+Create a website, app or bot project. kind: static, wordpress, laravel, node, python, rust or bot. Node/Python/Rust/bot need 'app' with start_cmd (bots: set node for a Node.js bot, leave it out for Python). Rust (Laravel for Rust) is a compiled Linux program: upload a zip built for Linux (start_cmd like './laravel-store serve --port {port}'), or set build_cmd 'cargo install --path . --root . --locked' with start_cmd './bin/<program> serve --port {port}' to build from GitHub on the server (needs ~2 GB free RAM). worker_cmd and scheduler_cmd run a queue worker / scheduler as their own services. Point the domain's DNS A record at the server first (dns_check), then issue_ssl. Deploy code with deploy_zip or git_connect + git_deploy; static and WordPress files go in with write_file.
 
-- `app` (object): Node.js, Python and bot projects.
+- `app` (object): Node.js, Python, Rust and bot projects.
 - `bot_platform` (`telegram` \| `discord`): Bots only.
 - `display_name` (string): Optional display name.
 - `domain` (string): Main domain, e.g. shop.example.com. Empty for bots, or with temp_domain.
 - `folder` (string): Optional folder name to put the project in.
-- `kind` (`static` \| `wordpress` \| `laravel` \| `node` \| `python` \| `bot`, required): Project kind.
+- `kind` (`static` \| `wordpress` \| `laravel` \| `node` \| `python` \| `rust` \| `bot`, required): Project kind.
 - `name` (string, required): Short name: 3-20 lowercase letters and digits, starting with a letter, e.g. 'shop'. Becomes the Linux user np_<name>; cannot be changed later.
 - `php` (`7.4` \| `8.0` \| `8.1` \| `8.2` \| `8.3` \| `8.4`): PHP version (WordPress, Laravel).
 - `temp_domain` (boolean): Use a free temporary domain <name>.<server-ip>.sslip.io instead of 'domain' (works at once, no DNS; HTTPS is set up by itself). Add the real domain later with add_domain.
@@ -284,11 +284,13 @@ Change the Node version and install, build and start commands of an app or bot p
 - `install_cmd` (string): Install command.
 - `name` (string, required): Project name as list_projects shows it, e.g. 'shop' (3-20 lowercase letters and digits).
 - `node` (`18` \| `20` \| `22` \| `24`): Node.js major version.
+- `scheduler_cmd` (string): Optional scheduler command (its own service).
 - `start_cmd` (string, required): Start command.
+- `worker_cmd` (string): Optional queue worker command (its own service).
 
 ### `deploy_zip`
 
-Deploy code to a Laravel, Node.js, Python or bot project from a .zip file (base64, at most 25 MB; one top folder is stripped; leave out node_modules, venv and .git). Waits for the build and health check and returns the result with the end of the build log. If it fails the old release stays live. For bigger projects use git_connect + git_deploy.
+Deploy code to a Laravel, Node.js, Python, Rust or bot project from a .zip file (base64, at most 25 MB; one top folder is stripped; leave out node_modules, venv and .git). Waits for the build and health check and returns the result with the end of the build log. If it fails the old release stays live. For bigger projects use git_connect + git_deploy.
 
 - `name` (string, required): Project name as list_projects shows it, e.g. 'shop' (3-20 lowercase letters and digits).
 - `wait_secs` (integer): Seconds to wait for the deploy to finish (0 = do not wait). Default 50. If it is still running then, call deploy_status with wait_secs.
@@ -312,7 +314,7 @@ Deploy the latest commit of the connected branch (or a given commit; see git_sta
 
 ### `app_control`
 
-Start, stop or restart a Node.js, Python or bot project.
+Start, stop or restart a Node.js, Python, Rust or bot project (its worker and scheduler follow).
 
 - `action` (`start` \| `stop` \| `restart`, required): What to do.
 - `name` (string, required): Project name as list_projects shows it, e.g. 'shop' (3-20 lowercase letters and digits).
@@ -498,7 +500,7 @@ The password of a database user (a secret; give it only to the app that needs it
 
 ### `connect_database`
 
-Put a standalone database's connection settings into a Node.js, Python or bot project's environment (DATABASE_URL and friends). Restart or deploy the app afterwards.
+Put a standalone database's connection settings into a Node.js, Python, Rust or bot project's environment (DATABASE_URL and friends). Restart or deploy the app afterwards.
 
 - `database` (string, required): Standalone database name.
 - `project` (string, required): App project name.

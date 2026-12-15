@@ -16,7 +16,7 @@ const TROUBLESHOOTING: &str = include_str!("../../../../skills/nanopanel/referen
 const TOOLS: &str = include_str!("../../../../skills/nanopanel/references/tools.md");
 
 /// Sent once at `initialize`: the rules an agent must know before its first call.
-pub const INSTRUCTIONS: &str = "NanoPanel: a hosting panel for one VPS. Projects (list_projects) are static, WordPress, Laravel, Node.js, Python and bot sites, each with its own Linux user; container projects (list_containers) are Compose apps and AI agents on rootless Podman.
+pub const INSTRUCTIONS: &str = "NanoPanel: a hosting panel for one VPS. Projects (list_projects) are static, WordPress, Laravel, Node.js, Python, Rust (Laravel for Rust) and bot sites, each with its own Linux user; container projects (list_containers) are Compose apps and AI agents on rootless Podman.
 Rules:
 1. Start with panel_overview: exact names, your key's scope, what is installed.
 2. Look before you change (status, logs), change one thing, then check it.

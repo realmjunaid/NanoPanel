@@ -45,6 +45,7 @@ fn node_spec(name: &str, port: u16, start: &str) -> SiteSpec {
             port_b: port + 1,
             health_path: "/health".into(),
             worker_cmd: String::new(),
+            scheduler_cmd: String::new(),
             active: Slot::A,
         }),
         limits: None,
@@ -279,6 +280,7 @@ async fn python_bot_runs_in_venv() {
             port_b: 29991,
             health_path: "/".into(),
             worker_cmd: String::new(),
+            scheduler_cmd: String::new(),
             active: Slot::A,
         }),
         limits: None,
@@ -359,7 +361,7 @@ fn rust_spec(name: &str, port: u16, worker: &str) -> SiteSpec {
 /// SERVER_PORT, or (as `queue:work`) writes a marker and keeps running.
 const FAKE_BIN: &str = r#"#!/usr/bin/python3
 import os, sys, time, http.server
-if len(sys.argv) > 1 and sys.argv[1] == "queue:work":
+if len(sys.argv) > 1 and sys.argv[1] in ("queue:work", "schedule:work"):
     open("worker.ran", "a").write(os.environ.get("GREETING", "") + "\n")
     while True:
         time.sleep(1)
@@ -391,7 +393,7 @@ async fn rust_app_runs_binary_with_queue_worker() {
     let (r1, log) = deploy(&agent, "rshop", up).await;
     assert_eq!(r1.state, ReleaseState::Ok, "{log}");
     assert!(log.contains("Rust app"), "{log}");
-    assert!(log.contains("==> Worker") && log.contains("Worker running"), "{log}");
+    assert!(log.contains("==> Worker") && log.contains("The worker is running"), "{log}");
     let body = get(p);
     assert!(body.contains(&format!("host=127.0.0.1 port={p} v=v1")), "{body}");
     use std::os::unix::fs::PermissionsExt;
@@ -487,4 +489,112 @@ fn program_header_checks() {
     assert!(chk(&[0xCF, 0xFA, 0xED, 0xFE, 0, 0], "./app").unwrap_err().contains("macOS"));
     assert!(chk(b"", "./app").is_err());
     assert!(chk(b"\x7fELF", "./app").is_err(), "a truncated header is refused");
+}
+
+// ------------------------------------------------ Rust: build on the server
+
+#[test]
+fn rust_download_and_memory_rules() {
+    let (file, url) = apps::rust_download("1.100.1", "x86_64-unknown-linux-gnu").unwrap();
+    assert_eq!(file, "rust-1.100.1-x86_64-unknown-linux-gnu.tar.xz");
+    assert_eq!(url, "https://static.rust-lang.org/dist/rust-1.100.1-x86_64-unknown-linux-gnu.tar.xz");
+    for bad in ["1.0/../x", "", "a b", "1.0;id"] {
+        assert!(apps::rust_download(bad, "x86_64-unknown-linux-gnu").is_err(), "{bad:?}");
+        assert!(apps::rust_download("1.100.1", bad).is_err(), "{bad:?}");
+    }
+    let info = "MemTotal: 4000000 kB\nMemAvailable: 1048576 kB\nSwapFree: 1048576 kB\n";
+    assert_eq!(apps::free_memory_mb(info), Some(2048));
+    assert!(apps::check_build_memory(info, 2048).is_ok());
+    let err = apps::check_build_memory(info, 4096).unwrap_err();
+    assert!(err.contains("2048 MB free") && err.contains("4096 MB needed") && err.contains("swap"), "{err}");
+    // no readable meminfo: do not block
+    assert!(apps::check_build_memory("", 4096).is_ok());
+}
+
+/// A stand-in for the real Rust toolchain: `cargo install --path . --root . --locked`
+/// copies prog.py to bin/laravel-store and leaves a mark in CARGO_TARGET_DIR.
+fn fake_toolchain(paths: &Paths) {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = paths.runtimes.join("rust/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let cargo = "#!/bin/sh\n[ \"$1\" = install ] || exit 2\nif [ -f link.flag ]; then mkdir -p bin && ln -s /bin/sh bin/laravel-store; else mkdir -p bin && cp prog.py bin/laravel-store && chmod +x bin/laravel-store || exit 3; fi\nmkdir -p \"$CARGO_TARGET_DIR\" && echo \"$CARGO_HOME\" > \"$CARGO_TARGET_DIR/built\"\n";
+    for (n, body) in [("cargo", cargo), ("rustc", "#!/bin/sh\n")] {
+        std::fs::write(bin.join(n), body).unwrap();
+        std::fs::set_permissions(bin.join(n), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rust_builds_on_the_server_with_worker_and_scheduler() {
+    if !std::path::Path::new("/usr/bin/python3").exists() || !std::path::Path::new("/usr/bin/cc").exists() {
+        return;
+    }
+    std::env::set_var("NANOPANEL_MIN_BUILD_MB", "1");
+    let (_d, agent, _host) = setup();
+    fake_toolchain(&agent.paths);
+    let p = port_base() + 10;
+    let mut spec = rust_spec("rsrc", p, "./bin/laravel-store queue:work");
+    {
+        let a = spec.app.as_mut().unwrap();
+        a.build_cmd = "cargo install --path . --root . --locked".into();
+        a.start_cmd = "./bin/laravel-store serve --port {port}".into();
+        a.scheduler_cmd = "./bin/laravel-store schedule:work".into();
+    }
+    sites::apply_site(agent.host.as_ref(), &agent.paths, &spec).unwrap();
+    // the zip is a GitHub-style source tree: no program in it, only source
+    let up = make_zip(&agent.paths, &[("prog.py", FAKE_BIN), ("version.txt", "v1"), ("Cargo.toml", "[package]\nname = \"laravel-store\"\n")], Some("repo-main"));
+    let (r, log) = deploy(&agent, "rsrc", up).await;
+    assert_eq!(r.state, ReleaseState::Ok, "{log}");
+    assert!(log.contains("Rust toolchain is installed"), "{log}");
+    assert!(log.contains("==> Build") && log.contains("$ cargo install --path . --root . --locked"), "{log}");
+    assert!(log.contains("./bin/laravel-store was built"), "{log}");
+    assert!(get(p).contains("v=v1"));
+    // the crates and compiled files live in the site's home, not in the release
+    let home = agent.paths.home_root.join("np_rsrc");
+    let built = std::fs::read_to_string(home.join("shared/cargo-target/built")).unwrap();
+    assert_eq!(built.trim(), home.join(".cargo").to_string_lossy());
+    // worker and scheduler are separate services running the new program
+    let AgentResponse::App { app } = handle(AgentCommand::AppStatus { name: "rsrc".into() }, &agent).await else { panic!() };
+    assert_eq!((app.worker, app.scheduler), (Some(ServiceState::Active), Some(ServiceState::Active)));
+    let su = std::fs::read_to_string(agent.paths.systemd_dir.join("np-rsrc-scheduler.service")).unwrap();
+    assert!(su.contains("\"schedule:work\"") && su.contains("np-rsrc-scheduler"), "{su}");
+    // stop takes both along
+    handle(AgentCommand::AppControl { name: "rsrc".into(), action: AppAction::Stop }, &agent).await;
+    let AgentResponse::App { app } = handle(AgentCommand::AppStatus { name: "rsrc".into() }, &agent).await else { panic!() };
+    assert_eq!((app.worker, app.scheduler), (Some(ServiceState::Inactive), Some(ServiceState::Inactive)));
+    handle(AgentCommand::AppControl { name: "rsrc".into(), action: AppAction::Start }, &agent).await;
+
+    // a build that fails keeps the live release
+    let up = make_zip(&agent.paths, &[("version.txt", "v2")], None);
+    let (r2, log) = deploy(&agent, "rsrc", up).await;
+    assert_eq!(r2.state, ReleaseState::Failed, "{log}");
+    assert!(get(p).contains("v=v1"));
+    // a build that leaves a link to a program outside the release is refused
+    let up = make_zip(&agent.paths, &[("prog.py", FAKE_BIN), ("link.flag", "x"), ("version.txt", "v2b")], None);
+    let (rl, log) = deploy(&agent, "rsrc", up).await;
+    assert_eq!(rl.state, ReleaseState::Failed, "{log}");
+    assert!(log.contains("points outside the release"), "{log}");
+    assert!(get(p).contains("v=v1"));
+    // a build that does not create the start program is named in plain words
+    let mut s2 = sites::load_specs(&agent.paths).into_iter().find(|s| s.name == "rsrc").unwrap();
+    s2.app.as_mut().unwrap().start_cmd = "./bin/other serve --port {port}".into();
+    sites::apply_site(agent.host.as_ref(), &agent.paths, &s2).unwrap();
+    let up = make_zip(&agent.paths, &[("prog.py", FAKE_BIN), ("version.txt", "v3")], None);
+    let (r3, log) = deploy(&agent, "rsrc", up).await;
+    assert_eq!(r3.state, ReleaseState::Failed, "{log}");
+    assert!(log.contains("./bin/other was not created by the build"), "{log}");
+    // the next deploy without a scheduler command removes that service
+    let mut s3 = sites::load_specs(&agent.paths).into_iter().find(|s| s.name == "rsrc").unwrap();
+    {
+        let a = s3.app.as_mut().unwrap();
+        a.start_cmd = "./bin/laravel-store serve --port {port}".into();
+        a.scheduler_cmd = String::new();
+    }
+    sites::apply_site(agent.host.as_ref(), &agent.paths, &s3).unwrap();
+    let up = make_zip(&agent.paths, &[("prog.py", FAKE_BIN), ("version.txt", "v4")], None);
+    let (r4, log) = deploy(&agent, "rsrc", up).await;
+    assert_eq!(r4.state, ReleaseState::Ok, "{log}");
+    assert!(!agent.paths.systemd_dir.join("np-rsrc-scheduler.service").exists());
+    handle(AgentCommand::RemoveSite { name: "rsrc".into() }, &agent).await;
+    assert!(!agent.paths.systemd_dir.join("np-rsrc-worker.service").exists());
 }

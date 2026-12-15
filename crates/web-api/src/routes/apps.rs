@@ -51,7 +51,14 @@ pub async fn update_app(State(st): State<AppState>, user: AuthUser, Path(name): 
     sites::apply(&st, &spec).await?;
     sites::save_app(&st, id, &spec.app).await?;
     let a = spec.app.as_ref().unwrap();
-    audit::record(&st.db, Entry { actor: &user.username, action: "app.settings", target: &name, ip: &user.ip, ok: true, detail: &format!("start: {}{}", a.start_cmd, if a.worker_cmd.is_empty() { String::new() } else { format!("; worker: {}", a.worker_cmd) }) }).await;
+    let mut detail = format!("start: {}", a.start_cmd);
+    if !a.worker_cmd.is_empty() {
+        detail += &format!("; worker: {}", a.worker_cmd);
+    }
+    if !a.scheduler_cmd.is_empty() {
+        detail += &format!("; scheduler: {}", a.scheduler_cmd);
+    }
+    audit::record(&st.db, Entry { actor: &user.username, action: "app.settings", target: &name, ip: &user.ip, ok: true, detail: &detail }).await;
     Ok(Json(sites::load_pub(&st, &name).await?.1))
 }
 

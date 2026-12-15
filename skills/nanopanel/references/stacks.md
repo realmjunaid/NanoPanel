@@ -185,7 +185,7 @@ python manage.py migrate --noinput
 
 ### Background workers (Celery, RQ, a queue consumer)
 
-A project runs one process. Run a worker as its own `bot` project (kind `bot`, Python) with the same code and env vars, `start_cmd: "celery -A proj worker -l info"`. For a Redis broker, `enable_redis` on the web project gives it a Redis user and password; put the same connection URL into both projects with `set_env`.
+A web project runs one web process, plus an optional `worker_cmd` and `scheduler_cmd` (each its own service, restarted on every deploy; mainly for Rust projects). Otherwise run a worker as its own `bot` project (kind `bot`, Python) with the same code and env vars, `start_cmd: "celery -A proj worker -l info"`. For a Redis broker, `enable_redis` on the web project gives it a Redis user and password; put the same connection URL into both projects with `set_env`.
 
 ## 6. Bots (Telegram, Discord)
 
@@ -236,6 +236,15 @@ Laravel projects are different from Node/Python apps: PHP runs in OpenLiteSpeed,
 7. Scheduler: `create_cron` with `schedule: "* * * * *"`, `command: "php artisan schedule:run"`. Cron jobs of a Laravel project run in `app/`, and `php` is the site's PHP version.
 8. Queues: there is no long-running queue worker. Use `QUEUE_CONNECTION=database` (or `sync`) and a cron job every minute: `php artisan queue:work --stop-when-empty --max-time=55`.
 9. After changing `.env` with `write_file`, the panel refreshes Laravel's cached config. If values still look old, `clear_cache`.
+
+## 7b. Rust (Laravel for Rust)
+
+`kind: "rust"`: one compiled Linux program behind Nginx, with systemd, two slots for zero-downtime deploys, rollback, env vars. Nothing is installed on the server for the zip route.
+
+- Zip route: build for Linux first (`x86_64-unknown-linux-gnu`; a Windows or macOS build is refused). The zip holds the program, `public/`, `resources/`, `storage/`; leave out `.env`, `.git` and `target/`. `app: {"start_cmd": "./laravel-store serve --port {port}", "health_path": "/up", "worker_cmd": "./laravel-store queue:work"}`. The panel sets `SERVER_HOST=127.0.0.1` and `SERVER_PORT` itself (they cannot be set in env vars) and makes the program executable.
+- Source route (`git_connect` + `git_deploy`): set `build_cmd` to `cargo install --path . --root . --locked` and `start_cmd` to `./bin/<program> serve --port {port}`. The panel installs Rust on the first deploy, builds as the project user with the cache in its home, and needs about 2 GB of free memory (it refuses early when there is less). The repo must contain `public/build` already, because no Node.js build runs there.
+- `worker_cmd` (for example `./laravel-store queue:work`) and `scheduler_cmd` (for example `./laravel-store schedule:work`) run as their own services. Neither may use `{port}`.
+- `connect_database` writes a `mariadb://` `DATABASE_URL` for Rust projects.
 
 ## 8. WordPress
 

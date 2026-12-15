@@ -417,6 +417,8 @@ pub struct AppRunState {
     /// State of the background worker, when the app has one.
     #[serde(default)]
     pub worker: Option<ServiceState>,
+    #[serde(default)]
+    pub scheduler: Option<ServiceState>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

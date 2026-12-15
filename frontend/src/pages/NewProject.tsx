@@ -30,13 +30,13 @@ const INFO: Record<Choice, { title: string; text: string }> = {
   bot: { title: "Python bot", text: "Telegram or Discord bot. Runs as a service, no domain needed." },
   nodebot: { title: "Node.js bot", text: "Telegram or Discord bot (discord.js, Telegraf, grammY). Runs as a service, no domain needed." },
 };
-type Cmds = { install: string; build: string; start: string; health: string; worker: string };
+type Cmds = { install: string; build: string; start: string; health: string; worker: string; scheduler: string };
 const PRESET: Partial<Record<Choice, Cmds>> = {
-  node: { install: "npm ci", build: "", start: "npm start", health: "/", worker: "" },
-  python: { install: "pip install -r requirements.txt", build: "", start: "gunicorn -b 127.0.0.1:{port} app:app", health: "/", worker: "" },
-  rust: { install: "", build: "", start: "./laravel-store serve --port {port}", health: "/up", worker: "./laravel-store queue:work" },
-  bot: { install: "pip install -r requirements.txt", build: "", start: "python bot.py", health: "/", worker: "" },
-  nodebot: { install: "npm ci", build: "", start: "node index.js", health: "/", worker: "" },
+  node: { install: "npm ci", build: "", start: "npm start", health: "/", worker: "", scheduler: "" },
+  python: { install: "pip install -r requirements.txt", build: "", start: "gunicorn -b 127.0.0.1:{port} app:app", health: "/", worker: "", scheduler: "" },
+  rust: { install: "", build: "", start: "./laravel-store serve --port {port}", health: "/up", worker: "./laravel-store queue:work", scheduler: "" },
+  bot: { install: "pip install -r requirements.txt", build: "", start: "python bot.py", health: "/", worker: "", scheduler: "" },
+  nodebot: { install: "npm ci", build: "", start: "node index.js", health: "/", worker: "", scheduler: "" },
 };
 const NODE_VERSIONS: NodeVersion[] = ["24", "22", "20", "18"];
 
@@ -142,7 +142,7 @@ export function NewProjectPage() {
       setStep("Creating the project");
       const site = await api.post<Site>("/sites", {
         name: effName, display_name: effTitle.trim() || effName, kind: apiKind, bot_platform: isBot ? platform : null, domain: isBot || temp ? "" : domain.trim(), temp_domain: temp, www_redirect: www && !isBot && !temp, php: isPhp ? chosenPhp : null,
-        app: isApp(apiKind) && app ? { node: usesNode ? node : null, install_cmd: app.install, build_cmd: app.build, start_cmd: app.start, health_path: app.health || "/", worker_cmd: app.worker.trim() } : null,
+        app: isApp(apiKind) && app ? { node: usesNode ? node : null, install_cmd: app.install, build_cmd: app.build, start_cmd: app.start, health_path: app.health || "/", worker_cmd: app.worker.trim(), scheduler_cmd: app.scheduler.trim() } : null,
         folder: folder || null,
       });
       if (!oneClick) return { site, wp: null };
@@ -265,6 +265,19 @@ export function NewProjectPage() {
                     <Input id="health" value={app.health} onChange={(e) => setCmd("health", e.target.value)} className="font-mono" />
                   </Field>
                 )}
+                {isRust && (
+                  <div className="sm:col-span-2">
+                    <Toggle id="rust-src" checked={!!app.build} onChange={(v) => setCmds((c) => ({ ...c, rust: v
+                      ? { ...c.rust!, build: "cargo install --path . --root . --locked", start: "./bin/laravel-store serve --port {port}", worker: c.rust!.worker ? "./bin/laravel-store queue:work" : "" }
+                      : { ...PRESET.rust!, scheduler: c.rust!.scheduler } }))} label="Build from source on the server (GitHub deploy). Needs about 2 GB of free memory; the first build takes several minutes." />
+                    <p className="mt-1 text-xs text-[var(--muted)]">{app.build ? "The panel installs the Rust toolchain on the first deploy and builds with cargo. Connect the GitHub repo in the Deploy tab." : "Upload a program you built for Linux as a .zip in the Deploy tab. Nothing is built on the server."}</p>
+                  </div>
+                )}
+                {isRust && !!app.build && (
+                  <Field label="Build command" htmlFor="build" help="Builds the program into ./bin/ .">
+                    <Input id="build" value={app.build} onChange={(e) => setCmd("build", e.target.value)} className="font-mono" autoComplete="off" />
+                  </Field>
+                )}
                 {!isRust && <><Field label="Install command" htmlFor="install" help="Optional. Runs after every upload.">
                   <Input id="install" value={app.install} onChange={(e) => setCmd("install", e.target.value)} className="font-mono" autoComplete="off" />
                 </Field>
@@ -280,6 +293,13 @@ export function NewProjectPage() {
                   <div className="sm:col-span-2">
                     <Field label="Queue worker command" htmlFor="worker" help="Optional. Runs as its own service next to the app (jobs, mail, events). Empty means no worker.">
                       <Input id="worker" value={app.worker} onChange={(e) => setCmd("worker", e.target.value)} className="font-mono" placeholder="./laravel-store queue:work" autoComplete="off" />
+                    </Field>
+                  </div>
+                )}
+                {!isBot && (
+                  <div className="sm:col-span-2">
+                    <Field label="Scheduler command" htmlFor="scheduler" help="Optional. Runs your scheduled tasks as its own service. Empty means none.">
+                      <Input id="scheduler" value={app.scheduler} onChange={(e) => setCmd("scheduler", e.target.value)} className="font-mono" placeholder="./laravel-store schedule:work" autoComplete="off" />
                     </Field>
                   </div>
                 )}

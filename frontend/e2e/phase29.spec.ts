@@ -15,7 +15,7 @@ function makeZip(name: string, files: Record<string, string>) {
 // stands in for the compiled program: serves HTTP on SERVER_PORT, or (queue:work) just keeps running
 const PROGRAM = `#!/usr/bin/python3
 import os, sys, time, http.server
-if len(sys.argv) > 1 and sys.argv[1] == "queue:work":
+if len(sys.argv) > 1 and sys.argv[1] in ("queue:work", "schedule:work"):
     while True:
         time.sleep(1)
 class H(http.server.BaseHTTPRequestHandler):
@@ -43,6 +43,16 @@ test("rust: Laravel Rust card, zip deploy, queue worker, Windows build refused",
   await expect(page.getByLabel("Install command")).toHaveCount(0);
   await expect(page.getByTestId("summary")).toContainText("Nginx → app port");
 
+  // the switch for GitHub builds changes the commands, and back
+  const src = page.getByRole("switch", { name: /Build from source/ });
+  await src.click();
+  await expect(page.getByLabel("Build command")).toHaveValue("cargo install --path . --root . --locked");
+  await expect(page.getByLabel("Start command")).toHaveValue("./bin/laravel-store serve --port {port}");
+  await expect(page.getByLabel("Queue worker command")).toHaveValue("./bin/laravel-store queue:work");
+  await src.click();
+  await expect(page.getByLabel("Build command")).toHaveCount(0);
+  await expect(page.getByLabel("Start command")).toHaveValue("./laravel-store serve --port {port}");
+
   // shell tricks in the worker command are refused
   await page.getByLabel("Domain", { exact: true }).fill("rustshop.example.com");
   await page.getByLabel("Queue worker command").fill("./laravel-store queue:work && reboot");
@@ -50,6 +60,7 @@ test("rust: Laravel Rust card, zip deploy, queue worker, Windows build refused",
   await expect(page.getByRole("alert").first()).toContainText("without a shell");
 
   await page.getByLabel("Queue worker command").fill("./laravel-store queue:work");
+  await page.getByLabel("Scheduler command").fill("./laravel-store schedule:work");
   await page.getByRole("button", { name: "Create project" }).click();
   await expect(page.getByRole("heading", { name: "rustshop" })).toBeVisible();
   await expect(page.getByText("Not deployed yet")).toBeVisible();
@@ -59,11 +70,12 @@ test("rust: Laravel Rust card, zip deploy, queue worker, Windows build refused",
   await page.getByTestId("zip-input").setInputFiles(makeZip("rust1.zip", { "laravel-store": PROGRAM, "public/app.css": "body{}" }));
   await page.getByRole("button", { name: "Deploy", exact: true }).click();
   await expect(page.getByTestId("deploy-log")).toContainText("Deploy finished.", { timeout: 90_000 });
-  await expect(page.getByTestId("deploy-log")).toContainText("Worker running");
+  await expect(page.getByTestId("deploy-log")).toContainText("The worker is running");
 
   await page.getByRole("tab", { name: "Overview" }).click();
   await expect(page.getByTestId("app-status")).toContainText("127.0.0.1:");
   await expect(page.getByTestId("worker-state")).toHaveText("Running");
+  await expect(page.getByTestId("scheduler-state")).toHaveText("Running");
   const port = Number(/127\.0\.0\.1:(\d+)/.exec((await page.getByTestId("app-status").textContent()) ?? "")![1]);
   expect(await (await fetch(`http://127.0.0.1:${port}/up`)).text()).toBe("rust ok 127.0.0.1");
 
@@ -80,6 +92,8 @@ test("rust: Laravel Rust card, zip deploy, queue worker, Windows build refused",
   await expect(w).toHaveValue("./laravel-store queue:work");
   await expect(page.getByLabel("Install command")).toHaveCount(0);
   await w.fill("");
+  await expect(page.getByLabel("Scheduler command")).toHaveValue("./laravel-store schedule:work");
+  await page.getByLabel("Scheduler command").fill("");
   await page.locator("form", { has: w }).getByRole("button", { name: "Save" }).click();
   await expect(page.getByText("Saved. Deploy again")).toBeVisible();
 

@@ -60,6 +60,7 @@ export function AppOverview({ site, onDeploy }: { site: Site; onDeploy: () => vo
             {st.memory != null && <div className="flex justify-between gap-3"><dt className="text-[var(--muted)]">Memory</dt><dd>{formatBytes(st.memory)}</dd></div>}
             {st.since && <div className="flex justify-between gap-3"><dt className="text-[var(--muted)]">Up since</dt><dd>{timeAgo(st.since)}</dd></div>}
             {st.worker != null && <div className="flex justify-between gap-3"><dt className="text-[var(--muted)]">Queue worker</dt><dd data-testid="worker-state">{(STATE[st.worker] ?? STATE.unknown).label}</dd></div>}
+            {st.scheduler != null && <div className="flex justify-between gap-3"><dt className="text-[var(--muted)]">Scheduler</dt><dd data-testid="scheduler-state">{(STATE[st.scheduler] ?? STATE.unknown).label}</dd></div>}
           </dl>
         )}
         <div className="mt-4 flex flex-wrap gap-2">
@@ -85,6 +86,8 @@ export function AppOverview({ site, onDeploy }: { site: Site; onDeploy: () => vo
             ["Runtime", app.node ? `Node.js ${app.node}` : site.kind === "rust" ? "Compiled Linux program" : "Python 3 (venv)"],
             ["Start", app.start_cmd],
             ...(app.worker_cmd ? [["Worker", app.worker_cmd]] : []),
+            ...(app.scheduler_cmd ? [["Scheduler", app.scheduler_cmd]] : []),
+            ...(site.kind === "rust" ? [["Source", app.build_cmd ? "Built on the server" : "Uploaded Linux program"]] : []),
             ["Served by", site.kind === "bot" ? "systemd (no web traffic)" : "Nginx → app port"],
             ...(site.kind !== "bot" ? [["HTTPS", site.ssl ? "on" : "off (Domains tab)"]] : []),
             ["Linux user", site.linux_user],
@@ -356,9 +359,10 @@ export function AppSettings({ site }: { site: Site }) {
   const [start, setStart] = useState(a.start_cmd);
   const [health, setHealth] = useState(a.health_path);
   const [worker, setWorker] = useState(a.worker_cmd ?? "");
+  const [scheduler, setScheduler] = useState(a.scheduler_cmd ?? "");
   const rust = site.kind === "rust";
   const save = useMutation({
-    mutationFn: () => api.put<Site>(`/sites/${site.name}/app`, { node: a.node ? node : null, install_cmd: install, build_cmd: build, start_cmd: start, health_path: health, worker_cmd: worker }),
+    mutationFn: () => api.put<Site>(`/sites/${site.name}/app`, { node: a.node ? node : null, install_cmd: install, build_cmd: build, start_cmd: start, health_path: health, worker_cmd: worker, scheduler_cmd: scheduler }),
     onSuccess: (s) => { qc.setQueryData(["site", site.name], s); toast("ok", "Saved. Deploy again to use the new commands."); },
   });
   return (
@@ -373,7 +377,7 @@ export function AppSettings({ site }: { site: Site }) {
           </Field>
         )}
         {!rust && <Field label="Install command" htmlFor="app-install"><Input id="app-install" value={install} onChange={(e) => setInstall(e.target.value)} className="font-mono" /></Field>}
-        {!rust && <Field label="Build command" htmlFor="app-build"><Input id="app-build" value={build} onChange={(e) => setBuild(e.target.value)} className="font-mono" /></Field>}
+        <Field label="Build command" htmlFor="app-build" help={rust ? "Empty: you upload a finished Linux program. To build from GitHub on the server use cargo install --path . --root . --locked and start ./bin/<program>." : undefined}><Input id="app-build" value={build} onChange={(e) => setBuild(e.target.value)} className="font-mono" /></Field>
         <Field label="Start command" htmlFor="app-start"><Input id="app-start" value={start} onChange={(e) => setStart(e.target.value)} className="font-mono" required /></Field>
         {site.kind !== "bot" && (
           <Field label="Health check path" htmlFor="app-health" help={`Ports: ${a.port_a} and ${a.port_b} (two slots for zero-downtime deploys).`}>
@@ -383,6 +387,11 @@ export function AppSettings({ site }: { site: Site }) {
         {site.kind !== "bot" && (
           <Field label="Queue worker command" htmlFor="app-worker" help="Optional. Runs as its own service next to the app, for example ./laravel-store queue:work. Empty means no worker.">
             <Input id="app-worker" value={worker} onChange={(e) => setWorker(e.target.value)} className="font-mono" placeholder="./laravel-store queue:work" autoComplete="off" />
+          </Field>
+        )}
+        {site.kind !== "bot" && (
+          <Field label="Scheduler command" htmlFor="app-scheduler" help="Optional. Runs your scheduled tasks as its own service, for example ./laravel-store schedule:work. Empty means none.">
+            <Input id="app-scheduler" value={scheduler} onChange={(e) => setScheduler(e.target.value)} className="font-mono" placeholder="./laravel-store schedule:work" autoComplete="off" />
           </Field>
         )}
         {save.error && <ErrorBox error={save.error} />}

@@ -58,8 +58,28 @@ pub(crate) fn log_file(paths: &Paths, name: &str, id: &str) -> PathBuf {
 fn unit_path(paths: &Paths, name: &str, slot: Slot) -> PathBuf {
     paths.systemd_dir.join(app::unit_name(name, slot))
 }
-fn worker_unit_path(paths: &Paths, name: &str) -> PathBuf {
-    paths.systemd_dir.join(app::worker_unit_name(name))
+fn aux_unit_path(paths: &Paths, unit: &str) -> PathBuf {
+    paths.systemd_dir.join(unit)
+}
+
+/// The background services next to the app: (role, unit name, command).
+/// A role with an empty command has no service.
+fn aux_roles(app: &AppSpec, name: &str) -> [(&'static str, String, String); 2] {
+    [
+        ("worker", app::worker_unit_name(name), app.worker_cmd.trim().to_string()),
+        ("scheduler", app::scheduler_unit_name(name), app.scheduler_cmd.trim().to_string()),
+    ]
+}
+
+fn unit_state(host: &dyn Host, unit: &str) -> ServiceState {
+    host.run(Prog::Systemctl, &["is-active", unit])
+        .map(|o| match (o.ok, o.stdout.trim()) {
+            (true, _) => ServiceState::Active,
+            (_, "failed") => ServiceState::Failed,
+            (_, "activating") => ServiceState::Activating,
+            _ => ServiceState::Inactive,
+        })
+        .unwrap_or(ServiceState::Unknown)
 }
 
 /// First bytes of a program must be a Linux program for this machine (or a
@@ -89,7 +109,7 @@ pub fn check_program_header(head: &[u8], label: &str) -> R<()> {
 /// Rust apps ship a compiled program: check it and make it executable.
 /// Runs as root on the unpacked, root-only release folder.
 fn prepare_programs(app: &AppSpec, rel: &Path, log: &Log) -> R<()> {
-    for (what, cmd) in [("start program", &app.start_cmd), ("worker program", &app.worker_cmd)] {
+    for (what, cmd) in [("start program", &app.start_cmd), ("worker program", &app.worker_cmd), ("scheduler program", &app.scheduler_cmd)] {
         if cmd.trim().is_empty() {
             continue;
         }
@@ -316,6 +336,163 @@ fn open_runtime(dir: &Path) -> R<()> {
     fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).map_err(io("chmod runtime"))
 }
 
+fn rust_triple() -> R<&'static str> {
+    match std::env::consts::ARCH {
+        "x86_64" => Ok("x86_64-unknown-linux-gnu"),
+        "aarch64" => Ok("aarch64-unknown-linux-gnu"),
+        other => Err(format!("Rust downloads are not available for {other}")),
+    }
+}
+
+/// File name and URL of the standalone Rust installer for a version.
+pub fn rust_download(version: &str, triple: &str) -> R<(String, String)> {
+    let ok = |s: &str| !s.is_empty() && s.len() <= 60 && s.chars().all(|c| c.is_ascii_alphanumeric() || ".-_".contains(c));
+    if !ok(version) || !ok(triple) {
+        return Err("invalid Rust version".into());
+    }
+    let file = format!("rust-{version}-{triple}.tar.xz");
+    let url = format!("https://static.rust-lang.org/dist/{file}");
+    Ok((file, url))
+}
+
+fn rust_installed(paths: &Paths) -> bool {
+    paths.runtimes.join("rust/bin/cargo").exists() && paths.runtimes.join("rust/bin/rustc").exists()
+}
+
+/// Download the Rust toolchain from static.rust-lang.org (checked against its
+/// published SHA-256) and install only rustc, cargo and the standard library
+/// into `<runtimes>/rust`. Apps build from there; it is read-only for them.
+pub fn install_rust(host: &dyn Host, paths: &Paths, log: Option<&Path>) -> R<String> {
+    let say = |m: &str| {
+        if let Some(l) = log {
+            Log(l.to_path_buf()).line(m);
+        }
+    };
+    let dir = paths.runtimes.join("rust");
+    if rust_installed(paths) {
+        open_runtime(&dir)?;
+        return Ok("Rust is already installed.".into());
+    }
+    let triple = rust_triple()?;
+    let (file, url) = rust_download(app::RUST_TOOLCHAIN, triple)?;
+    fs::create_dir_all(&paths.runtimes).map_err(io("runtimes dir"))?;
+    let _ = fs::set_permissions(&paths.runtimes, fs::Permissions::from_mode(0o755));
+    let work = paths.runtimes.join(".download-rust");
+    let _ = fs::remove_dir_all(&work);
+    fs::create_dir_all(&work).map_err(io("download dir"))?;
+    let result = (|| -> R<String> {
+        let sum_path = work.join("rust.sha256");
+        let sum_s = sum_path.to_string_lossy().into_owned();
+        say(&format!("Downloading {url}.sha256"));
+        let o = host
+            .run(Prog::Curl, &["-fsSL", "--proto", "=https", "--max-time", "60", "-o", &sum_s, &format!("{url}.sha256")])
+            .map_err(io("curl"))?;
+        if !o.ok {
+            return Err(format!("could not reach static.rust-lang.org: {}", o.stderr.trim()));
+        }
+        let sums = fs::read_to_string(&sum_path).map_err(io("read checksum"))?;
+        let hash = sums.split_whitespace().next().unwrap_or("");
+        if hash.len() != 64 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err("unexpected checksum file from static.rust-lang.org".into());
+        }
+        let tarball = work.join(&file);
+        let tar_s = tarball.to_string_lossy().into_owned();
+        say(&format!("Downloading {file} (about 300 MB)"));
+        let o = host.run(Prog::Curl, &["-fsSL", "--proto", "=https", "--max-time", "1800", "-o", &tar_s, &url]).map_err(io("curl"))?;
+        if !o.ok {
+            return Err(format!("download failed: {}", o.stderr.trim()));
+        }
+        let o = host.run(Prog::Sha256sum, &[&tar_s]).map_err(io("sha256sum"))?;
+        let got = o.stdout.split_whitespace().next().unwrap_or("");
+        if !o.ok || !got.eq_ignore_ascii_case(hash) {
+            return Err("checksum mismatch: the Rust download was not installed".into());
+        }
+        say("Checksum OK");
+        let stage = work.join("src");
+        fs::create_dir_all(&stage).map_err(io("stage dir"))?;
+        let stage_s = stage.to_string_lossy().into_owned();
+        let o = host.run(Prog::Tar, &["-xJf", &tar_s, "-C", &stage_s, "--strip-components=1", "--no-same-owner"]).map_err(io("tar"))?;
+        if !o.ok {
+            return Err(format!("unpack failed: {}", o.stderr.trim()));
+        }
+        let prefix = work.join("out");
+        let prefix_arg = format!("--prefix={}", prefix.to_string_lossy());
+        let comps = format!("--components=rustc,cargo,rust-std-{triple}");
+        let installer = stage.join("install.sh").to_string_lossy().into_owned();
+        say("Installing rustc, cargo and the standard library");
+        let o = host.run(Prog::Bash, &[&installer, &prefix_arg, "--disable-ldconfig", &comps]).map_err(io("install.sh"))?;
+        if !o.ok {
+            return Err(format!("install failed: {}", o.stderr.trim()));
+        }
+        fs::rename(&prefix, &dir).map_err(io("install runtime"))?;
+        open_runtime(&dir)?;
+        Ok(format!("Installed Rust {}.", app::RUST_TOOLCHAIN))
+    })();
+    let _ = fs::remove_dir_all(&work);
+    result
+}
+
+/// Free memory (RAM that can be used right now plus free swap) in MB, from /proc/meminfo text.
+pub fn free_memory_mb(meminfo: &str) -> Option<u64> {
+    let kb = |key: &str| meminfo.lines().find_map(|l| l.strip_prefix(key)?.trim().trim_end_matches("kB").trim().parse::<u64>().ok());
+    Some((kb("MemAvailable:")? + kb("SwapFree:").unwrap_or(0)) / 1024)
+}
+
+/// Building Rust needs gigabytes. Refuse early, with the way out, rather than
+/// let the kernel kill the compiler halfway.
+pub fn check_build_memory(meminfo: &str, need_mb: u64) -> R<()> {
+    match free_memory_mb(meminfo) {
+        Some(have) if have < need_mb => Err(format!(
+            "not enough free memory to build on the server: {have} MB free, about {need_mb} MB needed. Build on your computer and upload the zip, or add swap in Settings, or stop other apps for the build."
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Before a source build: toolchain, C linker and memory.
+fn prepare_rust_build(host: &dyn Host, paths: &Paths, spec: &SiteSpec, log: &Log) -> R<()> {
+    if !Path::new("/usr/bin/cc").exists() && !Path::new("/bin/cc").exists() {
+        return Err("a C compiler is needed to build Rust apps. Run: sudo apt-get install build-essential".into());
+    }
+    // NANOPANEL_MIN_BUILD_MB lets the owner lower the bar on a server with swap
+    let need = std::env::var("NANOPANEL_MIN_BUILD_MB").ok().and_then(|v| v.parse().ok()).unwrap_or(2048);
+    check_build_memory(&fs::read_to_string("/proc/meminfo").unwrap_or_default(), need)?;
+    if rust_installed(paths) {
+        log.line(&format!("Rust toolchain is installed ({})", app::RUST_TOOLCHAIN));
+    } else {
+        log.line("Rust is not installed yet; installing it (first time only, a few minutes)");
+        install_rust(host, paths, Some(&log.0))?;
+    }
+    log.line(&format!("Building {} on the server: the first build takes several minutes, later ones reuse the cache", spec.name));
+    Ok(())
+}
+
+/// After a source build: the programs must exist inside the release, be real
+/// Linux programs, and not reach outside it through a link.
+fn check_built_programs(app: &AppSpec, rel: &Path, log: &Log) -> R<()> {
+    let base = fs::canonicalize(rel).map_err(io("release folder"))?;
+    for (what, cmd) in [("start program", &app.start_cmd), ("worker program", &app.worker_cmd), ("scheduler program", &app.scheduler_cmd)] {
+        if cmd.trim().is_empty() {
+            continue;
+        }
+        let words = app::command_words(cmd)?;
+        let Some(local) = words[0].strip_prefix("./") else {
+            return Err(format!("the {what} must be a file of your project, like ./bin/laravel-store"));
+        };
+        let p = rel.join(local);
+        let real = fs::canonicalize(&p).map_err(|_| format!("{} was not created by the build. Check the build command and the start command.", words[0]))?;
+        if !real.starts_with(&base) {
+            return Err(format!("{} points outside the release", words[0]));
+        }
+        let mut f = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(&p).map_err(|_| format!("{} is not a plain file", words[0]))?;
+        let mut head = [0u8; 20];
+        let n = f.read(&mut head).map_err(io("read program"))?;
+        check_program_header(&head[..n], &words[0])?;
+        log.line(&format!("{} was built ({what})", words[0]));
+    }
+    Ok(())
+}
+
 pub fn install_node(host: &dyn Host, paths: &Paths, v: NodeVersion, log: Option<&Path>) -> R<String> {
     let say = |m: &str| {
         if let Some(l) = log {
@@ -462,11 +639,12 @@ pub fn set_env(host: &dyn Host, paths: &Paths, name: &str, vars: &[(String, Stri
         if !o.ok {
             return Err(format!("saved, but the app did not restart: {}", o.stderr.trim()));
         }
-        let worker = app::worker_unit_name(name);
-        if worker_unit_path(paths, name).exists() && unit_active(host, &worker) {
-            let o = host.run(Prog::Systemctl, &["restart", &worker]).map_err(io("systemctl"))?;
-            if !o.ok {
-                return Err(format!("saved, but the worker did not restart: {}", o.stderr.trim()));
+        for (role, unit, _) in aux_roles(spec.app.as_ref().unwrap(), name) {
+            if aux_unit_path(paths, &unit).exists() && unit_active(host, &unit) {
+                let o = host.run(Prog::Systemctl, &["restart", &unit]).map_err(io("systemctl"))?;
+                if !o.ok {
+                    return Err(format!("saved, but the {role} did not restart: {}", o.stderr.trim()));
+                }
             }
         }
         return Ok("Saved. The app was restarted.".into());
@@ -518,6 +696,19 @@ impl Ctx<'_> {
     fn home(&self) -> PathBuf {
         home(self.paths, &self.spec.name)
     }
+    /// Rust builds keep their crates and compiled files in the site's home, so
+    /// the next deploy only rebuilds what changed.
+    fn build_env(&self) -> Vec<(String, String)> {
+        if self.spec.kind != SiteKind::Rust {
+            return vec![];
+        }
+        let h = self.home();
+        vec![
+            ("CARGO_HOME".into(), h.join(".cargo").to_string_lossy().into_owned()),
+            ("CARGO_TARGET_DIR".into(), h.join("shared/cargo-target").to_string_lossy().into_owned()),
+            ("CARGO_TERM_COLOR".into(), "never".into()),
+        ]
+    }
     fn search_path(&self, rel: &Path) -> String {
         app::app_path(self.app, &rel.to_string_lossy(), &self.paths.runtimes.to_string_lossy())
     }
@@ -542,7 +733,10 @@ impl Ctx<'_> {
                 ("HOME".into(), self.home().to_string_lossy().into_owned()),
                 ("LANG".into(), "C.UTF-8".into()),
                 ("CI".into(), "true".into()),
-            ],
+            ]
+            .into_iter()
+            .chain(self.build_env())
+            .collect(),
             env_file: Some(env_file(self.paths, &self.spec.name)),
             memory_mb: limits.build_memory_mb,
             cpu_percent: limits.build_cpu_percent,
@@ -590,40 +784,41 @@ impl Ctx<'_> {
     }
 }
 
-/// Start (or remove) the background worker so it runs the live release.
-/// A worker problem never fails the deploy: traffic is already switched.
-fn sync_worker(ctx: &Ctx, id: &str, log: &Log) {
+/// Start (or remove) the worker and the scheduler so they run the live release.
+/// A problem here never fails the deploy: traffic is already switched.
+fn sync_aux(ctx: &Ctx, id: &str, log: &Log) {
     let name = &ctx.spec.name;
-    let unit = app::worker_unit_name(name);
-    let path = worker_unit_path(ctx.paths, name);
-    if ctx.app.worker_cmd.trim().is_empty() {
-        if path.exists() {
-            let _ = ctx.host.run(Prog::Systemctl, &["disable", "--now", "--quiet", &unit]);
-            let _ = fs::remove_file(&path);
-            let _ = fs::remove_dir_all(ctx.paths.systemd_dir.join(format!("{unit}.d")));
-            let _ = ctx.host.run(Prog::Systemctl, &["daemon-reload"]);
-            log.line("Worker removed (no worker command)");
+    for (role, unit, cmd) in aux_roles(ctx.app, name) {
+        let path = aux_unit_path(ctx.paths, &unit);
+        if cmd.is_empty() {
+            if path.exists() {
+                let _ = ctx.host.run(Prog::Systemctl, &["disable", "--now", "--quiet", &unit]);
+                let _ = fs::remove_file(&path);
+                let _ = fs::remove_dir_all(ctx.paths.systemd_dir.join(format!("{unit}.d")));
+                let _ = ctx.host.run(Prog::Systemctl, &["daemon-reload"]);
+                log.line(&format!("The {role} was removed (no {role} command)"));
+            }
+            continue;
         }
-        return;
-    }
-    log.step("Worker");
-    let rel = releases_dir(ctx.paths, name).join(id);
-    let r = (|| -> R<()> {
-        let words = app::command_words(&ctx.app.worker_cmd)?;
-        let argv = resolve(&words, &rel, &ctx.search_path(&rel))?;
-        let home = ctx.home().to_string_lossy().into_owned();
-        let runtimes = ctx.paths.runtimes.to_string_lossy().into_owned();
-        let workdir = rel.to_string_lossy().into_owned();
-        let text = app::render_worker_unit(name, ctx.spec.kind, ctx.app, &argv, &UnitCtx { home: &home, runtimes: &runtimes, workdir: &workdir });
-        write_dropins(ctx.paths, ctx.spec)?;
-        sites::write_atomic(&path, &text, 0o644)?;
-        ctx.systemctl(&["daemon-reload"])?;
-        ctx.systemctl(&["enable", "--quiet", &unit])?;
-        ctx.systemctl(&["restart", &unit])
-    })();
-    match r {
-        Ok(()) => log.line(&format!("Worker running: {}", ctx.app.worker_cmd)),
-        Err(e) => log.line(&format!("The worker could not be started: {e}")),
+        log.step(if role == "worker" { "Worker" } else { "Scheduler" });
+        let rel = releases_dir(ctx.paths, name).join(id);
+        let r = (|| -> R<()> {
+            let words = app::command_words(&cmd)?;
+            let argv = resolve(&words, &rel, &ctx.search_path(&rel))?;
+            let home = ctx.home().to_string_lossy().into_owned();
+            let runtimes = ctx.paths.runtimes.to_string_lossy().into_owned();
+            let workdir = rel.to_string_lossy().into_owned();
+            let text = app::render_aux_unit(name, ctx.spec.kind, ctx.app, &argv, &UnitCtx { home: &home, runtimes: &runtimes, workdir: &workdir }, role);
+            write_dropins(ctx.paths, ctx.spec)?;
+            sites::write_atomic(&path, &text, 0o644)?;
+            ctx.systemctl(&["daemon-reload"])?;
+            ctx.systemctl(&["enable", "--quiet", &unit])?;
+            ctx.systemctl(&["restart", &unit])
+        })();
+        match r {
+            Ok(()) => log.line(&format!("The {role} is running: {cmd}")),
+            Err(e) => log.line(&format!("The {role} could not be started: {e}")),
+        }
     }
 }
 
@@ -758,7 +953,7 @@ fn activate(lock: Option<&tokio::sync::Mutex<()>>, ctx: &Ctx, id: &str, log: &Lo
     if let Err(e) = save_releases(ctx.paths, name, &list) {
         log.line(&format!("could not record the live release: {e}"));
     }
-    sync_worker(ctx, id, log);
+    sync_aux(ctx, id, log);
     Ok(())
 }
 
@@ -1099,7 +1294,9 @@ fn run_deploy(agent: &Arc<Agent>, spec: &SiteSpec, id: &str, zip: &Path, log: &L
     sites::mkdir(host, &rel, 0, 0, 0o700)?;
     let bytes = unzip(host, zip, &rel, 0, 0)?;
     log.line(&format!("Unpacked {:.1} MB", bytes as f64 / 1e6));
-    if spec.kind == SiteKind::Rust {
+    // an upload ships the finished program; a source build creates it later
+    let builds_here = spec.kind == SiteKind::Rust && !app.build_cmd.trim().is_empty();
+    if spec.kind == SiteKind::Rust && !builds_here {
         prepare_programs(app, &rel, log)?;
     }
     let dotenv = rel.join(".env");
@@ -1113,7 +1310,9 @@ fn run_deploy(agent: &Arc<Agent>, spec: &SiteSpec, id: &str, zip: &Path, log: &L
     fs::set_permissions(&rel, fs::Permissions::from_mode(0o750)).map_err(io("chmod"))?;
 
     step("Runtime");
-    if spec.kind == SiteKind::Rust {
+    if builds_here {
+        prepare_rust_build(host, paths, spec, log)?;
+    } else if spec.kind == SiteKind::Rust {
         log.line("Rust app: the compiled program is run as it is (no runtime to install)");
     } else {
     match app.node {
@@ -1162,6 +1361,9 @@ fn run_deploy(agent: &Arc<Agent>, spec: &SiteSpec, id: &str, zip: &Path, log: &L
     if !app.build_cmd.trim().is_empty() {
         step("Build");
         ctx.run(&app.build_cmd, &rel, log)?;
+    }
+    if builds_here {
+        check_built_programs(app, &rel, log)?;
     }
     step("Start");
     activate(Some(&agent.lock), &ctx, id, log)
@@ -1260,16 +1462,18 @@ pub fn control(host: &dyn Host, paths: &Paths, name: &str, action: AppAction) ->
     if !o.ok {
         return Err(format!("systemctl failed: {}", o.stderr.trim()));
     }
-    let worker = app::worker_unit_name(name);
-    if worker_unit_path(paths, name).exists() {
+    for (role, unit, _) in aux_roles(spec.app.as_ref().unwrap(), name) {
+        if !aux_unit_path(paths, &unit).exists() {
+            continue;
+        }
         let wargs: &[&str] = match action {
-            AppAction::Start => &["enable", "--now", "--quiet", &worker],
-            AppAction::Stop => &["disable", "--now", "--quiet", &worker],
-            AppAction::Restart => &["restart", &worker],
+            AppAction::Start => &["enable", "--now", "--quiet", &unit],
+            AppAction::Stop => &["disable", "--now", "--quiet", &unit],
+            AppAction::Restart => &["restart", &unit],
         };
         let o = host.run(Prog::Systemctl, wargs).map_err(io("systemctl"))?;
         if !o.ok {
-            return Err(format!("the app was changed but the worker failed: {}", o.stderr.trim()));
+            return Err(format!("the app was changed but the {role} failed: {}", o.stderr.trim()));
         }
     }
     Ok(match action {
@@ -1285,7 +1489,7 @@ pub fn status(host: &dyn Host, paths: &Paths, name: &str) -> R<AppRunState> {
     let app = spec.app.as_ref().unwrap();
     let live = live_release(paths, name);
     if live.is_none() {
-        return Ok(AppRunState { state: ServiceState::Inactive, release: None, port: None, memory: None, since: None, worker: None });
+        return Ok(AppRunState { state: ServiceState::Inactive, release: None, port: None, memory: None, since: None, worker: None, scheduler: None });
     }
     let unit = app::unit_name(name, app.active);
     let o = host
@@ -1315,16 +1519,8 @@ pub fn status(host: &dyn Host, paths: &Paths, name: &str) -> R<AppRunState> {
         port: spec.kind.is_web().then(|| app.active_port()),
         memory,
         since,
-        worker: worker_unit_path(paths, name).exists().then(|| {
-            host.run(Prog::Systemctl, &["is-active", &app::worker_unit_name(name)])
-                .map(|o| match (o.ok, o.stdout.trim()) {
-                    (true, _) => ServiceState::Active,
-                    (_, "failed") => ServiceState::Failed,
-                    (_, "activating") => ServiceState::Activating,
-                    _ => ServiceState::Inactive,
-                })
-                .unwrap_or(ServiceState::Unknown)
-        }),
+        worker: aux_unit_path(paths, &app::worker_unit_name(name)).exists().then(|| unit_state(host, &app::worker_unit_name(name))),
+        scheduler: aux_unit_path(paths, &app::scheduler_unit_name(name)).exists().then(|| unit_state(host, &app::scheduler_unit_name(name))),
     })
 }
 
@@ -1334,8 +1530,9 @@ pub fn logs(host: &dyn Host, paths: &Paths, name: &str, lines: u32) -> R<String>
     let a = app::unit_name(name, Slot::A);
     let b = app::unit_name(name, Slot::B);
     let w = app::worker_unit_name(name);
+    let s = app::scheduler_unit_name(name);
     let o = host
-        .run(Prog::Journalctl, &["-u", &a, "-u", &b, "-u", &w, "-n", &n, "--no-pager", "--quiet", "-o", "short-iso"])
+        .run(Prog::Journalctl, &["-u", &a, "-u", &b, "-u", &w, "-u", &s, "-n", &n, "--no-pager", "--quiet", "-o", "short-iso"])
         .map_err(io("journalctl"))?;
     let t = o.stdout;
     let max = 56 * 1024;
@@ -1383,8 +1580,8 @@ pub fn recover_interrupted(paths: &Paths) {
 fn write_dropins(paths: &Paths, spec: &SiteSpec) -> R<()> {
     let text = spec.limits().render_dropin();
     let mut units = vec![app::unit_name(&spec.name, Slot::A), app::unit_name(&spec.name, Slot::B)];
-    if spec.app.as_ref().map(|a| !a.worker_cmd.trim().is_empty()).unwrap_or(false) {
-        units.push(app::worker_unit_name(&spec.name));
+    if let Some(a) = spec.app.as_ref() {
+        units.extend(aux_roles(a, &spec.name).into_iter().filter(|(_, _, c)| !c.is_empty()).map(|(_, u, _)| u));
     }
     for unit in units {
         let f = paths.systemd_dir.join(format!("{unit}.d/50-limits.conf"));
@@ -1423,10 +1620,11 @@ pub fn remove_units(host: &dyn Host, paths: &Paths, name: &str) {
         let _ = fs::remove_file(unit_path(paths, name, slot));
         let _ = fs::remove_dir_all(paths.systemd_dir.join(format!("{unit}.d")));
     }
-    let wu = app::worker_unit_name(name);
-    let _ = host.run(Prog::Systemctl, &["disable", "--now", "--quiet", &wu]);
-    let _ = fs::remove_file(worker_unit_path(paths, name));
-    let _ = fs::remove_dir_all(paths.systemd_dir.join(format!("{wu}.d")));
+    for wu in [app::worker_unit_name(name), app::scheduler_unit_name(name)] {
+        let _ = host.run(Prog::Systemctl, &["disable", "--now", "--quiet", &wu]);
+        let _ = fs::remove_file(aux_unit_path(paths, &wu));
+        let _ = fs::remove_dir_all(paths.systemd_dir.join(format!("{wu}.d")));
+    }
     let _ = host.run(Prog::Systemctl, &["daemon-reload"]);
     let _ = fs::remove_file(releases_file(paths, name));
     if let Ok(rd) = fs::read_dir(&paths.deploy_logs) {
