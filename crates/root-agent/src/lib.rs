@@ -18,6 +18,9 @@ pub mod postgres;
 pub mod files;
 pub mod fsops;
 pub mod host;
+pub mod dbconf;
+pub mod mariadb;
+pub mod pgsettings;
 pub mod metrics;
 pub mod netguard;
 pub mod pkg;
@@ -214,6 +217,30 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
         AgentCommand::DbServerStatus => {
             let a = agent.clone();
             blocking(move || AgentResponse::DbServer { server: databases::server_status(a.host.as_ref()) }).await
+        }
+        AgentCommand::MariadbInfo => {
+            let a = agent.clone();
+            blocking(move || AgentResponse::Mariadb { info: Box::new(mariadb::info(a.host.as_ref(), &a.paths)) }).await
+        }
+        AgentCommand::MariadbSlowLog => {
+            let a = agent.clone();
+            blocking(move || match mariadb::slow_log(&a.paths) {
+                Ok(text) => AgentResponse::Text { text },
+                Err(message) => AgentResponse::Error { message },
+            })
+            .await
+        }
+        AgentCommand::PgInfo => {
+            let a = agent.clone();
+            blocking(move || AgentResponse::Postgres { info: Box::new(pgsettings::info(a.host.as_ref(), &a.paths)) }).await
+        }
+        AgentCommand::PgSlowLog => {
+            let a = agent.clone();
+            blocking(move || match pgsettings::slow_log(&a.paths) {
+                Ok(text) => AgentResponse::Text { text },
+                Err(message) => AgentResponse::Error { message },
+            })
+            .await
         }
         AgentCommand::PgServerStatus => {
             let a = agent.clone();
@@ -456,7 +483,14 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
                     AgentCommand::SetEnv { name, vars } => done(apps::set_env(h, p, &name, &vars)),
                     AgentCommand::InstallNode { version } => done(apps::install_node(h, p, version, None)),
                     AgentCommand::InstallMariadb => done(databases::install_mariadb(h, p)),
+                    AgentCommand::SetMariadb { settings } => done(mariadb::save(h, p, &settings)),
+                    AgentCommand::SetMariadbLimit { limit, dbs } => done(mariadb::set_limit(h, p, limit, &dbs)),
+                    AgentCommand::RestartMariadb => done(mariadb::restart(h, p)),
                     AgentCommand::InstallPostgres => done(postgres::install(h, p)),
+                    AgentCommand::SetPg { settings } => done(pgsettings::save(h, p, &settings)),
+                    AgentCommand::SetPgLimit { limit, dbs } => done(pgsettings::set_limit(h, p, limit, &dbs)),
+                    AgentCommand::RestartPg => done(pgsettings::restart(h, p)),
+                    AgentCommand::PgKill { db, pid } => done(pgsettings::kill(h, p, &db, pid)),
                     AgentCommand::PgCreate { db, password } => done(postgres::create(h, p, &db, &password)),
                     AgentCommand::PgDrop { db } => done(postgres::drop(h, p, &db)),
                     AgentCommand::PgSetPassword { db, password } => done(postgres::set_password(h, p, &db, &password)),

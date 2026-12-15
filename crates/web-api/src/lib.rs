@@ -23,7 +23,7 @@ use axum::routing::{delete, get, post};
 use axum::Router;
 use tower_http::limit::RequestBodyLimitLayer;
 
-use crate::routes::{apps, auth as a, backups as bk, cron, databases as dbs, files, github as gh, limits, monitoring as mon, server as s, settings as cfg, setup, sites, ssl};
+use crate::routes::{apps, auth as a, backups as bk, cron, databases as dbs, files, github as gh, limits, mariadb as maria, monitoring as mon, pgsettings as pgs, server as s, settings as cfg, setup, sites, ssl};
 use crate::state::AppState;
 
 pub fn router(st: AppState) -> Router {
@@ -171,6 +171,17 @@ pub fn router(st: AppState) -> Router {
         .route("/databases/standalone/{db}/connect", post(dbs::sa_connect))
         .route("/databases/standalone/{db}/disconnect", post(dbs::sa_disconnect))
         .route("/databases/server", get(dbs::server).post(dbs::install_server))
+        .route("/databases/mariadb", get(maria::page))
+        .route("/databases/mariadb/settings", post(maria::save))
+        .route("/databases/mariadb/limit", post(maria::set_limit))
+        .route("/databases/mariadb/restart", post(maria::restart))
+        .route("/databases/mariadb/slow-log", get(maria::slow_log))
+        .route("/databases/postgresql", get(pgs::page))
+        .route("/databases/postgresql/settings", post(pgs::save))
+        .route("/databases/postgresql/limit", post(pgs::set_limit))
+        .route("/databases/postgresql/restart", post(pgs::restart))
+        .route("/databases/postgresql/kill", post(pgs::kill))
+        .route("/databases/postgresql/slow-log", get(pgs::slow_log))
         .route("/sites/{name}/databases", get(dbs::list).post(dbs::create))
         .route("/sites/{name}/databases/{db}", delete(dbs::delete))
         .route("/sites/{name}/databases/{db}/password", get(dbs::reveal_password).post(dbs::reset_password))

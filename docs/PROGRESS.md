@@ -437,6 +437,29 @@ still to do.
 - Security fix found while testing: a MariaDB import ran the dump through `mariadb` as root, so a dump line like `\! command` ran as root. Imports and restores now use `--sandbox`. PostgreSQL imports run as the unprivileged `nobody` user over 127.0.0.1 with the role's own login (password in a file only `nobody` can read) and in one transaction, so a failed import changes nothing. psql has no sandbox switch: only import dumps you trust.
 - Tests: db_api `postgres_databases_connect_to_projects` (real PostgreSQL), MariaDB shell-escape test, e2e phase19.
 
+## Not released yet: MariaDB and PostgreSQL pages
+### MariaDB
+- The MariaDB card on the Databases and Services pages opens a page with live status and settings.
+- Status: running, version, uptime, connections now / max / most at once, slow queries, buffer pool hit rate (red under 95%, "Warming up" just after a start), total data, and size and connections per database.
+- Settings: max connections, buffer pool, max allowed packet, wait timeout; under Advanced the slow query log and its time, temporary table size, safe or faster disk writes, performance schema. Ranges are checked in the form, the panel and the agent. Save asks first, then writes `90-nanopanel.cnf` and applies it with SET GLOBAL, without a restart (performance schema waits for one). When a value is refused, the file and the live values go back.
+- Restart MariaDB: when it does not start with the new file, the file it last started with comes back (`90-nanopanel.cnf.bak`) and MariaDB starts again.
+- Connections per database (MAX_USER_CONNECTIONS): 10 for every new database, 2 to 50. Existing databases keep "no limit" until the owner presses "Apply to all databases".
+- Warnings: more than 70% of RAM; max connections lower than databases x limit. Reset to recommended fills in the values for this server's RAM. bind-address, charset and the file path are shown but cannot be changed. The slow query log shows its last 50 lines.
+- An update changes nothing on a running MariaDB: an older config file stays as it is until Save. A fresh install writes every setting (agent and `scripts/install.sh`, a test compares the keys).
+- Every changed setting is one audit entry (old -> new).
+- Tests: `crates/root-agent/tests/mariadb_settings.rs`, `mariadb_settings_*` in `db_api.rs`, e2e phase 27, all run against a real MariaDB 11.8 in a container, including a restart that fails and rolls back. `databases_end_to_end` was out of date (deleting a database also removes its dumps). Not checked yet: MariaDB 10.11 from Ubuntu under systemd, as on the VPS.
+
+### PostgreSQL (the same page and the same save, rollback and audit code)
+- The PostgreSQL card on the Databases and Services pages opens the page. It shows version, uptime, connections, idle in transaction, cache hit rate (red under 99%), autovacuum, the longest running query, and per database the size, connections / limit, dead rows and last autovacuum. A warning names databases autovacuum has not cleaned for a day although many dead rows wait.
+- Stop query (pg_terminate_backend) only works for a database made in this panel, on a connection of that database's own user.
+- Settings live only in `conf.d/90-nanopanel.conf`. ALTER SYSTEM is not used: its file would win over ours. Memory hints, timeouts and the slow query time apply with a reload; max connections and shared buffers show "Restart required" and a Restart now button. Turning the statement timeout off needs an extra yes.
+- A file PostgreSQL refuses is put back before the reload; a restart that fails goes back to the file it last started with (`dbconf.rs`, shared with MariaDB).
+- Connections per database (CONNECTION LIMIT): 10 for new databases (was 20), 2 to 50, "Apply to all databases" for the existing ones.
+- Warnings: max connections x 10 MB over 40% of RAM, high work memory, max connections lower than databases x limit. listen_addresses, config file and data folder are read-only. Autovacuum cannot be turned off here.
+- Imports switch the statement timeout off for their own session. Statements that set a password are kept out of the slow query logs of both servers.
+- An update changes nothing on a running PostgreSQL until Save. A fresh install writes every setting, so it has a 30 s statement timeout.
+- Tests: `crates/root-agent/tests/pg_settings.rs`, `postgres_settings_*` in `db_api.rs`, e2e phase 28, against a real PostgreSQL 16 in a container. Not checked yet: Ubuntu's PostgreSQL under systemd, as on the VPS.
+
 ## v0.4.3 (2026-12-15): nanobot, Manifest and TierGates templates
 - Three ready-made compose apps in the container catalog, each with its own logo from its repository (MIT):
   - nanobot (github.com/HKUDS/nanobot): the official `nanobot-ai` package (web UI included) run by the official uv image, configured by `NANOBOT_*` variables; no database (files). Web UI password `NANOBOT_WEB_PASSWORD` is made by the panel.

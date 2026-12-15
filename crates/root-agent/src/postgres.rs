@@ -30,16 +30,16 @@ fn first_line(s: &str) -> String {
 }
 
 /// A string literal: only quotes need doubling (standard_conforming_strings is on).
-fn lit(s: &str) -> String {
+pub(crate) fn lit(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
-fn ident(name: &str) -> String {
+pub(crate) fn ident(name: &str) -> String {
     // names are validated to [a-z0-9_] before they get here
     format!("\"{name}\"")
 }
 
-fn check(name: &str) -> R<()> {
+pub(crate) fn check(name: &str) -> R<()> {
     db::db_name(db::STANDALONE, name).map_err(|e| e.to_string())?;
     // PostgreSQL truncates identifiers at 63 bytes and still reports success.
     // The panel would then hand out a name that does not connect.
@@ -256,7 +256,7 @@ fn random_hex(bytes: usize) -> String {
 }
 
 /// Run SQL as the postgres superuser in database `dbname`; output is `|`-separated.
-fn sql_in(host: &dyn Host, dbname: &str, q: &str) -> R<String> {
+pub fn sql_in(host: &dyn Host, dbname: &str, q: &str) -> R<String> {
     let o = host
         .run_io(
             Prog::Setpriv,
@@ -271,7 +271,7 @@ fn sql_in(host: &dyn Host, dbname: &str, q: &str) -> R<String> {
     Ok(o.stdout)
 }
 
-fn sql(host: &dyn Host, q: &str) -> R<String> {
+pub fn sql(host: &dyn Host, q: &str) -> R<String> {
     sql_in(host, "postgres", q)
 }
 
@@ -405,7 +405,7 @@ pub fn server_status(host: &dyn Host, _paths: &Paths) -> DbServer {
     }
 }
 
-fn require_running(host: &dyn Host, paths: &Paths) -> R<()> {
+pub(crate) fn require_running(host: &dyn Host, paths: &Paths) -> R<()> {
     let s = server_status(host, paths);
     if !s.installed {
         return Err("PostgreSQL is not installed. Install it on the Services page.".into());
@@ -416,31 +416,6 @@ fn require_running(host: &dyn Host, paths: &Paths) -> R<()> {
     Ok(())
 }
 
-/// shared_buffers (MB) from total RAM.
-pub fn shared_buffers_mb(ram_mb: u64) -> u64 {
-    match ram_mb {
-        0..=1200 => 64,
-        1201..=2500 => 128,
-        2501..=5000 => 256,
-        _ => 512,
-    }
-}
-
-fn ram_mb() -> u64 {
-    fs::read_to_string("/proc/meminfo")
-        .ok()
-        .and_then(|m| m.lines().find_map(|l| l.strip_prefix("MemTotal:").map(|v| v.trim().trim_end_matches("kB").trim().parse::<u64>().unwrap_or(0))))
-        .unwrap_or(0)
-        / 1024
-}
-
-fn conf_text(ram: u64) -> String {
-    format!(
-        "# Managed by NanoPanel\nlisten_addresses = '127.0.0.1'\nshared_buffers = {}MB\nmax_connections = 50\nwork_mem = 4MB\nlog_min_messages = warning\n",
-        shared_buffers_mb(ram)
-    )
-}
-
 pub fn install(host: &dyn Host, paths: &Paths) -> R<String> {
     if server_status(host, paths).running {
         return Ok("PostgreSQL is already installed and running.".into());
@@ -448,12 +423,13 @@ pub fn install(host: &dyn Host, paths: &Paths) -> R<String> {
     crate::pkg::update(host, paths)?;
     crate::pkg::install(host, &["postgresql", "postgresql-client"], "PostgreSQL")?;
     // every installed major version gets the same settings: local only, sized to the RAM
+    let conf = crate::pgsettings::install_conf(paths);
     let mut n = 0;
     if let Ok(rd) = fs::read_dir(&paths.pg_conf) {
         for e in rd.flatten() {
             let conf_d = e.path().join("main/conf.d");
             if conf_d.is_dir() {
-                sites::write_atomic(&conf_d.join("90-nanopanel.conf"), &conf_text(ram_mb()), 0o644)?;
+                sites::write_atomic(&conf_d.join("90-nanopanel.conf"), &conf, 0o644)?;
                 n += 1;
             }
         }
@@ -470,6 +446,9 @@ pub fn install(host: &dyn Host, paths: &Paths) -> R<String> {
     Ok("PostgreSQL is installed, listens on 127.0.0.1 only, and is tuned for this server's RAM.".into())
 }
 
+/// Before a statement with a password: it must not end up in the slow query log.
+const NO_LOG: &str = "SET log_min_duration_statement = -1;\nSET log_min_error_statement = panic;\n";
+
 pub fn create(host: &dyn Host, paths: &Paths, name: &str, password: &str) -> R<String> {
     check(name)?;
     db::db_password(password).map_err(|e| e.to_string())?;
@@ -478,7 +457,7 @@ pub fn create(host: &dyn Host, paths: &Paths, name: &str, password: &str) -> R<S
     if exists.lines().any(|l| l.trim() != "0") {
         return Err(format!("database or user {name} already exists"));
     }
-    let r = sql(host, &format!("CREATE ROLE {u} LOGIN PASSWORD {p} CONNECTION LIMIT 20;", u = ident(name), p = lit(password))).and_then(|_| {
+    let r = sql(host, &format!("{NO_LOG}CREATE ROLE {u} LOGIN PASSWORD {p} CONNECTION LIMIT {n};", u = ident(name), p = lit(password), n = crate::pgsettings::db_limit(paths))).and_then(|_| {
         sql(host, &format!("CREATE DATABASE {d} OWNER {u} ENCODING 'UTF8' TEMPLATE template0;\nREVOKE ALL ON DATABASE {d} FROM PUBLIC;", d = ident(name), u = ident(name)))
     });
     r.inspect_err(|_| {
@@ -491,7 +470,7 @@ pub fn set_password(host: &dyn Host, paths: &Paths, name: &str, password: &str) 
     check(name)?;
     db::db_password(password).map_err(|e| e.to_string())?;
     require_running(host, paths)?;
-    sql(host, &format!("ALTER ROLE {} PASSWORD {};", ident(name), lit(password)))?;
+    sql(host, &format!("{NO_LOG}ALTER ROLE {} PASSWORD {};", ident(name), lit(password)))?;
     Ok("Password changed. Update it in your app's settings too.".into())
 }
 
@@ -651,7 +630,8 @@ pub fn import(host: &dyn Host, paths: &Paths, name: &str, password: &str, upload
             sites::write_atomic(&pgpass, &format!("127.0.0.1:5432:{name}:{name}:{password}\n"), 0o600)?;
             let (uid, gid) = host.user_ids("nobody").ok_or("user nobody not found")?;
             host.chown(&pgpass, uid, gid).map_err(io("chown"))?;
-            let conninfo = format!("host=127.0.0.1 port=5432 dbname={name} user={name} passfile={}", pgpass.display());
+            // a large import takes longer than the statement timeout of the settings page
+            let conninfo = format!("host=127.0.0.1 port=5432 dbname={name} user={name} passfile={} options=-cstatement_timeout=0", pgpass.display());
             let file_arg = sql_file.to_string_lossy().into_owned();
             let o = host
                 .run_io(
@@ -689,12 +669,9 @@ mod tests {
     }
 
     #[test]
-    fn literals_and_sizes() {
+    fn literals_and_names() {
         assert_eq!(lit("a'b"), "'a''b'");
         assert_eq!(lit("a\\b"), "'a\\b'");
-        assert_eq!(shared_buffers_mb(1000), 64);
-        assert_eq!(shared_buffers_mb(8000), 512);
-        assert!(conf_text(2048).contains("listen_addresses = '127.0.0.1'"));
         let ok = format!("sa_{}", "a".repeat(60));
         assert_eq!(ok.len(), 63);
         assert!(check(&ok).is_ok());

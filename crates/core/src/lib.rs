@@ -12,6 +12,8 @@ pub mod db;
 pub mod files;
 pub mod git;
 pub mod limits;
+pub mod mariadb;
+pub mod pgsettings;
 pub mod protocol;
 pub mod redis;
 pub mod security;

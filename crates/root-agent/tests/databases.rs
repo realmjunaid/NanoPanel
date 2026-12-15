@@ -110,9 +110,9 @@ async fn databases_end_to_end() {
     let n = databases::sql(host.as_ref(), &format!("SELECT COUNT(*) FROM `{db}`.posts;")).unwrap();
     assert_eq!(n.trim(), "3");
 
-    // drop keeps a dump
+    // drop leaves nothing of it on the server, its dumps neither
     ok(handle(AgentCommand::DropDatabase { site: site.clone(), db: db.clone() }, &agent).await);
-    assert!(std::fs::read_dir(paths.backups.join(&site)).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with(&format!("db-{db}-"))));
+    assert!(!std::fs::read_dir(paths.backups.join(&site)).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with(&format!("db-{db}-"))));
     let AgentResponse::Databases { dbs } = handle(AgentCommand::ListDatabases { site: site.clone() }, &agent).await else { panic!() };
     assert!(dbs.is_empty());
 

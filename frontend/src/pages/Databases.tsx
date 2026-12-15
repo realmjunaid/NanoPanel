@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Copy, Database, Download, Eye, KeyRound, LogIn, Plus, RefreshCw, Table2, Trash2, Upload } from "lucide-react";
+import { ChevronRight, Copy, Database, Download, Eye, KeyRound, LogIn, Plus, RefreshCw, Table2, Trash2, Upload } from "lucide-react";
 import { api, isApp, upload, type DbCreated, type DbServer, type DbView, type OkMsg, type Site, type TableInfo, type WpAction } from "../lib/api";
 import { Badge, Button, Card, CardTitle, ConfirmDialog, EmptyState, ErrorBox, Field, Input, Meter, Skeleton, Toggle, useToast } from "../components/ui";
 import { formatBytes, formatTime, genPassword } from "../lib/utils";
@@ -26,8 +26,11 @@ export function DbServerCard() {
   });
   const s = q.data;
   return (
-    <Card>
-      <CardTitle icon={<Logo name="mariadb" className="size-4" />}>MariaDB server</CardTitle>
+    <Card data-testid="mariadb-card" className={s?.installed ? "relative transition-colors hover:bg-[var(--hover)]" : undefined}>
+      <CardTitle icon={<Logo name="mariadb" className="size-4" />} action={s?.installed ? (
+        // covers the whole card: a click anywhere opens the details
+        <Link to="/databases/mariadb" className="inline-flex items-center gap-1 text-sm font-medium text-accent after:absolute after:inset-0">Status and settings <ChevronRight className="size-4" aria-hidden /></Link>
+      ) : undefined}>MariaDB server</CardTitle>
       {q.error ? <ErrorBox error={q.error} onRetry={() => q.refetch()} /> : !s ? <Skeleton className="h-12" /> : (
         <div className="space-y-3" data-testid="db-server">
           <div className="flex flex-wrap items-center gap-2 text-sm">
@@ -45,6 +48,24 @@ export function DbServerCard() {
           )}
         </div>
       )}
+    </Card>
+  );
+}
+
+/** Only when PostgreSQL is installed; the Services page installs it. */
+function PgServerCard() {
+  const q = useQuery({ queryKey: ["pg-server"], queryFn: () => api.get<DbServer>("/databases/postgres") });
+  const s = q.data;
+  if (!s?.installed) return null;
+  return (
+    <Card data-testid="pg-card" className="relative transition-colors hover:bg-[var(--hover)]">
+      <CardTitle icon={<Logo name="postgresql" className="size-4" />} action={
+        <Link to="/databases/postgresql" className="inline-flex items-center gap-1 text-sm font-medium text-accent after:absolute after:inset-0">Status and settings <ChevronRight className="size-4" aria-hidden /></Link>
+      }>PostgreSQL server</CardTitle>
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        {s.running ? <Badge tone="green">Running</Badge> : <Badge tone="red">Stopped</Badge>}
+        {s.version && <span className="text-[var(--muted)]">{s.version}</span>}
+      </div>
     </Card>
   );
 }
@@ -153,6 +174,7 @@ export function DatabasesPage() {
     <div className="space-y-4">
       <h1 className="text-2xl font-semibold">Databases</h1>
       <DbServerCard />
+      <PgServerCard />
       <NewDatabase onCreated={changed} />
       <Card>
         <CardTitle icon={<Database className="size-4" />}>Your databases</CardTitle>

@@ -11,6 +11,8 @@ pub mod folders;
 pub mod github;
 pub mod github_app;
 pub mod limits;
+pub mod mariadb;
+pub mod pgsettings;
 pub mod monitoring;
 pub mod redis;
 pub mod security;

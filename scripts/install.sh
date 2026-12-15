@@ -152,18 +152,29 @@ if [ "$WITH_MARIADB" = 1 ]; then
   say "Installing MariaDB (127.0.0.1 only)"
   DEBIAN_FRONTEND=noninteractive apt-get install -y -qq mariadb-server mariadb-client
   RAM_MB=$(( $(awk '/MemTotal/ {print $2}' /proc/meminfo) / 1024 ))
-  if   [ "$RAM_MB" -le 1200 ]; then POOL=128
-  elif [ "$RAM_MB" -le 2500 ]; then POOL=256
-  elif [ "$RAM_MB" -le 5000 ]; then POOL=512
-  else POOL=1024; fi
-  # same settings the panel writes when it installs MariaDB
+  if   [ "$RAM_MB" -le 1200 ]; then POOL=128;  CONN=100
+  elif [ "$RAM_MB" -le 2500 ]; then POOL=256;  CONN=100
+  elif [ "$RAM_MB" -le 5000 ]; then POOL=512;  CONN=200
+  else                              POOL=1024; CONN=300; fi
+  # same settings the panel writes (crates/core/src/mariadb.rs)
   cat > /etc/mysql/mariadb.conf.d/90-nanopanel.cnf <<CNF
 # Managed by NanoPanel
+# nanopanel: connections per database user = 10
 [mysqld]
 bind-address = 127.0.0.1
 skip-name-resolve
 innodb_buffer_pool_size = ${POOL}M
-max_connections = 100
+# room to grow the buffer pool without a restart (ignored by versions without it)
+loose_innodb_buffer_pool_size_max = 2048M
+max_connections = ${CONN}
+max_allowed_packet = 64M
+wait_timeout = 300
+slow_query_log = OFF
+slow_query_log_file = /var/log/mysql/mariadb-slow.log
+long_query_time = 2.000
+tmp_table_size = 32M
+max_heap_table_size = 32M
+innodb_flush_log_at_trx_commit = 1
 performance_schema = OFF
 character-set-server = utf8mb4
 collation-server = utf8mb4_unicode_ci

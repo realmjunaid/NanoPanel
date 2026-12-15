@@ -57,6 +57,18 @@ pub struct FakeHost {
     pub sys_units: Mutex<HashSet<String>>,
     /// Fake freshclam writes a signature file here.
     pub clamav_db: Mutex<Option<PathBuf>>,
+    /// `systemctl <action> mariadb.service` runs this script with the action
+    /// and our cnf (tests against a real MariaDB). Set from
+    /// NANOPANEL_TEST_MARIADB_CTL.
+    pub mariadb_ctl: Mutex<Option<PathBuf>>,
+    pub mariadb_cnf: Mutex<Option<PathBuf>>,
+    /// This statement in SQL from stdin is replaced by one that fails.
+    pub mariadb_fail_on: Mutex<Option<String>>,
+    /// Runs psql/pg_dump in a real test PostgreSQL and loads our conf there.
+    /// Set from NANOPANEL_TEST_PG.
+    pub pg_script: Mutex<Option<PathBuf>>,
+    pub pg_conf_file: Mutex<Option<PathBuf>>,
+    pub pg_fail_on: Mutex<Option<String>>,
 }
 
 /// The standard antivirus test file; fake clamdscan reports files containing it.
@@ -148,6 +160,10 @@ impl FakeHost {
         *h.proc_net.lock().unwrap() = Some(paths.proc_net.clone());
         *h.run_dir.lock().unwrap() = Some(paths.run_dir.clone());
         *h.clamav_db.lock().unwrap() = Some(paths.clamav_db.clone());
+        *h.mariadb_ctl.lock().unwrap() = std::env::var_os("NANOPANEL_TEST_MARIADB_CTL").map(PathBuf::from);
+        *h.mariadb_cnf.lock().unwrap() = Some(paths.mariadb_conf.join("90-nanopanel.cnf"));
+        *h.pg_script.lock().unwrap() = std::env::var_os("NANOPANEL_TEST_PG").map(PathBuf::from);
+        *h.pg_conf_file.lock().unwrap() = Some(paths.pg_conf.join("16/main/conf.d/90-nanopanel.conf"));
         let mut h = h;
         h.real_chown_dir = Some(paths.uploads.clone());
         h
@@ -320,12 +336,35 @@ impl Host for FakeHost {
                 let ok = !*self.pg_dumpall_fails.lock().unwrap();
                 Ok(CmdOut { ok, stdout: String::new(), stderr: if ok { String::new() } else { "pg_dumpall: error: connection failed".into() } })
             }
+            Prog::Setpriv if self.pg_script.lock().unwrap().is_some() && args.iter().any(|a| *a == "/usr/bin/psql" || *a == "/usr/bin/pg_dump") => {
+                let script = self.pg_script.lock().unwrap().clone().unwrap();
+                let script = script.to_string_lossy();
+                let conf = self.pg_conf_file.lock().unwrap().clone().unwrap_or_default();
+                let i = args.iter().position(|a| *a == "/usr/bin/psql" || *a == "/usr/bin/pg_dump").unwrap();
+                let mut a = vec![args[i].trim_start_matches("/usr/bin/")];
+                a.extend(&args[i + 1..]);
+                let env = [("PATH", "/usr/bin:/bin"), ("LANG", "C.UTF-8")];
+                let Input::Text(t) = input else { return spawn_io(&script, &a, input, stdout, &env) };
+                if t.contains("pg_file_settings") || t.contains("pg_reload_conf") {
+                    std::process::Command::new(&*script).arg("sync").arg(conf).output()?;
+                }
+                let t = match self.pg_fail_on.lock().unwrap().as_deref() {
+                    Some(bad) => t.replace(bad, "SELECT no_such_function()"),
+                    None => t.to_string(),
+                };
+                spawn_io(&script, &a, Input::Text(&t), stdout, &env)
+            }
             // psql and pg_dump as another user (the tests run as root against a real local PostgreSQL)
             Prog::Setpriv if args.iter().any(|a| *a == "/usr/bin/psql" || *a == "/usr/bin/pg_dump") => {
                 spawn_io(prog.path(), args, input, stdout, &[("PATH", "/usr/bin:/bin"), ("LANG", "C.UTF-8")])
             }
             Prog::Openssl => spawn_io(prog.path(), args, input, stdout, &[("PATH", "/usr/bin:/bin")]),
             Prog::Mariadb | Prog::MariadbDump | Prog::Gzip | Prog::Sha512sum | Prog::Sha256sum | Prog::Curl => {
+                let bad = self.mariadb_fail_on.lock().unwrap().clone();
+                if let (Prog::Mariadb, Some(bad), Input::Text(t)) = (prog, bad, &input) {
+                    let t = t.replace(&bad, "SET GLOBAL no_such_variable");
+                    return spawn_io(prog.path(), args, Input::Text(&t), stdout, &[("PATH", "/usr/bin:/bin")]);
+                }
                 spawn_io(prog.path(), args, input, stdout, &[("PATH", "/usr/bin:/bin"), ("LANG", "C.UTF-8")])
             }
             _ => Ok(CmdOut { ok: true, ..Default::default() }),
@@ -503,6 +542,18 @@ impl Host for FakeHost {
             Prog::Systemctl if args.last().is_some_and(|u| self.failing_units.lock().unwrap().iter().any(|f| f == u)) => {
                 Ok(CmdOut { ok: false, stdout: String::new(), stderr: "Job failed because the control process exited with error code.".into() })
             }
+            Prog::Systemctl if args.len() == 2 && args[0] == "restart" && args[1].starts_with("postgresql@") && self.pg_script.lock().unwrap().is_some() => {
+                let script = self.pg_script.lock().unwrap().clone().unwrap();
+                let conf = self.pg_conf_file.lock().unwrap().clone().unwrap_or_default();
+                let o = std::process::Command::new(script).arg(args[0]).arg(conf).output()?;
+                Ok(CmdOut { ok: o.status.success(), stdout: String::new(), stderr: String::from_utf8_lossy(&o.stderr).into() })
+            }
+            Prog::Systemctl if args == ["restart", "mariadb.service"] && self.mariadb_ctl.lock().unwrap().is_some() => {
+                let ctl = self.mariadb_ctl.lock().unwrap().clone().unwrap();
+                let cnf = self.mariadb_cnf.lock().unwrap().clone().unwrap_or_default();
+                let o = std::process::Command::new(ctl).arg(args[0]).arg(cnf).output()?;
+                Ok(CmdOut { ok: o.status.success(), stdout: String::from_utf8_lossy(&o.stdout).into(), stderr: String::from_utf8_lossy(&o.stderr).into() })
+            }
             Prog::Systemctl if args == ["restart", "lshttpd.service"] => {
                 // a full restart closes OpenLiteSpeed's old 8088 and 7080 sockets
                 if let (Some(dir), false) = (self.proc_net.lock().unwrap().clone(), *self.ols_socket_sticks.lock().unwrap()) {
@@ -634,6 +685,8 @@ pub fn temp_paths(root: &Path, ols: bool) -> Paths {
         proc_sys: p("proc/sys"),
         clamav_db: p("var/lib/clamav"),
         meminfo: p("proc/meminfo"),
+        mariadb_slow_log: p("log/mysql/mariadb-slow.log"),
+        pg_logs: p("log/postgresql"),
     };
     std::fs::create_dir_all(&paths.uploads).unwrap();
     std::fs::create_dir_all(&paths.home_root).unwrap();

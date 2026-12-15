@@ -54,6 +54,9 @@ pub struct Paths {
     pub clamav_db: PathBuf,
     /// /proc/meminfo (free memory before turning ClamAV on).
     pub meminfo: PathBuf,
+    pub mariadb_slow_log: PathBuf,
+    /// PostgreSQL's logs (/var/log/postgresql).
+    pub pg_logs: PathBuf,
 }
 
 impl Paths {
@@ -86,6 +89,8 @@ impl Paths {
             proc_sys: "/proc/sys".into(),
             clamav_db: "/var/lib/clamav".into(),
             meminfo: "/proc/meminfo".into(),
+            mariadb_slow_log: nanopanel_core::mariadb::SLOW_LOG_FILE.into(),
+            pg_logs: "/var/log/postgresql".into(),
         }
     }
     pub fn nginx_conf(&self, name: &str) -> PathBuf {

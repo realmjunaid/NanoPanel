@@ -119,7 +119,7 @@ pub fn repair_on_start(host: &dyn Host, paths: &Paths) -> Vec<String> {
 
 /// `systemctl <args>` for `unit`; on failure the error carries the last lines
 /// of the unit's journal ("Job failed" alone does not say why).
-fn unit_ok(host: &dyn Host, args: &[&str], unit: &str, what: &str) -> R<()> {
+pub(crate) fn unit_ok(host: &dyn Host, args: &[&str], unit: &str, what: &str) -> R<()> {
     let o = host.run(Prog::Systemctl, args).map_err(|e| format!("{what}: {e}"))?;
     if o.ok {
         return Ok(());

@@ -145,6 +145,37 @@ export interface Backup { file: string; size: number; created_at: number; reason
 
 // Phase 6: MariaDB and WordPress
 export interface DbServer { installed: boolean; running: boolean; version: string | null }
+export interface MariadbSettings {
+  max_connections: number; buffer_pool_mb: number; max_allowed_packet_mb: number; wait_timeout: number;
+  slow_query_log: boolean; long_query_ms: number; tmp_table_mb: number; flush_log: "safe" | "faster"; performance_schema: boolean;
+}
+export interface NumRange { min: number; max: number }
+export interface MariadbLive {
+  uptime_secs: number; connections: number; max_connections: number; max_used_connections: number; slow_queries: number;
+  pool_read_requests: number; pool_reads: number; values: [string, string][];
+  databases: { name: string; size_bytes: number; connections: number; limit: number | null }[];
+}
+export interface MariadbPage {
+  installed: boolean; running: boolean; version: string | null; ram_mb: number; config_file: string;
+  settings: MariadbSettings; complete: boolean; recommended: MariadbSettings; db_limit: number; restart_needed: string[];
+  live: MariadbLive | null; panel_databases: number;
+  ranges: Record<"max_connections" | "buffer_pool_mb" | "max_allowed_packet_mb" | "wait_timeout" | "long_query_ms" | "tmp_table_mb" | "db_limit", NumRange>;
+}
+export interface PgSettings {
+  max_connections: number; shared_buffers_mb: number; effective_cache_mb: number; work_mem_mb: number; maintenance_mem_mb: number;
+  statement_timeout_s: number; idle_tx_timeout_s: number; slow_query_log: boolean; slow_query_ms: number;
+}
+export interface PgLive {
+  uptime_secs: number; connections: number; max_connections: number; idle_in_transaction: number; cache_hits: number; cache_reads: number;
+  autovacuum: boolean; data_dir: string; longest: { pid: number; database: string; seconds: number; query: string } | null; values: [string, string][];
+  databases: { name: string; size_bytes: number; connections: number; limit: number | null; dead_rows: number; last_autovacuum: number | null; vacuum_overdue: number }[];
+}
+export interface PgPage {
+  installed: boolean; running: boolean; version: string | null; ram_mb: number; config_file: string;
+  settings: PgSettings; complete: boolean; recommended: PgSettings; db_limit: number; restart_needed: string[];
+  live: PgLive | null; panel_databases: number; panel_names: string[];
+  ranges: Record<Exclude<keyof PgSettings, "slow_query_log"> | "db_limit", NumRange>;
+}
 export interface DbView { site: string; engine?: "mysql" | "postgres"; standalone?: boolean; connected_to?: string | null; name: string; user: string; size_bytes: number; tables: number; created_at: number }
 export interface DbCreated { name: string; user: string; password: string; host: string; port?: number; url?: string }
 export interface TableInfo { name: string; rows: number; size_bytes: number; engine: string }

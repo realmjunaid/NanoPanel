@@ -230,11 +230,34 @@ pub enum AgentCommand {
     /// app state and the Nginx traffic since the previous sample.
     MetricsSample,
     DbServerStatus,
+    /// Settings, live numbers and sizes for the MariaDB page.
+    MariadbInfo,
+    /// Last lines of the slow query log.
+    MariadbSlowLog,
+    /// Write 90-nanopanel.cnf and apply it to the running server.
+    SetMariadb { settings: crate::mariadb::MariadbSettings },
+    /// Connections each database user may open: saved for new databases and
+    /// set on the users of `dbs`.
+    SetMariadbLimit { limit: u32, dbs: Vec<String> },
+    /// Restart; a config it cannot start with is rolled back.
+    RestartMariadb,
     /// apt-get install mariadb-server, tuned to the server's RAM.
     InstallMariadb,
     /// PostgreSQL (standalone databases only): status, install, and the same actions as for MariaDB.
     PgServerStatus,
     InstallPostgres,
+    /// Settings, live numbers and sizes for the PostgreSQL page.
+    PgInfo,
+    /// Last slow queries from PostgreSQL's log.
+    PgSlowLog,
+    /// Write 90-nanopanel.conf and reload it.
+    SetPg { settings: crate::pgsettings::PgSettings },
+    /// CONNECTION LIMIT for new database roles and the roles of `dbs`.
+    SetPgLimit { limit: u32, dbs: Vec<String> },
+    /// Restart; a config it cannot start with is rolled back.
+    RestartPg,
+    /// Stop one query of a standalone database.
+    PgKill { db: String, pid: u32 },
     PgCreate { db: String, password: String },
     PgDrop { db: String },
     PgList,
@@ -497,7 +520,9 @@ impl AgentCommand {
             AgentCommand::ClearCache { .. } => 900,
             AgentCommand::AppControl { .. } | AgentCommand::SetEnv { .. } | AgentCommand::Rollback { .. } | AgentCommand::DeleteRelease { .. } => 180,
             AgentCommand::ResourceUsage { .. } | AgentCommand::MetricsSample => 120,
-            AgentCommand::DbServerStatus | AgentCommand::ListDatabases { .. } | AgentCommand::DbTables { .. } | AgentCommand::PgServerStatus | AgentCommand::PgList | AgentCommand::PgTables { .. } => 30,
+            AgentCommand::SetMariadb { .. } | AgentCommand::SetMariadbLimit { .. } | AgentCommand::SetPg { .. } | AgentCommand::SetPgLimit { .. } | AgentCommand::PgKill { .. } => 120,
+            AgentCommand::RestartMariadb | AgentCommand::RestartPg => 600,
+            AgentCommand::MariadbInfo | AgentCommand::MariadbSlowLog | AgentCommand::PgInfo | AgentCommand::PgSlowLog | AgentCommand::DbServerStatus | AgentCommand::ListDatabases { .. } | AgentCommand::DbTables { .. } | AgentCommand::PgServerStatus | AgentCommand::PgList | AgentCommand::PgTables { .. } => 30,
             AgentCommand::CreateDatabase { .. } | AgentCommand::SetDbPassword { .. } | AgentCommand::PgCreate { .. } | AgentCommand::PgSetPassword { .. } => 60,
             AgentCommand::InstallPostgres | AgentCommand::InstallMariadb | AgentCommand::InstallWordPress { .. } | AgentCommand::WpCli { .. } => 900,
             AgentCommand::WpLogin { .. } | AgentCommand::AppAdmin { .. } => 660,
@@ -640,6 +665,8 @@ pub enum AgentResponse {
     ClamavScan { result: crate::clamav::ScanResult },
     Update { info: crate::update::UpdateState },
     DbServer { server: DbServer },
+    Mariadb { info: Box<crate::mariadb::MariadbInfo> },
+    Postgres { info: Box<crate::pgsettings::PgInfo> },
     Databases { dbs: Vec<DbInfo> },
     Tables { tables: Vec<TableInfo> },
     File { file: String, size: u64 },

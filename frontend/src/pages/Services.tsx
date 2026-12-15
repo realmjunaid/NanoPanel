@@ -9,7 +9,7 @@ import { Logo, OlsLogo } from "../components/KindIcon";
 import { serviceColor } from "../lib/brand";
 import type { LogoName } from "../components/logos";
 import { ClamavScanPanel } from "../components/ClamavCards";
-import { formatBytes } from "../lib/utils";
+import { cn, formatBytes } from "../lib/utils";
 
 const PHP: PhpVersion[] = ["7.4", "8.0", "8.1", "8.2", "8.3", "8.4"];
 const NODE: NodeVersion[] = ["18", "20", "22", "24"];
@@ -30,20 +30,20 @@ interface Pending { title: string; text: string; action: string; danger?: boolea
 /** An Uninstall waiting for the typed name. `body` is the component JSON. */
 interface Removal { label: string; word: string; text: string; body: object }
 
-function Row({ logo, icon, name, text, status, children, testid }: { logo?: LogoName; icon?: React.ReactNode; name: string; text: string; status?: Status; children?: React.ReactNode; testid?: string }) {
+function Row({ logo, icon, name, text, status, children, testid, to }: { to?: "/databases/mariadb" | "/databases/postgresql"; logo?: LogoName; icon?: React.ReactNode; name: string; text: string; status?: Status; children?: React.ReactNode; testid?: string }) {
   return (
-    <Card className="flex flex-col" data-testid={testid}>
+    <Card className={cn("flex flex-col", to && "relative transition-colors hover:bg-[var(--hover)]")} data-testid={testid}>
       <div className="flex items-start gap-3">
         <span className="np-tint flex size-10 shrink-0 items-center justify-center rounded-[var(--r-card)] [&>svg]:size-5" style={{ "--c": serviceColor(name) } as React.CSSProperties}>{logo ? <Logo name={logo} className="size-5" /> : icon}</span>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <p className="font-semibold tracking-[-0.01em]">{name}</p>
+            <p className="font-semibold tracking-[-0.01em]">{to ? <Link to={to} className="after:absolute after:inset-0">{name}</Link> : name}</p>
             {status && <Badge tone={TONE[status]}>{LABEL[status]}</Badge>}
           </div>
           <p className="mt-1 text-sm text-[var(--muted)]">{text}</p>
         </div>
       </div>
-      {children && <div className="mt-4 flex flex-wrap items-center gap-2">{children}</div>}
+      {children && <div className={cn("mt-4 flex flex-wrap items-center gap-2", to && "pointer-events-none relative z-10 [&>*]:pointer-events-auto")}>{children}</div>}
     </Card>
   );
 }
@@ -153,13 +153,15 @@ export function ServicesPage() {
           <section className="space-y-3">
             <h2 className="text-lg font-semibold">Databases and cache</h2>
             <div className="grid gap-4 md:grid-cols-2" data-testid="svc-data">
-              <Row logo="mariadb" name="MariaDB (MySQL)" text="Databases for WordPress, Laravel and apps. Listens on 127.0.0.1 only." status={!db.data ? "unknown" : db.data.running ? "running" : db.data.installed ? "stopped" : "missing"}>
+              <Row testid="svc-mariadb" to={db.data?.installed ? "/databases/mariadb" : undefined} logo="mariadb" name="MariaDB (MySQL)" text="Databases for WordPress, Laravel and apps. Listens on 127.0.0.1 only." status={!db.data ? "unknown" : db.data.running ? "running" : db.data.installed ? "stopped" : "missing"}>
                 {db.data && !db.data.installed && <Button onClick={() => ask("Install MariaDB?", "Installs MariaDB, binds it to 127.0.0.1 and tunes it for this server's memory.", () => api.post("/databases/server"))}><Download className="size-4" /> Install</Button>}
+                {db.data?.installed && <Link to="/databases/mariadb" className="text-sm font-medium text-accent">Status and settings</Link>}
                 {db.data?.installed && <Link to="/databases" className="text-sm font-medium text-accent">Open Databases</Link>}
               </Row>
-              <Row logo="postgresql" name="PostgreSQL" text="For apps that need PostgreSQL. Your own databases on the Databases page. Listens on 127.0.0.1 only." status={!pg.data ? "unknown" : pg.data.running ? "running" : pg.data.installed ? "stopped" : "missing"}>
+              <Row testid="svc-postgresql" to={pg.data?.installed ? "/databases/postgresql" : undefined} logo="postgresql" name="PostgreSQL" text="For apps that need PostgreSQL. Your own databases on the Databases page. Listens on 127.0.0.1 only." status={!pg.data ? "unknown" : pg.data.running ? "running" : pg.data.installed ? "stopped" : "missing"}>
                 {pg.data && !pg.data.installed && <Button onClick={() => ask("Install PostgreSQL?", "Installs PostgreSQL, binds it to 127.0.0.1 and tunes it for this server's memory. It takes a minute or two.", () => api.post("/databases/postgres"))}><Download className="size-4" /> Install</Button>}
                 {pg.data?.installed && power("pg", "postgresql", "PostgreSQL", !!pg.data.running, "Apps that use a PostgreSQL database stop working while it is stopped.")}
+                {pg.data?.installed && <Link to="/databases/postgresql" className="text-sm font-medium text-accent">Status and settings</Link>}
                 {pg.data?.installed && <Link to="/databases" className="text-sm font-medium text-accent">Open Databases</Link>}
                 {pg.data?.installed && uninstallBtn("PostgreSQL", "postgresql", "Removes PostgreSQL and its data from the server. A backup of every database is saved first (PostgreSQL must be running). Only possible when the panel has no PostgreSQL database left.", { component: "postgresql" })}
               </Row>

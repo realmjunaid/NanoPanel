@@ -289,17 +289,47 @@ async fn standalone_databases_connect_to_projects() {
     assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "0");
 }
 
+/// psql as postgres: in the test server of NANOPANEL_TEST_PG, or a local one.
+fn psql(sql: &str) -> std::process::Output {
+    let mut c = match std::env::var_os("NANOPANEL_TEST_PG") {
+        Some(s) => {
+            let mut c = std::process::Command::new(s);
+            c.arg("psql");
+            c
+        }
+        None => {
+            let mut c = std::process::Command::new("setpriv");
+            c.args(["--reuid=postgres", "--regid=postgres", "--init-groups", "/usr/bin/psql"]);
+            c
+        }
+    };
+    c.args(["-X", "-At", "-d", "postgres", "-c", sql]).output().unwrap()
+}
+
 fn pg_up() -> bool {
-    std::process::Command::new("setpriv").args(["--reuid=postgres", "--regid=postgres", "--init-groups", "/usr/bin/psql", "-X", "-At", "-d", "postgres", "-c", "SELECT 1"]).output().map(|o| o.status.success()).unwrap_or(false)
+    psql("SELECT 1").status.success()
 }
 
 fn pg_root(sql: &str) -> String {
-    let o = std::process::Command::new("setpriv").args(["--reuid=postgres", "--regid=postgres", "--init-groups", "/usr/bin/psql", "-X", "-At", "-d", "postgres", "-c", sql]).output().unwrap();
-    String::from_utf8_lossy(&o.stdout).trim().to_string()
+    String::from_utf8_lossy(&psql(sql).stdout).trim().to_string()
+}
+
+/// The test server in a container trusts local logins, so there only a real
+/// local PostgreSQL also checks the password.
+fn pg_try(user: &str, pw: &str, db: &str, sql: &str) -> std::process::Output {
+    let mut c = match std::env::var_os("NANOPANEL_TEST_PG") {
+        Some(s) => {
+            let mut c = std::process::Command::new(s);
+            c.arg("psql");
+            c
+        }
+        None => std::process::Command::new("psql"),
+    };
+    c.env("PGPASSWORD", pw).args(["-X", "-At", "-h", "127.0.0.1", "-U", user, "-d", db, "-c", sql]).output().unwrap()
 }
 
 fn pg_as(user: &str, pw: &str, db: &str, sql: &str) -> String {
-    let o = std::process::Command::new("psql").env("PGPASSWORD", pw).args(["-X", "-At", "-h", "127.0.0.1", "-U", user, "-d", db, "-c", sql]).output().unwrap();
+    let o = pg_try(user, pw, db, sql);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     String::from_utf8_lossy(&o.stdout).trim().to_string()
 }
@@ -336,7 +366,7 @@ async fn postgres_databases_connect_to_projects() {
     pg_root(&format!("DROP ROLE IF EXISTS {other}"));
     let (s, _) = t.call("POST", "/api/databases", Some(json!({"name": format!("{tag}x"), "engine": "postgres"}))).await;
     assert_eq!(s, StatusCode::OK);
-    let o = std::process::Command::new("psql").env("PGPASSWORD", &pw).args(["-X", "-At", "-h", "127.0.0.1", "-U", &db, "-d", &other, "-c", "SELECT 1"]).output().unwrap();
+    let o = pg_try(&db, &pw, &other, "SELECT 1");
     assert!(!o.status.success(), "a role must not connect to another sa_ database");
     t.call("DELETE", &format!("/api/databases/standalone/{other}"), Some(json!({"confirm": other}))).await;
     // the name is taken in both engines
@@ -397,4 +427,171 @@ async fn postgres_databases_connect_to_projects() {
     assert_eq!(pg_root(&format!("SELECT count(*) FROM pg_database WHERE datname='{db}'")), "0");
     assert_eq!(pg_root(&format!("SELECT count(*) FROM pg_roles WHERE rolname='{db}'")), "0");
     t.call("DELETE", "/api/sites/pgapp", Some(json!({"confirm": "pgapp"}))).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mariadb_settings_need_sign_in_and_valid_values() {
+    let mut t = T::new().await;
+    // works without a server too: the page can say what is missing
+    let (s, v) = t.call("GET", "/api/databases/mariadb", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["ranges"]["max_connections"], json!({"min": 20, "max": 500}));
+    assert_eq!(v["panel_databases"], 0);
+    let good = v["recommended"].clone();
+    for (k, bad) in [
+        ("max_connections", json!(501)),
+        ("max_connections", json!(19)),
+        ("max_connections", json!("100")),
+        ("max_connections", json!("100; DROP DATABASE mysql")),
+        ("max_connections", json!(-1)),
+        ("max_connections", json!(50.5)),
+        ("buffer_pool_mb", json!(2049)),
+        ("max_allowed_packet_mb", json!(1)),
+        ("wait_timeout", json!(0)),
+        ("long_query_ms", json!(10)),
+        ("tmp_table_mb", json!(4096)),
+        ("flush_log", json!("0")),
+        ("performance_schema", json!("ON")),
+        ("bind_address", json!("0.0.0.0")),
+    ] {
+        let mut b = good.clone();
+        b[k] = bad.clone();
+        let (s, v) = t.call("POST", "/api/databases/mariadb/settings", Some(b)).await;
+        assert!(s.is_client_error(), "{k} = {bad}: {s} {v}");
+    }
+    for bad in [json!(1), json!(51), json!("10"), json!("10 ACCOUNT UNLOCK"), json!(null)] {
+        let (s, _) = t.call("POST", "/api/databases/mariadb/limit", Some(json!({"limit": bad}))).await;
+        assert!(s.is_client_error(), "{bad}");
+    }
+    assert!(!t._paths.mariadb_conf.join("90-nanopanel.cnf").exists(), "refused values write nothing");
+    t.cookie.clear();
+    for (m, p) in [("GET", ""), ("POST", "/settings"), ("POST", "/limit"), ("POST", "/restart"), ("GET", "/slow-log")] {
+        let (s, _) = t.call(m, &format!("/api/databases/mariadb{p}"), Some(if p == "/limit" { json!({"limit": 5}) } else { good.clone() })).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED, "{p}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mariadb_settings_through_the_api() {
+    if !mariadb_up() {
+        eprintln!("skipped: no MariaDB running");
+        return;
+    }
+    let t = T::new().await;
+    let db = format!("sa_set{}", std::process::id());
+    let (s, v) = t.call("POST", "/api/databases", Some(json!({"name": db.trim_start_matches("sa_"), "engine": "mysql"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, v) = t.call("GET", "/api/databases/mariadb", None).await;
+    assert_eq!((&v["running"], &v["panel_databases"]), (&json!(true), &json!(1)), "{v}");
+    let row = v["live"]["databases"].as_array().unwrap().iter().find(|d| d["name"] == db.as_str()).unwrap().clone();
+    assert_eq!(row["limit"], 10);
+
+    let mut b = v["recommended"].clone();
+    b["max_connections"] = json!(211);
+    let (s, v) = t.call("POST", "/api/databases/mariadb/settings", Some(b.clone())).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    b["max_connections"] = json!(212);
+    b["wait_timeout"] = json!(400);
+    let (s, v) = t.call("POST", "/api/databases/mariadb/settings", Some(b)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = t.call("POST", "/api/databases/mariadb/limit", Some(json!({"limit": 7}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    let (_, v) = t.call("GET", "/api/databases/mariadb", None).await;
+    assert_eq!((&v["settings"]["max_connections"], &v["live"]["max_connections"], &v["db_limit"]), (&json!(212), &json!(212), &json!(7)));
+    let (_, log) = t.call("GET", "/api/audit", None).await;
+    let log = log.to_string();
+    for want in ["211 -> 212", "300 -> 400", "10 -> 7 on 1 database(s)"] {
+        assert!(log.contains(want), "{want} in {log}");
+    }
+    let (s, _) = t.call("DELETE", &format!("/api/databases/standalone/{db}"), Some(json!({"confirm": db}))).await;
+    assert_eq!(s, StatusCode::OK);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_settings_need_sign_in_and_valid_values() {
+    let mut t = T::new().await;
+    let (s, v) = t.call("GET", "/api/databases/postgresql", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["ranges"]["max_connections"], json!({"min": 20, "max": 200}));
+    let good = v["recommended"].clone();
+    for (k, bad) in [
+        ("max_connections", json!(201)),
+        ("max_connections", json!("50")),
+        ("max_connections", json!("50'; DROP ROLE postgres; --")),
+        ("shared_buffers_mb", json!(63)),
+        ("effective_cache_mb", json!(9000)),
+        ("work_mem_mb", json!(0)),
+        ("work_mem_mb", json!(4.5)),
+        ("maintenance_mem_mb", json!(-1)),
+        ("statement_timeout_s", json!(4)),
+        ("idle_tx_timeout_s", json!(0)),
+        ("slow_query_ms", json!(99)),
+        ("listen_addresses", json!("*")),
+        ("autovacuum", json!(false)),
+    ] {
+        let mut b = good.clone();
+        b[k] = bad.clone();
+        let (s, v) = t.call("POST", "/api/databases/postgresql/settings", Some(b)).await;
+        assert!(s.is_client_error(), "{k} = {bad}: {s} {v}");
+    }
+    for bad in [json!(1), json!(51), json!("10"), json!("10 SUPERUSER")] {
+        let (s, _) = t.call("POST", "/api/databases/postgresql/limit", Some(json!({"limit": bad}))).await;
+        assert!(s.is_client_error(), "{bad}");
+    }
+    // only databases of this panel
+    for bad in ["postgres", "sa_not_mine", "sa_x' OR '1'='1", ""] {
+        let (s, v) = t.call("POST", "/api/databases/postgresql/kill", Some(json!({"db": bad, "pid": 1}))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}: {v}");
+    }
+    assert!(!t._paths.pg_conf.exists(), "refused values write nothing");
+    t.cookie.clear();
+    for (m, p) in [("GET", ""), ("POST", "/settings"), ("POST", "/limit"), ("POST", "/restart"), ("POST", "/kill"), ("GET", "/slow-log")] {
+        let b = match p {
+            "/limit" => json!({"limit": 5}),
+            "/kill" => json!({"db": "sa_x", "pid": 1}),
+            _ => good.clone(),
+        };
+        let (s, _) = t.call(m, &format!("/api/databases/postgresql{p}"), Some(b)).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED, "{p}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_settings_through_the_api() {
+    if std::env::var_os("NANOPANEL_TEST_PG").is_none() {
+        eprintln!("skipped: no NANOPANEL_TEST_PG");
+        return;
+    }
+    let t = T::new().await;
+    let c = t._paths.pg_conf.join("16/main");
+    std::fs::create_dir_all(c.join("conf.d")).unwrap();
+    std::fs::write(c.join("postgresql.conf"), "").unwrap();
+    let db = format!("sa_pgset{}", std::process::id());
+    let (s, v) = t.call("POST", "/api/databases", Some(json!({"name": db.trim_start_matches("sa_"), "engine": "postgres"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, v) = t.call("GET", "/api/databases/postgresql", None).await;
+    assert_eq!((&v["running"], &v["panel_databases"], &v["panel_names"]), (&json!(true), &json!(1), &json!([db])), "{v}");
+
+    let mut b = v["recommended"].clone();
+    b["work_mem_mb"] = json!(7);
+    let (s, v) = t.call("POST", "/api/databases/postgresql/settings", Some(b.clone())).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    b["work_mem_mb"] = json!(9);
+    b["statement_timeout_s"] = json!(40);
+    let (s, v) = t.call("POST", "/api/databases/postgresql/settings", Some(b)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = t.call("POST", "/api/databases/postgresql/limit", Some(json!({"limit": 7}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(pg_root("SHOW work_mem"), "9MB");
+    assert_eq!(pg_root(&format!("SELECT rolconnlimit FROM pg_roles WHERE rolname = '{db}'")), "7");
+    let (s, _) = t.call("POST", "/api/databases/postgresql/kill", Some(json!({"db": db, "pid": 1}))).await;
+    assert!(!s.is_success(), "a pid that is not a query of this database");
+    let (_, log) = t.call("GET", "/api/audit", None).await;
+    let log = log.to_string();
+    for want in ["7MB -> 9MB", "30s -> 40s", "10 -> 7 on 1 database(s)", "postgresql.kill"] {
+        assert!(log.contains(want), "{want} in {log}");
+    }
+    let (s, _) = t.call("DELETE", &format!("/api/databases/standalone/{db}"), Some(json!({"confirm": db}))).await;
+    assert_eq!(s, StatusCode::OK);
 }

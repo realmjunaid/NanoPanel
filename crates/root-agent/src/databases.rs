@@ -84,35 +84,13 @@ pub(crate) fn require_running(host: &dyn Host) -> R<()> {
     Ok(())
 }
 
-/// innodb_buffer_pool_size from total RAM.
-pub fn buffer_pool_mb(ram_mb: u64) -> u64 {
-    match ram_mb {
-        0..=1200 => 128,
-        1201..=2500 => 256,
-        2501..=5000 => 512,
-        _ => 1024,
-    }
-}
-
-fn ram_mb() -> u64 {
-    fs::read_to_string("/proc/meminfo")
-        .ok()
-        .and_then(|m| m.lines().find_map(|l| l.strip_prefix("MemTotal:").map(|v| v.trim().trim_end_matches("kB").trim().parse::<u64>().unwrap_or(0))))
-        .unwrap_or(0)
-        / 1024
-}
-
 pub fn install_mariadb(host: &dyn Host, paths: &Paths) -> R<String> {
     if server_status(host).running {
         return Ok("MariaDB is already installed and running.".into());
     }
     crate::pkg::update(host, paths)?;
     crate::pkg::install(host, &["mariadb-server", "mariadb-client"], "MariaDB")?;
-    let conf = format!(
-        "# Managed by NanoPanel\n[mysqld]\nbind-address = 127.0.0.1\nskip-name-resolve\ninnodb_buffer_pool_size = {}M\nmax_connections = 100\nperformance_schema = OFF\ncharacter-set-server = utf8mb4\ncollation-server = utf8mb4_unicode_ci\n",
-        buffer_pool_mb(ram_mb())
-    );
-    sites::write_atomic(&paths.mariadb_conf.join("90-nanopanel.cnf"), &conf, 0o644)?;
+    crate::mariadb::write_for_install(paths)?;
     let o = host.run(Prog::Systemctl, &["enable", "mariadb.service"]).map_err(io("systemctl"))?;
     if !o.ok {
         return Err(format!("enable mariadb failed: {}", first_line(&o.stderr)));
@@ -123,6 +101,9 @@ pub fn install_mariadb(host: &dyn Host, paths: &Paths) -> R<String> {
     }
     Ok("MariaDB is installed, listens on 127.0.0.1 only, and is tuned for this server's RAM.".into())
 }
+
+/// Before a statement with a password: it must not end up in the slow query log.
+const NO_LOG: &str = "SET SESSION slow_query_log = 0;\n";
 
 pub fn create(host: &dyn Host, paths: &Paths, site: &str, name: &str, password: &str) -> R<String> {
     check(paths, site, name)?;
@@ -135,15 +116,16 @@ pub fn create(host: &dyn Host, paths: &Paths, site: &str, name: &str, password: 
     sql(
         host,
         &format!(
-            "CREATE DATABASE {d} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;\n\
-             CREATE USER {u}@'localhost' IDENTIFIED BY {p};\n\
+            "{NO_LOG}CREATE DATABASE {d} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;\n\
+             CREATE USER {u}@'localhost' IDENTIFIED BY {p} WITH MAX_USER_CONNECTIONS {n};\n\
              GRANT ALL PRIVILEGES ON {d}.* TO {u}@'localhost';\n\
-             CREATE USER {u}@'127.0.0.1' IDENTIFIED BY {p};\n\
+             CREATE USER {u}@'127.0.0.1' IDENTIFIED BY {p} WITH MAX_USER_CONNECTIONS {n};\n\
              GRANT ALL PRIVILEGES ON {d}.* TO {u}@'127.0.0.1';\n\
              FLUSH PRIVILEGES;",
             d = ident(name),
             u = sql_str(name),
-            p = sql_str(password)
+            p = sql_str(password),
+            n = crate::mariadb::db_limit(paths)
         ),
     )
     .inspect_err(|_| {
@@ -161,14 +143,15 @@ pub fn set_password(host: &dyn Host, paths: &Paths, site: &str, name: &str, pass
     sql(
         host,
         &format!(
-            "ALTER USER {u}@'localhost' IDENTIFIED BY {p};\n\
-             CREATE USER IF NOT EXISTS {u}@'127.0.0.1' IDENTIFIED BY {p};\n\
+            "{NO_LOG}ALTER USER {u}@'localhost' IDENTIFIED BY {p};\n\
+             CREATE USER IF NOT EXISTS {u}@'127.0.0.1' IDENTIFIED BY {p} WITH MAX_USER_CONNECTIONS {n};\n\
              ALTER USER {u}@'127.0.0.1' IDENTIFIED BY {p};\n\
              GRANT ALL PRIVILEGES ON {d}.* TO {u}@'127.0.0.1';\n\
              FLUSH PRIVILEGES;",
             u = sql_str(name),
             p = sql_str(password),
-            d = ident(name)
+            d = ident(name),
+            n = crate::mariadb::db_limit(paths)
         ),
     )?;
     Ok("Password changed. Update it in your app's settings too.".into())
@@ -419,17 +402,4 @@ pub fn restore_from_backup(host: &dyn Host, site: &str, dir: &Path) -> R<usize> 
         n += 1;
     }
     Ok(n)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pool_sizes() {
-        assert_eq!(buffer_pool_mb(1000), 128);
-        assert_eq!(buffer_pool_mb(2048), 256);
-        assert_eq!(buffer_pool_mb(4096), 512);
-        assert_eq!(buffer_pool_mb(16000), 1024);
-    }
 }

@@ -111,6 +111,8 @@ const routes = [
   createRoute({ getParentRoute: () => appRoute, path: "/containers/new", component: NewContainerPage }),
   containerRoute,
   createRoute({ getParentRoute: () => appRoute, path: "/databases", component: DatabasesPage }),
+  createRoute({ getParentRoute: () => appRoute, path: "/databases/mariadb", component: lazyRouteComponent(() => import("./pages/Mariadb"), "MariadbDetailsPage") }),
+  createRoute({ getParentRoute: () => appRoute, path: "/databases/postgresql", component: lazyRouteComponent(() => import("./pages/Postgres"), "PostgresDetailsPage") }),
   createRoute({ getParentRoute: () => appRoute, path: "/monitoring", component: lazyRouteComponent(() => import("./pages/Monitoring"), "MonitoringPage") }),
   createRoute({ getParentRoute: () => appRoute, path: "/backups", component: BackupsPage }),
   createRoute({ getParentRoute: () => appRoute, path: "/server", component: ServerPage }),
