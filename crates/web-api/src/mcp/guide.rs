@@ -78,7 +78,7 @@ const PROMPTS: &[Prompt] = &[
     Prompt {
         name: "deploy_app",
         title: "Deploy an app or bot",
-        description: "Create (if needed) and deploy a Node.js, Python or bot project, then check it runs.",
+        description: "Create (if needed) and deploy a Node.js, Python, Rust (Laravel for Rust) or bot project, then check it runs.",
         args: &[("project", "Project name (new or existing).", true), ("source", "Where the code is: a GitHub owner/repo, or 'local' for files here.", false), ("domain", "Domain for a web app.", false)],
         text: "Deploy the project '{project}' on NanoPanel. Code source: {source}. Domain: {domain}.\nSteps: panel_overview; read nanopanel_guide topic 'workflows' (the section for this kind of app); create the project if it does not exist (check runtime with server_software); set env vars with set_env; deploy (git_connect + git_deploy, or deploy_zip); if the deploy fails, read the log, fix and redeploy; check app_status and app_logs; for a web app run dns_check and issue_ssl when DNS points here. Report what you did in plain words.",
     },

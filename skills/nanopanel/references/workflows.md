@@ -38,6 +38,21 @@ Same as Node.js, with these differences:
 2. In `create_project`, use `kind: "python"` and `app: { install_cmd: "pip install -r requirements.txt", start_cmd: "gunicorn -b 127.0.0.1:{port} app:app" }`. Each release gets its own virtualenv; `pip` and `python` in commands use it. FastAPI example: `uvicorn main:app --host 127.0.0.1 --port {port}`.
 3. Keep SQLite files and uploads in `data/`. That folder survives redeploys; the rest of the release folder is replaced each time.
 
+## Deploy a Rust app (Laravel for Rust)
+
+A Rust project is one compiled Linux program behind Nginx. Pick the route by where the code is:
+
+**A. The owner has a Linux build (zip).**
+1. `create_project` with `kind: "rust"`, a `domain` (or `temp_domain: true`) and `app: { start_cmd: "./laravel-store serve --port {port}", health_path: "/up", worker_cmd: "./laravel-store queue:work" }`. Use the real program name instead of `laravel-store`. `worker_cmd` and `scheduler_cmd` (for example `./laravel-store schedule:work`) are optional and each run as their own service.
+2. `set_env` for the app's settings (APP_KEY, APP_ENV, DATABASE_URL and so on). `SERVER_HOST` and `SERVER_PORT` are set by the panel and are refused. For a database use `connect_database`: it writes a `mariadb://` DATABASE_URL.
+3. `deploy_zip` (zip up to 25 MB: the program, `public/`, `resources/`, `storage/`; no `.env`, `.git`, `target/`). A bigger zip: tell the owner to upload it in the panel's Deploy tab. A Windows or macOS build is refused with a plain message.
+4. `app_status` must show the app and the worker running; `app_logs` if not.
+
+**B. Build from GitHub on the server.**
+1. `create_project` as above, but `app: { build_cmd: "cargo install --path . --root . --locked", start_cmd: "./bin/laravel-store serve --port {port}", health_path: "/up", worker_cmd: "./bin/laravel-store queue:work" }`.
+2. `git_connect`, then `git_deploy`. The first deploy installs Rust and builds for several minutes; wait with the deploy status. The repo must already contain `public/build` (no Node.js build runs on the server).
+3. The server needs about 2 GB of free memory and a C compiler; the deploy stops early with a clear message if not. Then offer route A.
+
 ## Deploy a Telegram or Discord bot
 
 1. `create_project`:

@@ -40,7 +40,7 @@ This skill lives at https://github.com/realmjunaid/NanoPanel-Skill (mirror: http
 
 ## 3. How the panel is built (what you are working with)
 
-- **Projects** (`list_projects`) are of kind `static`, `wordpress`, `laravel`, `node`, `python` or `bot` (`telegram`/`discord`, Node.js or Python).
+- **Projects** (`list_projects`) are of kind `static`, `wordpress`, `laravel`, `node`, `python`, `rust` (a compiled Linux program, for example Laravel for Rust) or `bot` (`telegram`/`discord`, Node.js or Python).
   - Names are 3-20 lowercase letters and digits, starting with a letter (`shop`, `api2`). A name cannot be changed later.
   - Each project runs as its own Linux user `np_<name>` with home `/home/np_<name>`. File tools use paths relative to that folder.
 - **Web traffic**: Nginx on ports 80/443 with free Let's Encrypt SSL.
@@ -85,6 +85,7 @@ Read the code first, then pick the kind and commands. Exact settings for each fr
 | Flask | `python` | `install_cmd: "pip install -r requirements.txt"`, `start_cmd: "gunicorn -w 2 -b 127.0.0.1:{port} app:app"` |
 | FastAPI | `python` | `start_cmd: "uvicorn main:app --host 127.0.0.1 --port {port}"` |
 | Django | `python` | `build_cmd: "bash build.sh"` (collectstatic + migrate), `start_cmd: "gunicorn -w 2 -b 127.0.0.1:{port} mysite.wsgi:application"` |
+| Laravel for Rust, Axum, Actix (compiled Linux program) | `rust` | zip of a Linux build: `start_cmd: "./laravel-store serve --port {port}"`, `health_path: "/up"`, optional `worker_cmd`/`scheduler_cmd`. Or from GitHub: `build_cmd: "cargo install --path . --root . --locked"`, `start_cmd: "./bin/laravel-store serve --port {port}"` (see stacks.md, section 7b) |
 | Telegram / Discord bot (polling) | `bot` | `start_cmd: "python bot.py"` or `"node index.js"` with `node` set |
 | Laravel (`artisan`) | `laravel` | no `app`; write `app/.env`, build Vite assets on your side |
 | WordPress | `wordpress` | no `app`; `wordpress_install` after `issue_ssl` |
@@ -103,7 +104,7 @@ Check these in the code before the first deploy; they cause most failed deploys:
 
 | Need | File | MCP |
 |---|---|---|
-| Step-by-step jobs (new app, WordPress, Laravel, AI agent, Compose, databases, backups, staging, rollback) | `references/workflows.md` | `nanopanel_guide` topic `workflows` |
+| Step-by-step jobs (new app incl. Rust, WordPress, Laravel, AI agent, Compose, databases, backups, staging, rollback) | `references/workflows.md` | `nanopanel_guide` topic `workflows` |
 | Exact settings, env vars and traps per framework; what a deploy does step by step | `references/stacks.md` | topic `stacks` |
 | Exact error messages, symptoms, causes and fixes | `references/troubleshooting.md` | topic `troubleshooting` |
 | Every tool with its arguments and key level | `references/tools.md` | topic `tools` |
