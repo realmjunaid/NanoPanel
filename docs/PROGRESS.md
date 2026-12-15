@@ -437,7 +437,7 @@ still to do.
 - Security fix found while testing: a MariaDB import ran the dump through `mariadb` as root, so a dump line like `\! command` ran as root. Imports and restores now use `--sandbox`. PostgreSQL imports run as the unprivileged `nobody` user over 127.0.0.1 with the role's own login (password in a file only `nobody` can read) and in one transaction, so a failed import changes nothing. psql has no sandbox switch: only import dumps you trust.
 - Tests: db_api `postgres_databases_connect_to_projects` (real PostgreSQL), MariaDB shell-escape test, e2e phase19.
 
-## Not released yet: MariaDB and PostgreSQL pages
+## v0.4.4 (2026-12-15): MariaDB and PostgreSQL pages
 ### MariaDB
 - The MariaDB card on the Databases and Services pages opens a page with live status and settings.
 - Status: running, version, uptime, connections now / max / most at once, slow queries, buffer pool hit rate (red under 95%, "Warming up" just after a start), total data, and size and connections per database.
