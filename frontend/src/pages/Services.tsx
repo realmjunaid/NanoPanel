@@ -1,11 +1,11 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Bot, Bug, Download, Power, ShieldCheck, Square, Trash2 } from "lucide-react";
+import { Bot, Download, Power, Square, Trash2 } from "lucide-react";
 import { api, type ClamavStatus, type DbServer, type Fail2banStatus, type NodeVersion, type PhpVersion, type RedisStatus, type ServicesResp, type ServiceState, type WebStackResp } from "../lib/api";
 import { Badge, Button, Card, ConfirmDialog, Dialog, ErrorBox, Skeleton, Toggle, useToast } from "../components/ui";
 import { PageHeader } from "../components/Layout";
-import { Logo, OlsLogo } from "../components/KindIcon";
+import { Logo, OlsLogo, ServiceImg } from "../components/KindIcon";
 import { serviceColor } from "../lib/brand";
 import type { LogoName } from "../components/logos";
 import { ClamavScanPanel } from "../components/ClamavCards";
@@ -177,12 +177,12 @@ export function ServicesPage() {
           <section className="space-y-3">
             <h2 className="text-lg font-semibold">Security</h2>
             <div className="grid gap-4 md:grid-cols-2">
-              <Row icon={<ShieldCheck className="size-6 text-ok" />} name="Fail2ban" text="Blocks IPs that keep failing SSH, panel or wp-login sign-ins." status={!f2b.data ? "unknown" : f2b.data.running ? "running" : f2b.data.installed ? "stopped" : "missing"}>
+              <Row icon={<ServiceImg service="fail2ban" className="size-6" />} name="Fail2ban" text="Blocks IPs that keep failing SSH, panel or wp-login sign-ins." status={!f2b.data ? "unknown" : f2b.data.running ? "running" : f2b.data.installed ? "stopped" : "missing"}>
                 {f2b.data && !f2b.data.installed && <Button onClick={() => ask("Set up Fail2ban?", "Installs fail2ban with jails for SSH, the panel and WordPress logins.", () => api.post("/server/fail2ban/setup"))}><Download className="size-4" /> Install</Button>}
                 {f2b.data?.installed && power("f2b", "fail2ban", "Fail2ban", !!f2b.data.running, "IPs that keep failing sign-ins are no longer blocked while it is stopped.")}
                 {f2b.data?.installed && uninstallBtn("Fail2ban", "fail2ban", "Removes fail2ban and the panel's jails. Failed sign-ins are no longer blocked.", { component: "fail2ban" })}
               </Row>
-              <Row testid="svc-clamav" icon={<Bug className="size-6" />} name="ClamAV" text="Antivirus: scans project files for malware and web shells. Signatures update by themselves (freshclam)."
+              <Row testid="svc-clamav" icon={<ServiceImg service="clamav" className="size-6" />} name="ClamAV" text="Antivirus: scans project files for malware and web shells. Signatures update by themselves (freshclam)."
                 status={!clam.data ? "unknown" : clam.data.running ? "running" : clam.data.installed ? "stopped" : "missing"}>
                 {clam.data && (
                   <div className="w-full space-y-1 text-sm text-[var(--muted)]" data-testid="clamav-info">

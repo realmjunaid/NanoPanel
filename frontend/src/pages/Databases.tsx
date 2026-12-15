@@ -173,8 +173,10 @@ export function DatabasesPage() {
   return (
     <div className="space-y-4">
       <h1 className="text-2xl font-semibold">Databases</h1>
-      <DbServerCard />
-      <PgServerCard />
+      <div className="grid items-start gap-4 md:grid-cols-2">
+        <DbServerCard />
+        <PgServerCard />
+      </div>
       <NewDatabase onCreated={changed} />
       <Card>
         <CardTitle icon={<Database className="size-4" />}>Your databases</CardTitle>

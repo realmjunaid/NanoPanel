@@ -54,8 +54,10 @@ export function containerColor(p: { kind: string; template: AgentTemplate | null
 }
 
 /** Icon tile of a container project (Compose: boxes; agents: bot). */
-export function ContainerIcon({ kind, template, className }: { kind: string; template: AgentTemplate | null; className?: string }) {
+export function ContainerIcon({ kind, template, name, className }: { kind: string; template: AgentTemplate | null; name?: string; className?: string }) {
   if (template && TEMPLATE_LOGO[template]) return <TemplateLogo id={template} className={className} />;
+  // a compose app made from a catalog template keeps no template id; its usual name is the id
+  if (kind === "compose" && name && TEMPLATE_LOGO[name]) return <TemplateLogo id={name} className={className} />;
   const Icon = kind === "agent" ? Bot : Boxes;
   return (
     <span className={cn("np-tint relative flex size-10 shrink-0 items-center justify-center rounded-[var(--r-card)]", className)} style={{ "--c": containerColor({ kind, template }) } as React.CSSProperties} data-kind={kind} data-template={template ?? undefined}>
@@ -663,7 +665,7 @@ export function ContainerList({ items }: { items: ContainerProject[] }) {
             <Link to="/containers/$name" params={{ name: p.name }} className="block">
               <Card className="transition-[border-color,transform] duration-200 hover:-translate-y-0.5 hover:border-[color-mix(in_srgb,var(--fg)_18%,var(--border))]">
                 <div className="flex items-start gap-3">
-                  <ContainerIcon kind={p.kind} template={p.template} />
+                  <ContainerIcon kind={p.kind} template={p.template} name={p.name} />
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-semibold">{p.display_name}</p>
                     <p className="truncate font-mono text-xs text-[var(--muted)]">{p.primary_domain || "no domain yet"}</p>

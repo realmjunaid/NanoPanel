@@ -6,6 +6,7 @@ import { Link } from "@tanstack/react-router";
 import { ArrowLeft, ChevronDown, FileText, Lock, RotateCw, TriangleAlert, Users } from "lucide-react";
 import { api, type NumRange, type OkMsg } from "../lib/api";
 import { PageHeader } from "./Layout";
+import { Logo } from "./KindIcon";
 import { Button, Card, CardTitle, Dialog, ErrorBox, Field, Input, Skeleton, Toggle, useToast } from "./ui";
 
 /** A whole number as typed, or NaN. */
@@ -164,7 +165,7 @@ export function DbPage<T extends PageData>({ path, queryKey, name, logo, childre
   return (
     <div className="space-y-4">
       <Link to="/databases" className="inline-flex items-center gap-1 text-sm text-[var(--muted)] hover:text-[var(--fg)]"><ArrowLeft className="size-4" aria-hidden /> Databases</Link>
-      <PageHeader title={name} subtitle="Live status and settings of the database server your shops share." action={d?.installed ? (
+      <PageHeader title={<span className="flex items-center gap-2.5"><Logo name={name === "PostgreSQL" ? "postgresql" : "mariadb"} className="size-6" />{name}</span>} subtitle="Live status and settings of the database server your shops share." action={d?.installed ? (
         <div className="flex flex-wrap gap-2">
           <Button variant="secondary" onClick={() => setLog(true)}><FileText className="size-4" /> View slow query log</Button>
           <Button variant="secondary" onClick={askRestart}><RotateCw className="size-4" /> Restart {name}</Button>

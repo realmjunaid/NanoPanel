@@ -437,7 +437,12 @@ still to do.
 - Security fix found while testing: a MariaDB import ran the dump through `mariadb` as root, so a dump line like `\! command` ran as root. Imports and restores now use `--sandbox`. PostgreSQL imports run as the unprivileged `nobody` user over 127.0.0.1 with the role's own login (password in a file only `nobody` can read) and in one transaction, so a failed import changes nothing. psql has no sandbox switch: only import dumps you trust.
 - Tests: db_api `postgres_databases_connect_to_projects` (real PostgreSQL), MariaDB shell-escape test, e2e phase19.
 
-## Unreleased (2026-12-15): Rust projects (Laravel Rust) with a queue worker
+## v0.4.6 (2026-12-15): logos, two database cards per row, Rust guide for AI agents
+- The Rust project type shows the Rust logo; Fail2ban and ClamAV show their real logos on the Services page and the Server page; the MariaDB and PostgreSQL pages show their logo in the title; compose apps made from a template (Rakazo, Manifest, nanobot, TierGates) show the template logo in the project list when the project name is the template id.
+- Databases page: the MariaDB and PostgreSQL cards sit side by side (two columns).
+- AI agent guide (skill and MCP): Rust workflow and `rust` kind.
+
+## v0.4.5 (2026-12-15): Rust projects (Laravel Rust) with a queue worker
 - New project type `rust` (New Project -> Rust tab -> "Laravel Rust" card). It works like a Node/Python app: Nginx -> 127.0.0.1:PORT, systemd with two slots (zero-downtime deploys, rollback), Environment, Files, Cron, Logs, Domains, Database, Resources, Backups, Settings. The preset starts `./laravel-store serve --port {port}` with health check `/up`.
 - Phase 1 is zip upload of a program built for Linux (plus public/, resources/, storage/). The agent checks the start program before anything runs: a Windows .exe, a macOS binary, the wrong CPU or a non-program file is refused in plain words, a missing program too; the file is made executable (zips made on Windows lose the flag). `SERVER_HOST=127.0.0.1` and `SERVER_PORT` are set by the unit and cannot be overridden in Environment. Nothing is installed on the server for Rust.
 - Queue worker: optional `worker_cmd` (preset `./laravel-store queue:work`), its own service `np-<name>-worker` with the same sandbox and limits, restarted on every deploy and rollback so it never runs old code, restarted when the environment changes, started/stopped with the app buttons, included in logs, removed with the project or when the command is emptied. A worker problem is written to the deploy log but never fails a deploy. The command may not use `{port}`. Works for Node and Python apps too (the Settings field and the API accept it).

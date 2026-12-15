@@ -1,4 +1,3 @@
-import { Cog } from "lucide-react";
 import type { BotPlatform, SiteKind } from "../lib/api";
 import { cn } from "../lib/utils";
 import { LOGOS, type LogoName } from "./logos";
@@ -31,7 +30,7 @@ export function KindIcon({ kind, platform, node, className }: { kind: SiteKind; 
   if (kind === "rust") {
     return (
       <span className={cn("np-tint relative flex size-10 shrink-0 items-center justify-center rounded-[var(--r-card)]", className)} style={{ "--c": kindColor(kind) } as React.CSSProperties} data-kind={kind}>
-        <Cog className="size-5" style={{ color: kindColor(kind) }} aria-hidden />
+        <img src="/logos/rust.webp" alt="" aria-hidden className="size-6 object-contain" />
       </span>
     );
   }
