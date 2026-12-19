@@ -182,6 +182,17 @@ fn http_health(port: u16, path: &str, start: u32) -> Health {
     Health { test: HealthTest::Exec(vec!["node".into(), "-e".into(), js]), interval_secs: 30, timeout_secs: 10, retries: 5, start_period_secs: start }
 }
 
+/// Starts Hermes' gateway and dashboard side by side in one container.
+/// The gateway never sees the dashboard sign-in password. If either process
+/// ends, the other is stopped and the container exits with an error, so
+/// Podman restarts it (`Restart=on-failure`). A stop request ends both
+/// cleanly (exit 0).
+const HERMES_LAUNCHER: &str = "env -u HERMES_DASHBOARD_BASIC_AUTH_PASSWORD hermes gateway run & GP=$!; hermes dashboard --host 0.0.0.0 --port 9119 --no-open & DP=$!; trap 'kill $GP $DP 2>/dev/null; wait; exit 0' TERM INT; wait -n $GP $DP; echo '[launcher] a Hermes process ended; stopping the container so it restarts' >&2; kill $GP $DP 2>/dev/null; wait; exit 1";
+
+/// Service names an older panel gave a Hermes project (two containers).
+/// They are stopped when the project moves to the single container.
+pub const HERMES_LEGACY_SERVICES: &[&str] = &["gateway", "dashboard"];
+
 /// Build the fixed plan of a template.
 pub fn plan(t: AgentTemplate, ctx: &AgentCtx) -> Result<Plan, ValidationError> {
     check_settings(t, ctx.settings)?;
@@ -269,27 +280,25 @@ pub fn plan(t: AgentTemplate, ctx: &AgentCtx) -> Result<Plan, ValidationError> {
             // It starts as its own user (10000) behind a small init: the image's
             // s6 supervisor would need root powers (setgroups) that the
             // hardened container does not have; Hermes supports this start.
+            //
+            // Gateway and dashboard run in ONE container: the dashboard's chat
+            // finds the gateway through its loopback port and the process
+            // lock files in /opt/data, which only works when both share one
+            // network and process namespace (two containers gave "Gateway
+            // restarting or unavailable"). A small launcher stands in for s6.
             let base = Service { user: Some("10000:10000".into()), init: true, ..base };
             let mut e = env(&[("HERMES_HOME", "/opt/data"), ("HOME", "/opt/data"), ("TERMINAL_ENV", "local"), ("TZ", tz)]);
             e.extend(secret_env);
-            let login = login_password_env(t).unwrap_or_default();
-            let gateway = Service {
-                name: "gateway".into(),
-                command: Some(vec!["gateway".into(), "run".into()]),
-                env: e.iter().filter(|(k, _)| k != login).cloned().collect(),
-                mounts: vec![mount("hermes", "/opt/data")],
-                ..base.clone()
-            };
-            let dashboard = Service {
-                name: "dashboard".into(),
-                command: Some(["dashboard", "--host", "0.0.0.0", "--port", "9119", "--no-open"].map(String::from).to_vec()),
-                // its own sign-in (user admin) behind the Nginx password
-                env: e.into_iter().chain([("HERMES_DASHBOARD_BASIC_AUTH_USERNAME".to_string(), "admin".to_string())]).collect(),
+            // its own sign-in (user admin) behind the Nginx password
+            e.push(("HERMES_DASHBOARD_BASIC_AUTH_USERNAME".to_string(), "admin".to_string()));
+            vec![Service {
+                name: "hermes".into(),
+                command: Some(["bash", "-c", HERMES_LAUNCHER].map(String::from).to_vec()),
+                env: e,
                 ports: port(9119),
                 mounts: vec![mount("hermes", "/opt/data")],
                 ..base
-            };
-            vec![gateway, dashboard]
+            }]
         }
     };
     Ok(Plan { services, hardened: Some(image_user(t)) })
@@ -350,18 +359,37 @@ mod tests {
     }
 
     #[test]
-    fn hermes_dashboard_has_its_own_sign_in_and_only_it_sees_the_password() {
+    fn hermes_dashboard_has_its_own_sign_in_and_the_gateway_never_gets_the_password() {
         let sec = vec![kv("HERMES_DASHBOARD_BASIC_AUTH_SECRET", "k"), kv("HERMES_DASHBOARD_BASIC_AUTH_PASSWORD", "a long enough pw")];
         check_secrets(AgentTemplate::Hermes, &sec).unwrap();
         let p = plan(AgentTemplate::Hermes, &ctx(&sec, &[])).unwrap();
-        let gw = p.services.iter().find(|s| s.name == "gateway").unwrap();
-        let db = p.services.iter().find(|s| s.name == "dashboard").unwrap();
-        assert!(!gw.env.iter().any(|(k, _)| k == "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD"));
-        assert!(db.env.contains(&kv("HERMES_DASHBOARD_BASIC_AUTH_PASSWORD", "a long enough pw")));
-        assert!(db.env.contains(&kv("HERMES_DASHBOARD_BASIC_AUTH_USERNAME", "admin")));
+        let h = &p.services[0];
+        assert!(h.env.contains(&kv("HERMES_DASHBOARD_BASIC_AUTH_PASSWORD", "a long enough pw")));
+        assert!(h.env.contains(&kv("HERMES_DASHBOARD_BASIC_AUTH_USERNAME", "admin")));
+        // the launcher takes the password away from the gateway process
+        assert!(HERMES_LAUNCHER.starts_with("env -u HERMES_DASHBOARD_BASIC_AUTH_PASSWORD hermes gateway run"));
         // never listed as a secret the owner fills in
         assert!(!secrets(AgentTemplate::Hermes).iter().any(|d| d.name == "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD"));
-        assert!(gw.user.as_deref() == Some("10000:10000") && gw.init);
+        assert!(h.user.as_deref() == Some("10000:10000") && h.init);
+    }
+
+    #[test]
+    fn hermes_gateway_and_dashboard_share_one_container() {
+        // two containers broke the dashboard chat: it finds the gateway through
+        // its loopback port and lock files, which need one network and process namespace
+        let sec = vec![kv("HERMES_DASHBOARD_BASIC_AUTH_SECRET", "k")];
+        let p = plan(AgentTemplate::Hermes, &ctx(&sec, &[])).unwrap();
+        assert_eq!(p.service_names(), vec!["hermes"]);
+        let s = &p.services[0];
+        assert_eq!(s.ports.len(), 1);
+        assert_eq!(s.ports[0].container, 9119);
+        let cmd = s.command.as_ref().unwrap();
+        assert_eq!(&cmd[..2], ["bash", "-c"]);
+        for part in ["hermes gateway run", "hermes dashboard --host 0.0.0.0 --port 9119 --no-open", "wait -n", "exit 1", "exit 0"] {
+            assert!(cmd[2].contains(part), "{part}");
+        }
+        // no old service name may be reused by the new plan
+        assert!(HERMES_LEGACY_SERVICES.iter().all(|n| p.service_names().iter().all(|s| s != n)));
     }
 
     #[test]

@@ -244,11 +244,12 @@ pub fn to_compose(plan: &Plan) -> String {
         let mut m = Mapping::new();
         m.insert(s("image"), s(&sv.image));
         m.insert(s("restart"), s(match sv.restart { Restart::No => "no", Restart::Always => "always", Restart::OnFailure => "on-failure" }));
+        // a literal $ (shell variables in a launcher) is written $$ so compose does not substitute it
         if let Some(c) = &sv.command {
-            m.insert(s("command"), list(c.iter().cloned()));
+            m.insert(s("command"), list(c.iter().map(|w| w.replace('$', "$$"))));
         }
         if let Some(c) = &sv.entrypoint {
-            m.insert(s("entrypoint"), list(c.iter().cloned()));
+            m.insert(s("entrypoint"), list(c.iter().map(|w| w.replace('$', "$$"))));
         }
         let user = sv.user.clone().or(plan.hardened.map(|h| format!("{}:{}", h.uid, h.gid)));
         if let Some(u) = user {
@@ -468,9 +469,11 @@ mod tests {
         let (yml, env) = agent_compose(AgentTemplate::Hermes, "", 18201);
         assert!(yml.contains("HERMES_DASHBOARD_BASIC_AUTH_PASSWORD: ${HERMES_DASHBOARD_BASIC_AUTH_PASSWORD}"), "{yml}");
         assert!(env.contains("HERMES_DASHBOARD_BASIC_AUTH_PASSWORD=RANDOM"));
-        // the gateway (no port) never gets the dashboard password
+        // one container; its launcher (with $GP, $! and quotes) survives the compose round trip unchanged
         let plan = compose::parse_for(&yml, &env_for(&env), &compose::panel_vars("", false)).unwrap();
-        let gw = plan.services.iter().find(|s| s.name == "gateway").unwrap();
-        assert!(!gw.env.iter().any(|(k, _)| k == "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD"));
+        assert_eq!(plan.service_names(), vec!["hermes"]);
+        let secrets = [("HERMES_DASHBOARD_BASIC_AUTH_SECRET".to_string(), "k".to_string())];
+        let direct = agents::plan(AgentTemplate::Hermes, &agents::AgentCtx { domain: "x", https: false, port: 18201, settings: &[], secrets: &secrets }).unwrap();
+        assert_eq!(plan.services[0].command, direct.services[0].command);
     }
 }

@@ -414,7 +414,9 @@ pub async fn create(State(st): State<AppState>, user: AuthUser, Json(req): Json<
     }
     let folder_id = crate::routes::folders::resolve(&st, req.folder.as_deref()).await?;
     let domain = if req.temp_domain { crate::routes::sites::temp_domain(&st, &name).await? } else { req.domain.trim().to_lowercase() };
-    let limits = ResourceLimits::preset(req.preset.unwrap_or(Preset::Medium));
+    // AI agents (the panel's form already picks Large) need about 2 GB: Hermes runs its gateway and dashboard in one container
+    let default_preset = if matches!(req.mode, ModeReq::Agent) { Preset::Large } else { Preset::Medium };
+    let limits = ResourceLimits::preset(req.preset.unwrap_or(default_preset));
     container::check_limits(&limits)?;
     let (mode, compose_text, env_text, secrets, port) = match req.mode {
         ModeReq::Compose => {

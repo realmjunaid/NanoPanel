@@ -184,7 +184,15 @@ fn render_and_write(host: &dyn Host, paths: &Paths, spec: &SiteSpec, plan: &Plan
     containers::write_env_and_dirs(host, paths, &spec.name, &r)?;
     let exec = HostExec { host, paths };
     let units: Vec<UnitFile> = r.units.into_iter().map(|(name, content)| UnitFile { name, content }).collect();
-    containers::runtime(&exec).create(user, &units)
+    let rt = containers::runtime(&exec);
+    // A Hermes project made by an older panel ran gateway and dashboard as two
+    // containers. They share the data folder with the single container that
+    // replaces them, so stop them before their units are removed.
+    if matches!(&c.mode, ContainerMode::Agent { template: container::AgentTemplate::Hermes, .. }) {
+        let old: Vec<String> = agents::HERMES_LEGACY_SERVICES.iter().map(|s| s.to_string()).collect();
+        let _ = rt.stop(user, &old);
+    }
+    rt.create(user, &units)
 }
 
 /// Create or update a container project. Nothing is started here: the
