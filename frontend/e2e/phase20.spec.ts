@@ -172,6 +172,14 @@ test("Containers: sidebar page, a template shown as editable compose, the domain
   await expect(yml).toHaveValue(/faisalahammad\/tiergates:latest/);
   await page.getByTestId("pick-tpl-uptime-kuma").click();
   await expect(yml).toHaveValue(/louislam\/uptime-kuma:2/);
+  // Nod: built from the pinned release, with its own PostgreSQL
+  await expect(page.getByTestId("pick-tpl-nod").locator("img")).toHaveAttribute("src", "/logos/nod.png");
+  await page.getByTestId("pick-tpl-nod").click();
+  await expect(yml).toHaveValue(/refs\/tags\/nod-v0\.11\.1/);
+  await expect(yml).toHaveValue(/postgres:17-alpine/);
+  await expect(page.getByRole("textbox", { name: ".env" })).toHaveValue(/NOD_POSTGRES_PASSWORD=\S+[\s\S]*NOD_AUTH_TOKEN=\S+[\s\S]*NOD_VAULT_KEY=/);
+  await page.getByTestId("pick-tpl-uptime-kuma").click();
+  await expect(yml).toHaveValue(/louislam\/uptime-kuma:2/);
   await expect(page.getByTestId("pick-tpl-gitea").locator("[data-logo=gitea] svg")).toBeVisible();
   await expect(page.getByTestId("pick-hermes").locator("img")).toHaveAttribute("src", "/logos/hermes.svg");
   await expect(page.getByTestId("pick-tpl-rakazo").locator("img")).toHaveAttribute("src", "/logos/rakazo.webp");

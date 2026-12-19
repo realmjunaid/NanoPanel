@@ -86,6 +86,103 @@ pub const COMPOSE_TEMPLATES: &[ComposeTemplate] = &[
         compose: "# TierGates, from its official docker-compose file (github.com/faisalahammad/tiergates).\n# The gateway and its PostgreSQL run as their own user (1000), read-only,\n# with every capability dropped. Sign-in and the setup page (first admin)\n# follow the project's domain (BETTER_AUTH_URL).\nservices:\n  postgres:\n    image: docker.io/library/postgres:16-alpine\n    restart: always\n    user: \"1000:1000\"\n    read_only: true\n    cap_drop: [ALL]\n    tmpfs: [/tmp, /var/run/postgresql]\n    environment:\n      POSTGRES_USER: manifest\n      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}\n      POSTGRES_DB: manifest\n    volumes:\n      - ./pgdata:/var/lib/postgresql/data\n    healthcheck:\n      test: [\"CMD\", \"pg_isready\", \"-U\", \"manifest\", \"-h\", \"127.0.0.1\"]\n      interval: 5s\n      timeout: 3s\n      retries: 10\n  manifest:\n    image: ghcr.io/faisalahammad/tiergates:latest\n    restart: always\n    user: \"1000:1000\"\n    read_only: true\n    cap_drop: [ALL]\n    tmpfs: [/tmp]\n    environment:\n      PORT: \"2099\"\n      DATABASE_URL: postgresql://manifest:${POSTGRES_PASSWORD}@postgres:5432/manifest\n      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET}\n      MANIFEST_ENCRYPTION_KEY: ${MANIFEST_ENCRYPTION_KEY}\n      BETTER_AUTH_URL: ${NP_URL}\n      NODE_ENV: production\n      MANIFEST_MODE: selfhosted\n      SEED_DATA: \"false\"\n      RUN_MIGRATIONS_ON_BOOT: \"true\"\n      REQUEST_RECORDING_STORAGE: filesystem\n      REQUEST_RECORDING_FILESYSTEM_PATH: /data/request-recordings\n      REQUEST_RECORDING_RETENTION_DAYS: ${REQUEST_RECORDING_RETENTION_DAYS}\n      MANIFEST_TELEMETRY_DISABLED: \"1\"\n      AUTOFIX_GLOBAL_ENABLED: \"false\"\n    ports:\n      - \"127.0.0.1:{{PORT}}:2099\"\n    volumes:\n      - ./recordings:/data/request-recordings\n    depends_on:\n      postgres:\n        condition: service_healthy\n    healthcheck:\n      test: [\"CMD\", \"node\", \"-e\", \"fetch('http://127.0.0.1:2099/api/v1/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\"]\n      interval: 30s\n      timeout: 5s\n      retries: 3\n      start_period: 90s\n",
         env: "# made by the panel: database password, sign-in key and the key that\n# encrypts the provider keys you add (keep these as they are)\nPOSTGRES_PASSWORD=RANDOM\nBETTER_AUTH_SECRET=RANDOM\nMANIFEST_ENCRYPTION_KEY=RANDOM\n# days to keep request logs (empty: the app's default)\nREQUEST_RECORDING_RETENTION_DAYS=\n",
     },
+    // Nod (github.com/n8n-io/nod): n8n's open-source personal AI agent. Its
+    // official stack also runs browser and workspace containers through a
+    // Docker socket; the panel's sandbox forbids that, so this template runs
+    // the Nod server and PostgreSQL only. Nod has no SQLite mode: it needs
+    // PostgreSQL, here its own container (no separate database to create).
+    // The server is fetched at the pinned release tag and built on first
+    // start (uid 1000, read-only).
+    ComposeTemplate {
+        id: "nod",
+        label: "Nod",
+        description: "n8n's open-source personal AI agent. Needs PostgreSQL; its own database container is included. Server built from source on first start (2 GB RAM suggested); browser/workspace computers need Docker and are not included.",
+        compose: concat!(
+            "# Nod (github.com/n8n-io/nod), n8n's open-source personal AI agent.\n",
+            "# Nod uses PostgreSQL (no SQLite); its own PostgreSQL container is\n",
+            "# included. Its official stack also runs browser and workspace\n",
+            "# containers through a Docker socket; NanoPanel does not allow that,\n",
+            "# so this template runs the Nod server and PostgreSQL only. The server\n",
+            "# is downloaded at the pinned release tag and built on first start\n",
+            "# (several minutes; Large limits, 2 GB RAM, suggested). Later starts\n",
+            "# reuse the built copy in ./app. Set the domain before opening it.\n",
+            "services:\n",
+            "  postgres:\n",
+            "    image: docker.io/library/postgres:17-alpine\n",
+            "    restart: always\n",
+            "    user: \"1000:1000\"\n",
+            "    read_only: true\n",
+            "    cap_drop: [ALL]\n",
+            "    tmpfs: [/tmp, /var/run/postgresql]\n",
+            "    environment:\n",
+            "      POSTGRES_USER: nod\n",
+            "      POSTGRES_PASSWORD: ${NOD_POSTGRES_PASSWORD}\n",
+            "      POSTGRES_DB: nod\n",
+            "    volumes:\n",
+            "      - ./pgdata:/var/lib/postgresql/data\n",
+            "    healthcheck:\n",
+            "      test: [\"CMD\", \"pg_isready\", \"-U\", \"nod\", \"-d\", \"nod\", \"-h\", \"127.0.0.1\"]\n",
+            "      interval: 5s\n",
+            "      timeout: 3s\n",
+            "      retries: 10\n",
+            "  nod:\n",
+            "    image: docker.io/library/node:24.21.0-bookworm\n",
+            "    restart: always\n",
+            "    init: true\n",
+            "    user: \"1000:1000\"\n",
+            "    read_only: true\n",
+            "    cap_drop: [ALL]\n",
+            "    tmpfs: [/tmp]\n",
+            "    working_dir: /srv\n",
+            "    environment:\n",
+            "      HOME: /home/node\n",
+            "      TMPDIR: /var/tmp\n",
+            "      PATH: /home/node/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n",
+            "      NPM_CONFIG_CACHE: /home/node/.npm\n",
+            "      NODE_ENV: production\n",
+            "      NOD_ENVIRONMENT: production\n",
+            "      NOD_HOST: 0.0.0.0\n",
+            "      PORT: \"4310\"\n",
+            "      NOD_DATA_ROOT: /var/lib/nod\n",
+            "      NOD_PUBLIC_URL: https://${NP_DOMAIN}\n",
+            "      NOD_AUTH_TOKEN: ${NOD_AUTH_TOKEN}\n",
+            "      NOD_VAULT_KEY: ${NOD_VAULT_KEY}\n",
+            "      DATABASE_URL: postgresql://nod:${NOD_POSTGRES_PASSWORD}@postgres:5432/nod\n",
+            "      NOD_ANALYTICS_ENABLED: \"false\"\n",
+            "      OPENAI_API_KEY: ${OPENAI_API_KEY}\n",
+            "      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}\n",
+            "      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY}\n",
+            "    ports:\n",
+            "      - \"127.0.0.1:{{PORT}}:4310\"\n",
+            "    volumes:\n",
+            "      - ./app:/srv\n",
+            "      - ./data:/var/lib/nod\n",
+            "      - ./home:/home/node\n",
+            "      - ./tmp:/var/tmp\n",
+            "    depends_on:\n",
+            "      postgres:\n",
+            "        condition: service_healthy\n",
+            "    healthcheck:\n",
+            "      test: [\"CMD\", \"node\", \"/srv/deployment/self-host/healthcheck.mjs\"]\n",
+            "      interval: 15s\n",
+            "      timeout: 6s\n",
+            "      retries: 20\n",
+            "      start_period: 1200s\n",
+            "    command: [\"sh\", \"-c\", \"set -eu; if [ ! -f /srv/package.json ]; then curl -fsSL -o /var/tmp/nod.tar.gz https://codeload.github.com/n8n-io/nod/tar.gz/refs/tags/nod-v0.11.1; tar -xzf /var/tmp/nod.tar.gz -C /srv --strip-components=1; rm -f /var/tmp/nod.tar.gz; fi; if [ ! -x /home/node/.local/bin/pnpm ]; then npm install --global --prefix /home/node/.local pnpm@10.34.5; fi; cd /srv; if [ ! -f node_modules/.modules.yaml ]; then NODE_ENV=development pnpm install --frozen-lockfile; fi; if [ ! -f dist/web/index.html ]; then pnpm exec vite build; fi; exec node --import tsx src/server/index.ts\"]\n",
+        ),
+        env: concat!(
+            "# made by the panel: database password and Nod's sign-in token (use the\n",
+            "# token on Nod's login screen; keep both as they are)\n",
+            "NOD_POSTGRES_PASSWORD=RANDOM\n",
+            "NOD_AUTH_TOKEN=RANDOM\n",
+            "# leave empty: Nod makes and keeps its Vault key in ./data/vault\n",
+            "NOD_VAULT_KEY=\n",
+            "# optional model keys, or add models in Nod after signing in\n",
+            "OPENAI_API_KEY=\n",
+            "ANTHROPIC_API_KEY=\n",
+            "OPENROUTER_API_KEY=\n",
+        ),
+    },
 ];
 
 pub fn compose_template(id: &str) -> Option<&'static ComposeTemplate> {
@@ -278,6 +375,48 @@ mod tests {
         }
         let n = compose_template("nanobot").unwrap();
         assert!(n.compose.contains("nanobot-ai@latest") && n.env.contains("NANOBOT_WEB_PASSWORD=RANDOM"));
+    }
+
+    #[test]
+    fn nod_runs_its_own_postgres_and_builds_from_the_pinned_tag() {
+        let t = compose_template("nod").unwrap();
+        assert!(t.description.contains("PostgreSQL"), "{}", t.description);
+        let yml = t.compose.replace("{{PORT}}", "18130");
+        let plan = compose::parse_for(&yml, &env_for(t.env), &compose::panel_vars("nod.example.com", true)).unwrap();
+        let names: Vec<&str> = plan.services.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["postgres", "nod"]);
+        let svc = |n: &str| plan.services.iter().find(|s| s.name == n).unwrap();
+        let pg = svc("postgres");
+        let app = svc("nod");
+        assert_eq!(pg.image, "docker.io/library/postgres:17-alpine");
+        assert!(pg.depends_on.is_empty());
+        assert_eq!(app.depends_on, vec!["postgres".to_string()]);
+        for (id, s) in [("postgres", pg), ("nod", app)] {
+            assert_eq!(s.user.as_deref(), Some("1000:1000"), "{id}");
+            assert!(s.read_only && s.cap_drop == ["ALL"] && s.health.is_some(), "{id}");
+        }
+        // one published port; PostgreSQL talks to Nod only on the private network
+        assert_eq!(plan.host_ports(), vec![18130]);
+        assert!(pg.ports.is_empty());
+        // Nod's own PostgreSQL container, no separate database to create
+        for (k, v) in [
+            ("NOD_PUBLIC_URL", "https://nod.example.com"),
+            ("DATABASE_URL", "postgresql://nod:0123456789abcdef0123456789abcdef@postgres:5432/nod"),
+            ("NOD_AUTH_TOKEN", "0123456789abcdef0123456789abcdef"),
+            ("NOD_VAULT_KEY", ""),
+        ] {
+            assert!(app.env.contains(&(k.into(), v.into())), "{k}: {:?}", app.env);
+        }
+        assert!(pg.env.contains(&("POSTGRES_PASSWORD".into(), "0123456789abcdef0123456789abcdef".into())));
+        // pinned release; no Docker socket, root user or added capabilities
+        assert!(t.compose.contains("refs/tags/nod-v0.11.1"), "pinned release tag");
+        for bad in ["docker.sock", "privileged", "cap_add", "network_mode"] {
+            assert!(!t.compose.contains(bad), "{bad}");
+        }
+        // secrets are generated by the panel; the Vault key is left to Nod
+        assert!(t.env.contains("NOD_POSTGRES_PASSWORD=RANDOM") && t.env.contains("NOD_AUTH_TOKEN=RANDOM"));
+        assert!(t.env.contains("NOD_VAULT_KEY=\n"), "empty: Nod makes its own key in ./data/vault");
+        assert!(!t.compose.contains("RANDOM"));
     }
 
     #[test]

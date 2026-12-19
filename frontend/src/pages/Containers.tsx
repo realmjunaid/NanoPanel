@@ -35,6 +35,7 @@ const TEMPLATE_LOGO: Record<string, { mark: LogoName } | { src: string; color: s
   nanobot: { src: "/logos/nanobot.svg", color: "#0EA5E9" },
   manifest: { src: "/logos/manifest.webp", color: "#2430F0" },
   tiergates: { src: "/logos/tiergates.svg", color: "#2BE1B7" },
+  nod: { src: "/logos/nod.png", color: "#FF91AC" },
 };
 
 /** The logo of a template (compose app or AI agent) on a tinted tile. */
