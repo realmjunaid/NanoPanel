@@ -106,6 +106,7 @@ export function AppOverview({ site, onDeploy }: { site: Site; onDeploy: () => vo
 const STEPS = ["Unpack", "Runtime", "Install", "Build", "Start", "Health check", "Switch traffic"];
 /** Laravel: composer, a database backup and migrations, then the folder swap. */
 const LARAVEL_STEPS = ["Unpack", "Runtime", "Install", "Backup", "Migrate", "Switch", "Optimize"];
+const STATIC_STEPS = ["Unpack", "Check", "Switch"];
 
 function stepStates(p: DeployProgress | undefined, site: Site) {
   const app = site.app;
@@ -114,7 +115,7 @@ function stepStates(p: DeployProgress | undefined, site: Site) {
   if (app && !app.build_cmd) skip.add("Build");
   const seen = (p?.log ?? "").split("\n").filter((l) => l.startsWith("==> ")).map((l) => l.slice(4));
   const reached = (s: string) => seen.some((x) => x.startsWith(s));
-  const steps = (app ? STEPS : LARAVEL_STEPS).filter((s) => !skip.has(s));
+  const steps = (app ? STEPS : site.kind === "static" ? STATIC_STEPS : LARAVEL_STEPS).filter((s) => !skip.has(s));
   const lastIdx = Math.max(-1, ...steps.map((s, i) => (reached(s) ? i : -1)));
   return steps.map((s, i) => {
     let st: "done" | "run" | "fail" | "todo" = "todo";
@@ -192,7 +193,13 @@ export function Deploy({ site }: { site: Site }) {
       <GithubDeploy site={site} running={!!running} onStarted={(r) => { setCurrent(r.id); refresh(); }} />
       <Card>
         <CardTitle icon={<Upload className="size-4" />}>Upload and deploy</CardTitle>
-        {site.kind === "laravel" ? (
+        {site.kind === "static" ? (
+          <p className="mb-4 text-sm text-[var(--muted)]" data-testid="static-deploy-help">
+            Upload your site as a .zip (max 500 MB). It needs an index.html at the top, or in a dist/, build/, public/, docs/, _site/ or out/ folder.
+            The panel unpacks it next to the live site, then switches to it. If anything fails, the live site stays as it is.
+            Files you changed by hand in the Files tab are replaced, but the old version is kept: press Restore to bring it back.
+          </p>
+        ) : site.kind === "laravel" ? (
           <p className="mb-4 text-sm text-[var(--muted)]" data-testid="laravel-deploy-help">
             Upload your Laravel project as a .zip (max 500 MB, vendor/ and node_modules/ not needed). The panel unpacks it next to the live site, keeps your
             .env and storage/ (uploads), runs composer install, backs up the database, runs migrations, then switches to the new code.
@@ -253,6 +260,8 @@ export function Deploy({ site }: { site: Site }) {
       <ConfirmDialog open={!!rollingTo} onClose={() => setRollingTo(null)} title="Restore release"
         text={site.kind === "laravel"
           ? `Put the code of release ${rollingTo?.id ?? ""} live again. .env and storage/ stay as they are now; the database is not rolled back.`
+          : site.kind === "static"
+          ? `Put the files of release ${rollingTo?.id ?? ""} live again. The files that are live now are kept as a release, so you can switch back.`
           : `Start release ${rollingTo?.id ?? ""} and switch ${site.kind === "bot" ? "the bot" : "traffic"} to it. Environment variables stay as they are now.`}
         word={site.name} action="Restore" onConfirm={() => rollingTo && rollback.mutate(rollingTo)} loading={rollback.isPending} error={rollback.error} />
       <ConfirmDialog open={!!deleting} onClose={() => setDeleting(null)} title="Delete release"

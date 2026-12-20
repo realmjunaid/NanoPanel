@@ -209,10 +209,12 @@ async fn bots_have_no_domains() {
     assert_eq!(s, StatusCode::BAD_REQUEST);
     let (s, _) = t.call("GET", "/api/sites/tgbot/env", None).await;
     assert_eq!(s, StatusCode::OK);
-    // a static site is not an app
+    // a static site is not an app (it has deploys and releases, but no process)
     t.call("POST", "/api/sites", Some(json!({"name": "blog", "kind": "static", "domain": "blog.example.com"}))).await;
-    let (s, _) = t.call("GET", "/api/sites/blog/releases", None).await;
+    let (s, _) = t.call("GET", "/api/sites/blog/app", None).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = t.call("GET", "/api/sites/blog/releases", None).await;
+    assert_eq!(s, StatusCode::OK);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -482,14 +484,63 @@ async fn laravel_github_and_zip_deploys() {
     let (s, v) = t.call("POST", &format!("/api/sites/lara/releases/{old}/rollback"), None).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(std::fs::read_to_string(app.join("public/index.php")).unwrap(), "manual upload");
+}
 
-    // static sites have no deploys
+#[tokio::test(flavor = "multi_thread")]
+async fn static_github_and_zip_deploys() {
+    let gh = fake_github(zip(&[
+        ("octocat-app-2222222/package.json", "{}"),
+        ("octocat-app-2222222/dist/index.html", "from github"),
+        ("octocat-app-2222222/dist/app.css", "body{}"),
+    ]))
+    .await;
+    let t = T::build_with(|_| {}, Some(gh), true).await;
     let (s, v) = t.call("POST", "/api/sites", Some(json!({"name": "flat", "kind": "static", "domain": "flat.example.com"}))).await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    let (s, _) = t.call("PUT", "/api/sites/flat/git", Some(json!({"repo": "octocat/app", "branch": "main"}))).await;
-    assert_eq!(s, StatusCode::BAD_REQUEST);
-    let (s, _) = t.call("GET", "/api/sites/flat/releases", None).await;
-    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let public = t.paths.home_root.join("np_flat/public");
+    std::fs::write(public.join("index.html"), "manual upload").unwrap();
+
+    // GitHub: choose a repository, deploy the newest commit
+    let (s, v) = t.call("PUT", "/api/settings/github", Some(json!({"token": "github_pat_TESTTOKEN0123456789"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = t.call("PUT", "/api/sites/flat/git", Some(json!({"repo": "octocat/app", "branch": "main"}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = t.call("POST", "/api/sites/flat/git/deploy", Some(json!({}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    let t0 = Instant::now();
+    let v = loop {
+        let (_, v) = t.call("GET", &format!("/api/sites/flat/deploys/{id}"), None).await;
+        if v["release"]["state"] != "running" {
+            break v;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(60));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    assert_eq!(v["release"]["state"], "ok", "{}", v["log"]);
+    assert_eq!(v["release"]["commit"]["sha"], "2222222222222222222222222222222222222222");
+    assert_eq!(std::fs::read_to_string(public.join("index.html")).unwrap(), "from github");
+    assert!(!public.join("package.json").exists(), "only the dist/ folder is published");
+    let (_, v) = t.call("GET", "/api/sites/flat/git", None).await;
+    assert_eq!(v["deployed_sha"], "2222222222222222222222222222222222222222");
+    let (_, v) = t.call("GET", "/api/sites/flat/releases", None).await;
+    assert_eq!(v.as_array().unwrap().len(), 2, "the page from before the first deploy is kept: {v}");
+    let old = v.as_array().unwrap().iter().find(|r| r["live"] == false).unwrap()["id"].as_str().unwrap().to_string();
+
+    // a zip upload goes through the same steps; a zip without an index.html fails safely
+    let v = t.deploy("flat", zip(&[("site/index.html", "from a zip")])).await;
+    assert_eq!(v["release"]["state"], "ok", "{}", v["log"]);
+    assert_eq!(std::fs::read_to_string(public.join("index.html")).unwrap(), "from a zip");
+    let v = t.deploy("flat", zip(&[("site/readme.txt", "nope")])).await;
+    assert_eq!(v["release"]["state"], "failed", "{}", v["log"]);
+    assert_eq!(std::fs::read_to_string(public.join("index.html")).unwrap(), "from a zip");
+
+    // restore the page from before the first deploy
+    let (s, v) = t.call("POST", &format!("/api/sites/flat/releases/{old}/rollback"), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(std::fs::read_to_string(public.join("index.html")).unwrap(), "manual upload");
+    let (_, v) = t.call("GET", "/api/audit", None).await;
+    assert!(v.to_string().contains("app.deploy") && v.to_string().contains("app.rollback"));
 }
 
 /// A throwaway RSA key (PKCS#1 PEM) and its public half (DER), made with openssl.

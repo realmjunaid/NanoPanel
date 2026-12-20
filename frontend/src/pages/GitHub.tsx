@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { FolderGit2 as Github, GitBranch, Rocket } from "lucide-react";
 import { api, type ReleaseInfo, type Site } from "../lib/api";
+import { SettingsHead } from "../components/SettingsCard";
 import { Badge, Button, Card, CardTitle, ErrorBox, Field, Input, Select, Skeleton, useToast } from "../components/ui";
 
 interface GithubView { connected: boolean; login: string | null; method: "app" | "token" | null; app: { slug: string; installed: boolean } | null }
@@ -77,7 +78,8 @@ export function GithubSettings() {
   const err = connect.error || install.error || save.error || remove.error;
   return (
     <Card>
-      <CardTitle icon={<Github className="size-4" />} action={d?.connected ? <Badge tone="green">{d.login}</Badge> : d?.app ? <Badge tone="amber">Not installed yet</Badge> : <Badge>Not connected</Badge>}>GitHub</CardTitle>
+      <SettingsHead icon={<Github />} title="GitHub" text="Deploy projects from your repositories. Read-only, and only when you press Deploy."
+        status={d ? (d.connected ? <Badge tone="green">{d.login}</Badge> : d.app ? <Badge tone="amber">Not installed yet</Badge> : <Badge>Not connected</Badge>) : null} />
       {q.error ? <ErrorBox error={q.error} /> : !d ? <Skeleton className="h-24" /> : (
         <div className="space-y-4">
           {d.method === "app" && d.app ? (

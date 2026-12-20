@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Clock, Cpu, HardDrive, MemoryStick, ShieldAlert, Activity, Server } from "lucide-react";
-import { api, type Me, type ServerStats, type ServicesResp, type ServiceState, type TrafficOverview } from "../lib/api";
+import { Clock, Cpu, HardDrive, MemoryStick, ShieldAlert, Activity, Server, ArrowUpCircle } from "lucide-react";
+import { api, type Me, type ServerStats, type ServicesResp, type ServiceState, type TrafficOverview, type UpdateView } from "../lib/api";
 import { Card, CardTitle, Dot, ErrorBox, Meter, Skeleton } from "../components/ui";
 import { PageHeader } from "../components/Layout";
 import { Logo, OlsLogo, ServiceImg, hasServiceImg, serviceLogo } from "../components/KindIcon";
@@ -34,6 +34,9 @@ export function HomePage({ me }: { me: Me }) {
   const stats = useQuery({ queryKey: ["stats"], queryFn: () => api.get<ServerStats>("/server/stats"), refetchInterval: 5000 });
   const services = useQuery({ queryKey: ["services"], queryFn: () => api.get<ServicesResp>("/server/services"), refetchInterval: 15000 });
   const traffic = useQuery({ queryKey: ["traffic"], queryFn: () => api.get<TrafficOverview>("/traffic"), refetchInterval: 60000 });
+  // the panel itself looks for a new release every 6 hours; this only reads the result
+  const update = useQuery({ queryKey: ["update"], queryFn: () => api.get<UpdateView>("/update"), refetchInterval: 10 * 60_000 });
+  const newer = update.data?.available;
   const tr = traffic.data;
   const used = tr ? tr.rx + tr.tx : 0;
   const resets = tr ? new Date(tr.period_end * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", timeZone: "UTC" }) : "";
@@ -118,7 +121,18 @@ export function HomePage({ me }: { me: Me }) {
             <dl className="divide-y divide-[var(--border)] text-sm">
               <div className="flex justify-between gap-3 py-2 first:pt-0"><dt className="text-[var(--muted)]">Uptime</dt><dd className="np-num">{formatUptime(s.uptime_secs)}</dd></div>
               <div className="flex justify-between gap-3 py-2"><dt className="text-[var(--muted)]">Kernel</dt><dd className="truncate font-mono text-xs leading-5">{s.kernel}</dd></div>
-              <div className="flex justify-between gap-3 py-2 last:pb-0"><dt className="text-[var(--muted)]">Panel</dt><dd className="np-num">{me.product} {me.version}</dd></div>
+              <div className="flex items-center justify-between gap-3 py-2 last:pb-0">
+                <dt className="text-[var(--muted)]">Panel</dt>
+                <dd className="flex flex-wrap items-center justify-end gap-2">
+                  <span className="np-num">{me.product} {me.version}</span>
+                  {newer && (
+                    <Link to="/settings" hash="settings-update" data-testid="update-available" title={`NanoPanel ${newer.version} is out. Open Settings to update.`}
+                      className="inline-flex items-center gap-1 rounded-[5px] bg-warn/[0.12] px-2 py-0.5 text-xs font-medium text-warn transition-colors hover:bg-warn/[0.2] focus-visible:outline-2 focus-visible:outline-[var(--accent)] max-md:min-h-[var(--ctl-h)]">
+                      <ArrowUpCircle className="size-3.5" />Update available
+                    </Link>
+                  )}
+                </dd>
+              </div>
             </dl>
           ) : <Skeleton className="h-20" />}
         </Card>

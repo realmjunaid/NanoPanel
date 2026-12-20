@@ -260,7 +260,17 @@ pub fn spawn_background(st: AppState) {
             iv.tick().await;
             routes::ssl::check_expiry(&s2).await;
             routes::system::daily_check(&s2).await;
-            routes::update::daily_check(&s2).await;
+        }
+    });
+    let s7 = st.clone();
+    tokio::spawn(async move {
+        // new panel releases: a minute after start, then every 6 hours
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        let mut iv = tokio::time::interval(std::time::Duration::from_secs(routes::update::CHECK_EVERY_SECS));
+        iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            iv.tick().await;
+            routes::update::scheduled_check(&s7).await;
         }
     });
     let s6 = st.clone();

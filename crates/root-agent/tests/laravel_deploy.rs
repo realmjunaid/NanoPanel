@@ -194,11 +194,10 @@ async fn laravel_deploy_refusals_leave_the_live_site_alone() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn deploys_are_refused_for_static_and_wordpress_sites() {
+async fn deploys_are_refused_for_wordpress_sites() {
     let (_d, agent, _host) = setup();
     let mut s = spec("plain");
-    s.kind = SiteKind::Static;
-    s.php = None;
+    s.kind = SiteKind::Wordpress;
     sites::apply_site(agent.host.as_ref(), &agent.paths, &s).unwrap();
     let up = zip_of(&agent.paths, &code("v1"));
     let r = handle(AgentCommand::Deploy { name: "plain".into(), upload: up, commit: None }, &agent).await;

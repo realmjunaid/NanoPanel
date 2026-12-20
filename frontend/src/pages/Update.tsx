@@ -1,9 +1,10 @@
 // Settings card: panel self-update and rollback.
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { RefreshCw, RotateCcw } from "lucide-react";
 import { api, type UpdateView } from "../lib/api";
-import { Badge, Button, Card, CardTitle, Dialog, ErrorBox, Field, Input, Skeleton, useToast } from "../components/ui";
+import { SettingsHead } from "../components/SettingsCard";
+import { Badge, Button, Card, Dialog, ErrorBox, Skeleton, useToast } from "../components/ui";
 import { timeAgo } from "../lib/utils";
 
 function ConfirmDialog({ open, title, text, action, onClose, onConfirm, loading, error }: {
@@ -28,11 +29,8 @@ export function UpdateCard() {
   const qc = useQueryClient();
   const toast = useToast();
   const q = useQuery({ queryKey: ["update"], queryFn: () => api.get<UpdateView>("/update") });
-  const [url, setUrl] = useState("");
   const [dlg, setDlg] = useState<"apply" | "rollback" | null>(null);
-  useEffect(() => { setUrl(q.data?.source ?? ""); }, [q.data?.source]);
   const set = (v: UpdateView) => qc.setQueryData(["update"], v);
-  const saveSource = useMutation({ mutationFn: () => api.put<UpdateView>("/update/source", { url }), onSuccess: (v) => { set(v); toast("ok", "Update address saved."); } });
   const check = useMutation({ mutationFn: () => api.post<UpdateView>("/update/check"), onSuccess: set });
   const done = (r: { message: string }) => { setDlg(null); toast("ok", r.message); qc.invalidateQueries({ queryKey: ["update"] }); };
   const apply = useMutation({ mutationFn: () => api.post<{ message: string }>("/update/apply"), onSuccess: done });
@@ -40,22 +38,13 @@ export function UpdateCard() {
   const v = q.data;
   const last = v?.agent?.last;
   return (
-    <Card>
-      <CardTitle icon={<RefreshCw className="size-5" />} action={v && (v.available ? <Badge tone="amber">{v.available.version} available</Badge> : <Badge>v{v.current}</Badge>)}>Panel updates</CardTitle>
+    <Card id="settings-update" className="scroll-mt-20">
+      <SettingsHead icon={<RefreshCw />} title="Panel updates" text="Checked against their SHA-256, with a backup first. If the new version does not start, the old one comes back by itself."
+        status={v && (v.available ? <Badge tone="amber">{v.available.version} available</Badge> : <Badge>v{v.current}</Badge>)} />
       {q.error ? <ErrorBox error={q.error} onRetry={() => q.refetch()} /> : !v ? <Skeleton className="h-24" /> : (
         <div className="space-y-4 text-sm" data-testid="update">
-          <p className="text-[var(--muted)]">You run NanoPanel {v.current}. Updates are checked against their SHA-256, the panel is backed up first, and if the new version does not start, the old one comes back by itself.</p>
           {v.agent?.pending && <p className="text-warn">Updating to {v.agent.pending.to}: waiting for the new panel to start.</p>}
           {last && <p className={last.ok ? "text-green-700" : "text-danger"}>{last.message} <span className="text-[var(--muted)]">({timeAgo(last.at)})</span></p>}
-          <form className="flex flex-wrap items-end gap-2" onSubmit={(e) => { e.preventDefault(); saveSource.mutate(); }}>
-            <div className="min-w-60 flex-1">
-              <Field label="Release address (latest.json)" htmlFor="upd-url" help="Official releases from GitHub by default. Change it only if you publish your own builds (scripts/package.sh).">
-                <Input id="upd-url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://example.com/nanopanel/latest.json" />
-              </Field>
-            </div>
-            <Button type="submit" variant="secondary" loading={saveSource.isPending} disabled={url === (v.source ?? "")}>Save</Button>
-          </form>
-          {saveSource.error && <ErrorBox error={saveSource.error} />}
           {v.check?.error && <p className="text-danger">Last check failed: {v.check.error}</p>}
           {v.available ? (
             <div className="space-y-2 rounded-[var(--r-ctl)] border border-[var(--border)] p-3">

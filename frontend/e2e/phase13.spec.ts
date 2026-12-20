@@ -38,11 +38,22 @@ test("self-update: check, checksum, install, go back", async ({ page }, info) =>
     await signIn(page);
     await page.getByRole("link", { name: "Settings" }).first().click();
     const card = page.getByTestId("update");
-    await card.getByLabel("Release address (latest.json)").fill(`http://127.0.0.1:${port}/latest.json`);
-    await card.getByRole("button", { name: "Save" }).click();
-    await expect(page.getByText("Update address saved.")).toBeVisible();
+    // the card has no address field: the release address is set through the API
+    await expect(card).toBeVisible();
+    await expect(card.getByLabel("Release address (latest.json)")).toHaveCount(0);
+    const r = await page.request.put("/api/update/source", { data: { url: `http://127.0.0.1:${port}/latest.json` }, headers: { "x-nanopanel": "1" } });
+    expect(r.ok()).toBeTruthy();
+    await page.reload();
     await card.getByRole("button", { name: "Check now" }).click();
     await expect(card).toContainText("Faster pages.");
+
+    // Home shows "Update available" next to the panel version; it opens the update card
+    await page.getByRole("navigation", { name: "Main", exact: true }).getByRole("link", { name: "Home" }).click();
+    const badge = page.getByTestId("update-available");
+    await expect(badge).toHaveText("Update available");
+    await badge.click();
+    await expect(page).toHaveURL(/\/settings#settings-update$/);
+    await expect(card).toBeInViewport();
 
     // the checksum does not match: nothing is installed
     await card.getByRole("button", { name: "Update to 9.9.9" }).click();

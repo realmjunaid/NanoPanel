@@ -28,11 +28,11 @@ async fn app_site(st: &AppState, name: &str) -> ApiResult<(i64, SiteView)> {
     Ok((id, v))
 }
 
-/// Apps and Laravel sites: the projects with deploys and releases.
+/// Apps, Laravel and static sites: the projects with deploys and releases.
 async fn deploy_site(st: &AppState, name: &str) -> ApiResult<(i64, SiteView)> {
     let (id, v) = sites::load_pub(st, name).await?;
-    if !v.kind.is_app() && v.kind != SiteKind::Laravel {
-        return Err(ApiError::bad_request("Deploys are for Laravel, Node.js, Python, Rust and bot projects."));
+    if !v.kind.is_app() && v.kind != SiteKind::Laravel && v.kind != SiteKind::Static {
+        return Err(ApiError::bad_request("Deploys are for Laravel, static, Node.js, Python, Rust and bot projects."));
     }
     Ok((id, v))
 }

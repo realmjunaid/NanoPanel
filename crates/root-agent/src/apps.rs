@@ -165,11 +165,11 @@ fn app_spec(paths: &Paths, name: &str) -> R<SiteSpec> {
     Ok(spec)
 }
 
-/// An app, or a Laravel site: the projects that have deploys and releases.
+/// An app, a Laravel site or a static site: the projects that have deploys and releases.
 fn deploy_spec(paths: &Paths, name: &str) -> R<SiteSpec> {
     site::site_name(name).map_err(|e| e.to_string())?;
     let spec = sites::load_specs(paths).into_iter().find(|s| s.name == name).ok_or("site not found")?;
-    if spec.kind == SiteKind::Laravel || (spec.kind.is_app() && spec.app.is_some()) {
+    if spec.kind == SiteKind::Laravel || spec.kind == SiteKind::Static || (spec.kind.is_app() && spec.app.is_some()) {
         Ok(spec)
     } else {
         Err("this project has no deploys".into())
@@ -1054,6 +1054,8 @@ pub fn start_deploy(agent: &Arc<Agent>, name: &str, upload: &str, commit: Option
         log.line(&format!("Deploy {id} of {n}"));
         let res = if spec.kind == SiteKind::Laravel {
             crate::laravel_deploy::run(&a, &spec, &id, &zip, &log)
+        } else if spec.kind == SiteKind::Static {
+            crate::static_deploy::run(&a, &spec, &id, &zip, &log)
         } else {
             run_deploy(&a, &spec, &id, &zip, &log)
         };
@@ -1399,6 +1401,9 @@ pub fn rollback(agent: &Arc<Agent>, name: &str, id: &str) -> R<String> {
     }
     if spec.kind == SiteKind::Laravel {
         return crate::laravel_deploy::rollback(agent, &spec, id);
+    }
+    if spec.kind == SiteKind::Static {
+        return crate::static_deploy::rollback(agent, &spec, id);
     }
     let (uid, gid) = agent.host.user_ids(&spec.linux_user()).ok_or("site user not found")?;
     let app = spec.app.clone().unwrap();

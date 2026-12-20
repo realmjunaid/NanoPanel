@@ -242,8 +242,12 @@ pub async fn report_healthy(st: &AppState) {
     }
 }
 
-/// Daily: tell the admin once about a new version.
-pub async fn daily_check(st: &AppState) {
+/// How often the panel looks for a new release by itself.
+pub const CHECK_EVERY_SECS: u64 = 6 * 3600;
+
+/// Every 6 hours: look for a new release (the Home page shows it) and tell
+/// the admin on Telegram once per version.
+pub async fn scheduled_check(st: &AppState) {
     let Some(mut c) = check_now(st).await else { return };
     let Some(m) = c.manifest.clone().filter(|m| up::is_newer(&m.version, VERSION)) else { return };
     if c.alerted.as_deref() == Some(m.version.as_str()) {

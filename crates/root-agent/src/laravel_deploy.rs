@@ -217,7 +217,7 @@ fn db_plan(site: &str, env: &[(String, String)]) -> R<DbPlan> {
 
 /// Live release id, or a new record for the code that was there before
 /// the first deploy (uploaded with the file manager).
-fn live_id(paths: &Paths, name: &str) -> R<String> {
+pub(crate) fn live_id(paths: &Paths, name: &str) -> R<String> {
     let mut list = apps::load_releases(paths, name);
     if let Some(r) = list.iter().find(|r| r.live) {
         return Ok(r.id.clone());
@@ -242,8 +242,16 @@ fn live_id(paths: &Paths, name: &str) -> R<String> {
 
 /// Make `releases/<id>` the live `app`, carrying the live storage/ over.
 fn swap_in(paths: &Paths, name: &str, id: &str, log: &Log) -> R<()> {
+    swap_live(paths, name, id, "app", Some("storage"), log)
+}
+
+/// Make `releases/<id>` the live folder `live_dir` of the site (`app` for
+/// Laravel, `public` for a static site). The folder that was live moves to
+/// `releases/<its id>` and stays for a rollback. `carry` is a folder of the
+/// live tree (Laravel's storage/) that moves along to the new one.
+pub(crate) fn swap_live(paths: &Paths, name: &str, id: &str, live_dir: &str, carry: Option<&str>, log: &Log) -> R<()> {
     let home = apps::home(paths, name);
-    let app = home.join("app");
+    let app = home.join(live_dir);
     let new = apps::releases_dir(paths, name).join(id);
     if !apps::is_real_dir(&new) {
         return Err("the new release folder is missing".into());
@@ -260,22 +268,24 @@ fn swap_in(paths: &Paths, name: &str, id: &str, log: &Log) -> R<()> {
         }
     }
     // storage/ holds uploads, sessions and logs: it moves with the live site
-    let live_storage = app.join("storage");
+    let live_storage = carry.map(|c| app.join(c));
+    let new_storage = carry.map(|c| new.join(c));
     let mut moved_storage = false;
-    if had_app && apps::is_real_dir(&live_storage) {
-        let new_storage = new.join("storage");
-        match fs::symlink_metadata(&new_storage) {
-            Ok(m) if m.is_dir() && !m.file_type().is_symlink() => fs::remove_dir_all(&new_storage).map_err(io("replace storage"))?,
-            Ok(_) => fs::remove_file(&new_storage).map_err(io("replace storage"))?,
-            Err(_) => {}
+    if let (true, Some(live_storage), Some(new_storage)) = (had_app, &live_storage, &new_storage) {
+        if apps::is_real_dir(live_storage) {
+            match fs::symlink_metadata(new_storage) {
+                Ok(m) if m.is_dir() && !m.file_type().is_symlink() => fs::remove_dir_all(new_storage).map_err(io("replace storage"))?,
+                Ok(_) => fs::remove_file(new_storage).map_err(io("replace storage"))?,
+                Err(_) => {}
+            }
+            fs::rename(live_storage, new_storage).map_err(io("move storage"))?;
+            moved_storage = true;
+            log.line(&format!("{}/ carried over from the live site", carry.unwrap_or_default()));
         }
-        fs::rename(&live_storage, &new_storage).map_err(io("move storage"))?;
-        moved_storage = true;
-        log.line("storage/ carried over from the live site");
     }
     let undo_storage = |moved: bool| {
-        if moved {
-            let _ = fs::rename(new.join("storage"), &live_storage);
+        if let (true, Some(live_storage), Some(new_storage)) = (moved, &live_storage, &new_storage) {
+            let _ = fs::rename(new_storage, live_storage);
         }
     };
     if let Some(old) = &old_id {
@@ -312,7 +322,7 @@ fn after_swap(b: &Build, log: &Log) {
     }
 }
 
-fn ids(agent: &Agent, spec: &SiteSpec) -> R<(u32, u32, u32)> {
+pub(crate) fn ids(agent: &Agent, spec: &SiteSpec) -> R<(u32, u32, u32)> {
     let (uid, gid) = agent.host.user_ids(&spec.linux_user()).ok_or("site user not found")?;
     let web_gid = sites::web_group(spec.kind).and_then(|g| agent.host.group_gid(g)).unwrap_or(gid);
     Ok((uid, gid, web_gid))
