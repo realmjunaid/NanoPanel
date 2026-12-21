@@ -145,6 +145,76 @@ pub fn remove_sources_named(paths: &Paths, needle: &str) -> Vec<PathBuf> {
     gone
 }
 
+// ---- PostgreSQL apt repository: newer client tools only ----------------
+
+/// File name (without extension) of the source and pin files the panel writes.
+pub const PGDG_NAME: &str = "nanopanel-pgdg";
+/// The repository's signing key, shipped by Ubuntu's postgresql-common.
+pub const PGDG_KEY: &str = "/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc";
+
+/// The source list and the pin file.
+pub fn pgdg_files(paths: &Paths) -> (PathBuf, PathBuf) {
+    (paths.etc.join(format!("apt/sources.list.d/{PGDG_NAME}.sources")), paths.etc.join(format!("apt/preferences.d/{PGDG_NAME}.pref")))
+}
+
+/// The OS release's codename (`noble`), from os-release.
+pub fn codename(paths: &Paths) -> R<String> {
+    let text = fs::read_to_string(paths.etc.join("os-release")).map_err(|e| format!("os-release: {e}"))?;
+    let c = text
+        .lines()
+        .find_map(|l| l.strip_prefix("VERSION_CODENAME="))
+        .map(|v| v.trim().trim_matches('"').to_string())
+        .unwrap_or_default();
+    if c.is_empty() || c.len() > 20 || !c.bytes().all(|b| b.is_ascii_lowercase()) {
+        return Err("could not tell this system's release codename".into());
+    }
+    Ok(c)
+}
+
+pub fn pgdg_source(codename: &str) -> String {
+    format!("# Managed by NanoPanel: newer PostgreSQL client tools (see {PGDG_NAME}.pref)\nTypes: deb\nURIs: https://apt.postgresql.org/pub/repos/apt\nSuites: {codename}-pgdg\nComponents: main\nSigned-By: {PGDG_KEY}\n")
+}
+
+/// The PostgreSQL major version the release itself ships (`postgresql`).
+pub fn distro_pg_major(codename: &str) -> Option<u32> {
+    match codename {
+        "jammy" => Some(14),
+        "bookworm" => Some(15),
+        "noble" => Some(16),
+        "trixie" => Some(17),
+        _ => None,
+    }
+}
+
+/// Newer major versions the panel installs from the PostgreSQL repository.
+pub const PGDG_MAJORS: &[u32] = &[17, 18];
+
+/// The versions offered on the Services page: the release's own, then the
+/// newer ones from the PostgreSQL repository. Empty on an unknown release
+/// (then only the release's `postgresql` package is installed).
+pub fn pg_versions(paths: &Paths) -> Vec<u32> {
+    let Some(own) = codename(paths).ok().and_then(|c| distro_pg_major(&c)) else { return vec![] };
+    let mut v = vec![own];
+    v.extend(PGDG_MAJORS.iter().copied().filter(|m| *m > own));
+    v
+}
+
+/// Every package of the repository is blocked except the named major
+/// versions and what they need, so nothing else (not the `postgresql`
+/// package, not the release's own version) comes from it.
+pub fn pgdg_pin(majors: &[u32]) -> String {
+    let mut pkgs: Vec<String> = Vec::new();
+    for m in majors {
+        pkgs.push(format!("postgresql-{m}"));
+        pkgs.push(format!("postgresql-client-{m}"));
+    }
+    pkgs.extend(["libpq5", "postgresql-client-common", "postgresql-common", "postgresql-common-dev"].map(String::from));
+    format!(
+        "# Managed by NanoPanel: from the PostgreSQL repository only these packages.\n# Every other PostgreSQL package stays the one of this release.\nPackage: *\nPin: origin apt.postgresql.org\nPin-Priority: -1\n\nPackage: {}\nPin: origin apt.postgresql.org\nPin-Priority: 500\n",
+        pkgs.join(" ")
+    )
+}
+
 // ---- Ubuntu specifics of the container runtime ------------------------
 
 /// Packages for rootless Podman on Ubuntu 24.04. netavark needs iptables

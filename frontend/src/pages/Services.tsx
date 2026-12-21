@@ -159,7 +159,16 @@ export function ServicesPage() {
                 {db.data?.installed && <Link to="/databases" className="text-sm font-medium text-accent">Open Databases</Link>}
               </Row>
               <Row testid="svc-postgresql" to={pg.data?.installed ? "/databases/postgresql" : undefined} logo="postgresql" name="PostgreSQL" text="For apps that need PostgreSQL. Your own databases on the Databases page. Listens on 127.0.0.1 only." status={!pg.data ? "unknown" : pg.data.running ? "running" : pg.data.installed ? "stopped" : "missing"}>
-                {pg.data && !pg.data.installed && <Button onClick={() => ask("Install PostgreSQL?", "Installs PostgreSQL, binds it to 127.0.0.1 and tunes it for this server's memory. It takes a minute or two.", () => api.post("/databases/postgres"))}><Download className="size-4" /> Install</Button>}
+                {pg.data && !pg.data.installed && !pg.data.versions?.length && <Button onClick={() => ask("Install PostgreSQL?", "Installs PostgreSQL, binds it to 127.0.0.1 and tunes it for this server's memory. It takes a minute or two.", () => api.post("/databases/postgres"))}><Download className="size-4" /> Install</Button>}
+                {pg.data && !pg.data.installed && (pg.data.versions ?? []).map((v, i) => (
+                  <Button key={v} variant={i === 0 ? "primary" : "ghost"} data-testid={`pg-install-${v}`}
+                    onClick={() => ask(`Install PostgreSQL ${v}?`, i === 0
+                      ? `Installs PostgreSQL ${v}, the version of this system's own packages, binds it to 127.0.0.1 and tunes it for this server's memory. It takes a minute or two.`
+                      : `Adds the PostgreSQL apt repository (apt.postgresql.org), allowed to give only PostgreSQL ${v} packages, installs PostgreSQL ${v}, binds it to 127.0.0.1 and tunes it for this server's memory. Updates come from that repository. One PostgreSQL version runs at a time: to change it later, remove it first (a backup of every database is kept).`,
+                      () => api.post("/databases/postgres", { version: v }))}>
+                    <Download className="size-4" /> {v}{i === 0 ? " (system)" : ""}
+                  </Button>
+                ))}
                 {pg.data?.installed && power("pg", "postgresql", "PostgreSQL", !!pg.data.running, "Apps that use a PostgreSQL database stop working while it is stopped.")}
                 {pg.data?.installed && <Link to="/databases/postgresql" className="text-sm font-medium text-accent">Status and settings</Link>}
                 {pg.data?.installed && <Link to="/databases" className="text-sm font-medium text-accent">Open Databases</Link>}

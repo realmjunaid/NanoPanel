@@ -658,6 +658,7 @@ pub struct DomainsReq {
 
 /// Replace the domains (the first is the primary one).
 pub async fn put_domains(State(st): State<AppState>, user: AuthUser, Path(name): Path<String>, Json(req): Json<DomainsReq>) -> ApiResult<Json<ContainerView>> {
+    let apply_guard = crate::routes::ssl::PROJECT_APPLY_LOCK.lock().await;
     let l = load(&st, &name).await?;
     let mut spec = l.spec.clone();
     spec.domains = req.domains.iter().map(|d| d.trim().to_lowercase()).filter(|d| !d.is_empty()).collect();
@@ -677,6 +678,7 @@ pub async fn put_domains(State(st): State<AppState>, user: AuthUser, Path(name):
         .bind(l.row.id)
         .execute(&st.db)
         .await?;
+    drop(apply_guard);
     if l.row.ssl && spec.domains != l.spec.domains {
         crate::routes::ssl::refresh_cert_in_background(&st, &name, &user.username);
     }
@@ -686,6 +688,7 @@ pub async fn put_domains(State(st): State<AppState>, user: AuthUser, Path(name):
 
 /// Add the project's temporary sslip.io domain (one per project).
 pub async fn add_temp_domain(State(st): State<AppState>, user: AuthUser, Path(name): Path<String>) -> ApiResult<Json<ContainerView>> {
+    let apply_guard = crate::routes::ssl::PROJECT_APPLY_LOCK.lock().await;
     let l = load(&st, &name).await?;
     if l.spec.domains.iter().any(|d| crate::routes::sites::is_temp_domain(d)) {
         return Err(ApiError::bad_request("This project already has a temporary domain."));
@@ -704,6 +707,7 @@ pub async fn add_temp_domain(State(st): State<AppState>, user: AuthUser, Path(na
         .bind(l.row.id)
         .execute(&st.db)
         .await?;
+    drop(apply_guard);
     if l.row.ssl {
         crate::routes::ssl::refresh_cert_in_background(&st, &name, &user.username);
     } else {
@@ -714,6 +718,7 @@ pub async fn add_temp_domain(State(st): State<AppState>, user: AuthUser, Path(na
 }
 
 pub async fn put_limits(State(st): State<AppState>, user: AuthUser, Path(name): Path<String>, Json(req): Json<ResourceLimits>) -> ApiResult<Json<ContainerView>> {
+    let _apply = crate::routes::ssl::PROJECT_APPLY_LOCK.lock().await;
     let l = load(&st, &name).await?;
     container::check_limits(&req)?;
     crate::routes::limits::check_capacity(&st, &name, &req).await?;

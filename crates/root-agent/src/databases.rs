@@ -65,11 +65,11 @@ fn random_hex(bytes: usize) -> String {
 
 pub fn server_status(host: &dyn Host) -> DbServer {
     if !host.exists(Prog::Mariadb) {
-        return DbServer { installed: false, running: false, version: None };
+        return DbServer { installed: false, running: false, version: None, versions: vec![] };
     }
     match sql(host, "SELECT VERSION();") {
-        Ok(v) => DbServer { installed: true, running: true, version: Some(v.trim().to_string()) },
-        Err(_) => DbServer { installed: true, running: false, version: None },
+        Ok(v) => DbServer { installed: true, running: true, version: Some(v.trim().to_string()), versions: vec![] },
+        Err(_) => DbServer { installed: true, running: false, version: None, versions: vec![] },
     }
 }
 

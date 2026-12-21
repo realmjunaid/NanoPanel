@@ -297,6 +297,35 @@ async fn a_compose_app_runs_is_backed_up_monitored_and_deleted() {
     assert_eq!(s, StatusCode::NOT_FOUND);
 }
 
+/// Domain, limit and temp-domain saves share one lock with the certificate
+/// step (so a save cannot write a site back without its HTTPS block). The lock
+/// must always be let go again, also after a refused save.
+#[tokio::test]
+async fn project_saves_at_the_same_time_all_finish_and_never_leave_the_lock_held() {
+    let t = T::with_podman().await;
+    let (s, _) = t.call("POST", "/api/containers/runtime/install", None).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, v) = t.call("POST", "/api/containers", Some(json!({"name": "busy", "mode": "compose", "compose": "services:\n  web:\n    image: nginx:1.27\n    ports: [\"127.0.0.1:18096:80\"]\n", "start": false}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let work = async {
+        let a = t.call("PUT", "/api/containers/busy/domains", Some(json!({"domains": ["busy.example.com"], "www_redirect": false})));
+        let b = t.call("POST", "/api/containers/busy/domains/temp", None);
+        let c = t.call("PUT", "/api/containers/busy/domains", Some(json!({"domains": ["bad domain"], "www_redirect": false})));
+        let d = t.call("PUT", "/api/containers/busy/domains", Some(json!({"domains": ["busy.example.org"], "www_redirect": false})));
+        let (a, b, c, d) = tokio::join!(a, b, c, d);
+        assert_eq!(c.0, StatusCode::BAD_REQUEST, "{}", c.1);
+        for r in [&a, &b, &d] {
+            assert!(r.0 == StatusCode::OK || r.0 == StatusCode::BAD_REQUEST, "{}", r.1);
+        }
+        // the lock is free again: one more save goes through
+        let (s, v) = t.call("PUT", "/api/containers/busy/domains", Some(json!({"domains": ["busy.example.net"], "www_redirect": false}))).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(60), work).await.expect("a save hung: the lock was never released");
+    let conf = std::fs::read_to_string(t.paths.nginx_conf("busy")).unwrap();
+    assert!(conf.contains("busy.example.net"), "{conf}");
+}
+
 #[tokio::test]
 async fn a_template_is_shown_as_compose_and_the_domain_can_come_later() {
     let t = T::with_podman().await;

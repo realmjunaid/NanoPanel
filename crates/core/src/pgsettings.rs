@@ -248,7 +248,15 @@ pub struct PgInfo {
     pub restart_needed: Vec<String>,
     pub live: Option<PgLive>,
     pub ranges: PgRanges,
+    /// Major version of the newest pg_restore on the server (0: none). Dumps
+    /// of a newer PostgreSQL need at least that server's version.
+    #[serde(default)]
+    pub restore_tools: u32,
 }
+
+/// The client tools the panel can add from the PostgreSQL apt repository
+/// (for importing custom-format dumps of newer servers).
+pub const NEWER_CLIENT_MAJOR: u32 = 18;
 
 #[cfg(test)]
 mod tests {

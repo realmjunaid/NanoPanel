@@ -246,6 +246,12 @@ pub enum AgentCommand {
     /// PostgreSQL (standalone databases only): status, install, and the same actions as for MariaDB.
     PgServerStatus,
     InstallPostgres,
+    /// One major version (see DbServer::versions); a newer one comes from the
+    /// PostgreSQL apt repository, pinned to that version's packages.
+    InstallPostgresVersion { version: u32 },
+    /// The newer PostgreSQL client tools (pg_restore) from the PostgreSQL apt
+    /// repository, pinned so the server packages stay Ubuntu's.
+    InstallPgClient,
     /// Settings, live numbers and sizes for the PostgreSQL page.
     PgInfo,
     /// Last slow queries from PostgreSQL's log.
@@ -529,7 +535,7 @@ impl AgentCommand {
             AgentCommand::RestartMariadb | AgentCommand::RestartPg => 600,
             AgentCommand::MariadbInfo | AgentCommand::MariadbSlowLog | AgentCommand::PgInfo | AgentCommand::PgSlowLog | AgentCommand::DbServerStatus | AgentCommand::ListDatabases { .. } | AgentCommand::DbTables { .. } | AgentCommand::PgServerStatus | AgentCommand::PgList | AgentCommand::PgTables { .. } => 30,
             AgentCommand::CreateDatabase { .. } | AgentCommand::SetDbPassword { .. } | AgentCommand::PgCreate { .. } | AgentCommand::PgSetPassword { .. } => 60,
-            AgentCommand::InstallPostgres | AgentCommand::InstallMariadb | AgentCommand::InstallWordPress { .. } | AgentCommand::WpCli { .. } => 900,
+            AgentCommand::InstallPostgres | AgentCommand::InstallPostgresVersion { .. } | AgentCommand::InstallPgClient | AgentCommand::InstallMariadb | AgentCommand::InstallWordPress { .. } | AgentCommand::WpCli { .. } => 900,
             AgentCommand::WpLogin { .. } | AgentCommand::AppAdmin { .. } => 660,
             AgentCommand::InstallComponent { .. } | AgentCommand::UninstallComponent { .. } => 1800,
             AgentCommand::DropDatabase { .. } | AgentCommand::ExportDatabase { .. } | AgentCommand::ImportDatabase { .. }

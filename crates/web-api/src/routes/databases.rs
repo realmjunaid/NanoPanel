@@ -84,9 +84,33 @@ pub async fn pg_server(State(st): State<AppState>, _u: AuthUser) -> ApiResult<Js
     }
 }
 
-pub async fn pg_install(State(st): State<AppState>, user: AuthUser) -> ApiResult<Json<serde_json::Value>> {
-    let r = call_api(&st.cfg.agent_socket, &AgentCommand::InstallPostgres).await;
-    audit::record(&st.db, Entry { actor: &user.username, action: "postgres.install", target: "postgresql", ip: &user.ip, ok: r.is_ok(), detail: "" }).await;
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PgInstallReq {
+    /// A major version from the status's `versions`; omitted: the release's own.
+    pub version: Option<u32>,
+}
+
+pub async fn pg_install(State(st): State<AppState>, user: AuthUser, body: axum::body::Bytes) -> ApiResult<Json<serde_json::Value>> {
+    let req: PgInstallReq = if body.iter().all(u8::is_ascii_whitespace) {
+        PgInstallReq { version: None }
+    } else {
+        serde_json::from_slice(&body).map_err(|e| ApiError::bad_request(format!("bad request: {e}")))?
+    };
+    let cmd = match req.version {
+        Some(version) => AgentCommand::InstallPostgresVersion { version },
+        None => AgentCommand::InstallPostgres,
+    };
+    let r = call_api(&st.cfg.agent_socket, &cmd).await;
+    let detail = req.version.map(|v| format!("version {v}")).unwrap_or_default();
+    audit::record(&st.db, Entry { actor: &user.username, action: "postgres.install", target: "postgresql", ip: &user.ip, ok: r.is_ok(), detail: &detail }).await;
+    Ok(Json(serde_json::json!({ "ok": true, "message": done_msg(r?) })))
+}
+
+pub async fn pg_install_client(State(st): State<AppState>, user: AuthUser) -> ApiResult<Json<serde_json::Value>> {
+    let r = call_api(&st.cfg.agent_socket, &AgentCommand::InstallPgClient).await;
+    let detail = r.as_ref().err().map(|e| e.message.clone()).unwrap_or_default();
+    audit::record(&st.db, Entry { actor: &user.username, action: "postgres.client_install", target: "postgresql", ip: &user.ip, ok: r.is_ok(), detail: &detail }).await;
     Ok(Json(serde_json::json!({ "ok": true, "message": done_msg(r?) })))
 }
 

@@ -60,6 +60,9 @@ pub struct DbServer {
     pub installed: bool,
     pub running: bool,
     pub version: Option<String>,
+    /// Major versions the panel can install (PostgreSQL only; empty: one default).
+    #[serde(default)]
+    pub versions: Vec<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

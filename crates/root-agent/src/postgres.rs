@@ -49,11 +49,39 @@ pub(crate) fn check(name: &str) -> R<()> {
     Ok(())
 }
 
+#[cfg(test)]
+fn reject_client_commands(sql: &[u8]) -> R<()> {
+    scan_dump(sql).map(|_| ())
+}
+
+/// `\restrict <key>` / `\unrestrict <key>`: pg_dump 17.6+ (and the matching
+/// pg_restore) wrap a dump in these. They only stop other psql commands, so
+/// leaving them out changes nothing (and older psql does not know them).
+fn is_restrict_line(line: &[u8]) -> bool {
+    let key = line.strip_prefix(b"\\restrict ").or_else(|| line.strip_prefix(b"\\unrestrict "));
+    key.is_some_and(|k| !k.is_empty() && k.len() <= 128 && k.iter().all(u8::is_ascii_alphanumeric))
+}
+
+/// A whole line that is one statement the import leaves out:
+/// - `SET transaction_timeout = 0;` (pg_dump 17+; PostgreSQL 16 does not know it, and 0 is its default)
+/// - `ALTER ... OWNER TO ...;` (the dump's roles do not exist here; the database's own role owns everything it imports)
+fn is_dropped_statement(line: &[u8]) -> bool {
+    if line == b"SET transaction_timeout = 0;" {
+        return true;
+    }
+    line.starts_with(b"ALTER ") && line.ends_with(b";") && line.windows(10).any(|w| w == b" OWNER TO ")
+}
+
+/// Checks a dump and returns the byte ranges the import blanks out (each is
+/// read as whitespace afterwards, the same way this scan reads it). Refuses
+/// every other psql command (see below).
+///
 /// psql runs `\` as its own command outside quotes and comments (`\!` is a
 /// shell, `\c` switches database, `\copy` and `\i` read files). A dump is
 /// SQL, so those are refused. The same bytes inside quotes, comments, or
 /// `COPY ... FROM stdin` data are not commands, and `\.` only ends that copy.
-fn reject_client_commands(sql: &[u8]) -> R<()> {
+fn scan_dump(sql: &[u8]) -> R<Vec<std::ops::Range<usize>>> {
+    let mut drop = Vec::new();
     #[derive(Clone, Copy, PartialEq)]
     enum St {
         Code,
@@ -128,9 +156,24 @@ fn reject_client_commands(sql: &[u8]) -> R<()> {
                 if line.last() == Some(&b'\r') {
                     line = &line[..line.len() - 1];
                 }
-                if line != b"\\." {
+                let at_line_start = start == 0 || sql[start - 1] == b'\n';
+                if at_line_start && first.is_none() && !in_word && is_restrict_line(line) {
+                    drop.push(start..start + line.len());
+                } else if line != b"\\." {
                     return Err("import refused: the file contains a psql command. Import plain SQL.".into());
                 }
+            }
+            // a whole statement on its own line, before anything else of a statement
+            St::Code if (i == 0 || sql[i - 1] == b'\n') && first.is_none() && !in_word && {
+                let end = sql[i..].iter().position(|&b| b == b'\n').map_or(n, |p| i + p);
+                let line = &sql[i..end];
+                is_dropped_statement(line.strip_suffix(b"\r").unwrap_or(line))
+            } =>
+            {
+                let end = sql[i..].iter().position(|&b| b == b'\n').map_or(n, |p| i + p);
+                let len = if end > i && sql[end - 1] == b'\r' { end - 1 - i } else { end - i };
+                drop.push(i..i + len);
+                i = end;
             }
             St::Code => {
                 if c == b'-' && sql.get(i + 1) == Some(&b'-') {
@@ -220,7 +263,14 @@ fn reject_client_commands(sql: &[u8]) -> R<()> {
             }
         }
     }
-    Ok(())
+    Ok(drop)
+}
+
+/// Blanks out the ranges `scan_dump` returned (spaces; line breaks stay).
+fn blank(sql: &mut [u8], ranges: &[std::ops::Range<usize>]) {
+    for r in ranges {
+        sql[r.clone()].fill(b' ');
+    }
 }
 
 fn finish_word(word: &mut Vec<u8>, in_word: &mut bool, first: &mut Option<Vec<u8>>, prev: &mut Vec<u8>, last: &mut Vec<u8>) {
@@ -400,8 +450,12 @@ fn installed() -> bool {
 
 pub fn server_status(host: &dyn Host, _paths: &Paths) -> DbServer {
     match sql(host, "SHOW server_version;") {
-        Ok(v) => DbServer { installed: true, running: true, version: Some(v.trim().to_string()) },
-        Err(_) => DbServer { installed: installed() || !cluster_units(&_paths.pg_conf).is_empty(), running: false, version: None },
+        Ok(v) => DbServer { installed: true, running: true, version: Some(v.trim().to_string()), versions: vec![] },
+        Err(_) => {
+            let installed = installed() || !cluster_units(&_paths.pg_conf).is_empty();
+            // the version choice only matters before the install
+            DbServer { installed, running: false, version: None, versions: if installed { vec![] } else { crate::pkg::pg_versions(_paths) } }
+        }
     }
 }
 
@@ -422,6 +476,95 @@ pub fn install(host: &dyn Host, paths: &Paths) -> R<String> {
     }
     crate::pkg::update(host, paths)?;
     crate::pkg::install(host, &["postgresql", "postgresql-client"], "PostgreSQL")?;
+    finish_install(host, paths)?;
+    Ok("PostgreSQL is installed, listens on 127.0.0.1 only, and is tuned for this server's RAM.".into())
+}
+
+/// Install one major version: the release's own one as above, a newer one
+/// from the PostgreSQL apt repository (pinned to that version's packages).
+/// Only while no PostgreSQL is installed: one server version at a time.
+pub fn install_version(host: &dyn Host, paths: &Paths, version: u32) -> R<String> {
+    install_version_with(host, paths, version, Path::new(crate::pkg::PGDG_KEY))
+}
+
+fn install_version_with(host: &dyn Host, paths: &Paths, version: u32, key: &Path) -> R<String> {
+    let s = server_status(host, paths);
+    if s.installed {
+        return Err("PostgreSQL is already installed. One PostgreSQL server version runs at a time; remove it on the Services page first to install another.".into());
+    }
+    let offered = crate::pkg::pg_versions(paths);
+    if !offered.contains(&version) {
+        return Err(format!("PostgreSQL {version} cannot be installed here. Versions for this system: {}", offered.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")));
+    }
+    if offered.first() == Some(&version) {
+        return install(host, paths);
+    }
+    crate::pkg::update(host, paths)?;
+    // Ubuntu's postgresql-common brings the repository's signing key
+    crate::pkg::install(host, &["postgresql-common"], "PostgreSQL")?;
+    with_pgdg_repo(host, paths, key, version, &[&format!("postgresql-{version}"), &format!("postgresql-client-{version}")], &format!("PostgreSQL {version}"))?;
+    finish_install(host, paths)?;
+    Ok(format!("PostgreSQL {version} is installed from the PostgreSQL apt repository, listens on 127.0.0.1 only, and is tuned for this server's RAM."))
+}
+
+/// Newer major versions already on the server, from the PostgreSQL repository
+/// (they keep getting updates when the pin is written again).
+fn pgdg_installed(paths: &Paths) -> Vec<u32> {
+    let own = crate::pkg::codename(paths).ok().and_then(|c| crate::pkg::distro_pg_major(&c));
+    let mut v: Vec<u32> = fs::read_dir(PG_LIB)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().and_then(|v| v.parse::<u32>().ok()))
+        .filter(|m| Some(*m) != own)
+        .collect();
+    v.sort_unstable();
+    v
+}
+
+/// Write the PostgreSQL repository (allowing `major` and the newer versions
+/// already installed), then install `pkgs`. On a failure the repository
+/// goes again, so later installs cannot break on it.
+fn with_pgdg_repo(host: &dyn Host, paths: &Paths, key: &Path, major: u32, pkgs: &[&str], what: &str) -> R<()> {
+    if !key.is_file() {
+        return Err(format!("the PostgreSQL repository key ({}) is missing; reinstall the postgresql-common package", key.display()));
+    }
+    let codename = crate::pkg::codename(paths)?;
+    let mut majors = pgdg_installed(paths);
+    if !majors.contains(&major) {
+        majors.push(major);
+    }
+    majors.sort_unstable();
+    let (source, pin) = crate::pkg::pgdg_files(paths);
+    let (old_source, old_pin) = (fs::read_to_string(&source).ok(), fs::read_to_string(&pin).ok());
+    for p in [&source, &pin] {
+        if let Some(d) = p.parent() {
+            fs::create_dir_all(d).map_err(io("apt folder"))?;
+        }
+    }
+    sites::write_atomic(&pin, &crate::pkg::pgdg_pin(&majors), 0o644)?;
+    sites::write_atomic(&source, &crate::pkg::pgdg_source(&codename), 0o644)?;
+    let r = crate::pkg::update(host, paths).and_then(|_| crate::pkg::install(host, pkgs, what));
+    if let Err(e) = r {
+        // back to how it was (no repository, or the one from before)
+        for (p, old) in [(&source, old_source), (&pin, old_pin)] {
+            match old {
+                Some(t) => {
+                    let _ = sites::write_atomic(p, &t, 0o644);
+                }
+                None => {
+                    let _ = fs::remove_file(p);
+                }
+            }
+        }
+        let _ = crate::pkg::update(host, paths);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// After the packages: our settings, enabled, started and checked.
+fn finish_install(host: &dyn Host, paths: &Paths) -> R<()> {
     // every installed major version gets the same settings: local only, sized to the RAM
     let conf = crate::pgsettings::install_conf(paths);
     let mut n = 0;
@@ -443,7 +586,7 @@ pub fn install(host: &dyn Host, paths: &Paths) -> R<String> {
     }
     // the umbrella unit "succeeds" even when a cluster fails: start and check the clusters
     control(host, paths, nanopanel_core::system::ServiceAction::Restart)?;
-    Ok("PostgreSQL is installed, listens on 127.0.0.1 only, and is tuned for this server's RAM.".into())
+    Ok(())
 }
 
 /// Before a statement with a password: it must not end up in the slow query log.
@@ -592,6 +735,76 @@ pub fn export(host: &dyn Host, paths: &Paths, name: &str) -> R<(String, u64)> {
     Ok((file, size))
 }
 
+/// Major version of the newest pg_restore under /usr/lib/postgresql (0: none).
+pub fn restore_tools_major() -> u32 {
+    fs::read_dir(PG_LIB)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().and_then(|v| v.parse::<u32>().ok()))
+        .filter(|v| Path::new(PG_LIB).join(v.to_string()).join("bin/pg_restore").is_file())
+        .max()
+        .unwrap_or(0)
+}
+
+/// Adds the PostgreSQL apt repository, pinned to the client tools only, and
+/// installs postgresql-client-18: its pg_restore reads dumps of PostgreSQL
+/// 17 and 18 too. A repository that does not work is removed again.
+pub fn install_newer_client(host: &dyn Host, paths: &Paths) -> R<String> {
+    install_client_with(host, paths, Path::new(crate::pkg::PGDG_KEY), restore_tools_major())
+}
+
+fn install_client_with(host: &dyn Host, paths: &Paths, key: &Path, have: u32) -> R<String> {
+    let want = nanopanel_core::pgsettings::NEWER_CLIENT_MAJOR;
+    if !server_status(host, paths).installed {
+        return Err("PostgreSQL is not installed. Install it on the Services page first.".into());
+    }
+    if have >= want {
+        return Ok(format!("The PostgreSQL {want} client tools are already installed."));
+    }
+    with_pgdg_repo(host, paths, key, want, &[&format!("postgresql-client-{want}")], &format!("the PostgreSQL {want} client tools"))?;
+    Ok(format!(
+        "The PostgreSQL {want} client tools are installed. Dumps made by PostgreSQL {want} or older can be imported now. The PostgreSQL server itself was not changed."
+    ))
+}
+
+/// The newest pg_restore on the server: a newer PostgreSQL client (from the
+/// PostgreSQL apt repository) reads dumps of newer servers too.
+fn pg_restore_path() -> String {
+    let newest = Some(restore_tools_major()).filter(|v| *v > 0);
+    match newest {
+        Some(v) => format!("{PG_LIB}/{v}/bin/pg_restore"),
+        None => "/usr/bin/pg_restore".into(),
+    }
+}
+
+/// A custom-format archive into plain SQL, by pg_restore as `nobody` (it reads
+/// the file; nothing connects to a database). Owners and grants are left out:
+/// the database's own role owns what it imports.
+fn archive_to_sql(host: &dyn Host, archive: &Path, out: &Path, version: Option<(u8, u8)>) -> R<()> {
+    fs::set_permissions(archive, fs::Permissions::from_mode(0o644)).map_err(io("dump file"))?;
+    let pg_restore = pg_restore_path();
+    let archive_s = archive.to_string_lossy().into_owned();
+    let o = host
+        .run_io(
+            Prog::Setpriv,
+            &["--reuid=nobody", "--regid=nogroup", "--clear-groups", "--no-new-privs", &pg_restore, "--no-owner", "--no-privileges", "-f", "-", &archive_s],
+            Input::None,
+            Some(out),
+        )
+        .map_err(io("pg_restore"))?;
+    if o.ok {
+        return Ok(());
+    }
+    if o.stderr.contains("unsupported version") {
+        let made = version.map(|(a, b)| format!(" (archive format {a}.{b})")).unwrap_or_default();
+        return Err(format!(
+            "import refused: this dump was made by a newer PostgreSQL{made} than this server's tools can read. Install the newer client tools on the PostgreSQL page (Status and settings), or make the dump again as plain SQL (pg_dump --format=plain --no-owner --no-privileges)."
+        ));
+    }
+    Err(format!("not a valid PostgreSQL dump: {}", first_line(&o.stderr)))
+}
+
 pub fn import(host: &dyn Host, paths: &Paths, name: &str, password: &str, upload: &str) -> R<String> {
     check(name)?;
     db::db_password(password).map_err(|e| e.to_string())?;
@@ -614,17 +827,33 @@ pub fn import(host: &dyn Host, paths: &Paths, name: &str, password: &str, upload
         fs::create_dir(&work).map_err(io("work dir"))?;
         fs::set_permissions(&work, fs::Permissions::from_mode(0o711)).map_err(io("work dir"))?;
         let r = (|| -> R<String> {
-            let sql_file = work.join("import.sql");
+            let raw = work.join("upload.dump");
             if n == 2 && magic == [0x1f, 0x8b] {
-                let o = host.run_io(Prog::Gzip, &["-dc"], Input::File(&src), Some(&sql_file)).map_err(io("gzip"))?;
+                let o = host.run_io(Prog::Gzip, &["-dc"], Input::File(&src), Some(&raw)).map_err(io("gzip"))?;
                 if !o.ok {
                     return Err(format!("not a valid .sql.gz file: {}", first_line(&o.stderr)));
                 }
             } else {
-                fs::copy(&src, &sql_file).map_err(io("copy"))?;
+                fs::copy(&src, &raw).map_err(io("copy"))?;
+            }
+            let sql_file = work.join("import.sql");
+            let mut head = [0u8; 7];
+            let got = fs::File::open(&raw).and_then(|mut f| f.read(&mut head)).unwrap_or(0);
+            if got >= 5 && head.starts_with(b"PGDMP") {
+                // a custom-format dump (pg_dump -Fc): pg_restore turns it into SQL, which gets the same checks
+                archive_to_sql(host, &raw, &sql_file, (got == 7).then_some((head[5], head[6])))?;
+                let _ = fs::remove_file(&raw);
+            } else {
+                fs::rename(&raw, &sql_file).map_err(io("sql file"))?;
             }
             fs::set_permissions(&sql_file, fs::Permissions::from_mode(0o644)).map_err(io("sql file"))?;
-            reject_client_commands(&fs::read(&sql_file).map_err(io("read sql"))?)?;
+            let mut bytes = fs::read(&sql_file).map_err(io("read sql"))?;
+            let left_out = scan_dump(&bytes)?;
+            if !left_out.is_empty() {
+                blank(&mut bytes, &left_out);
+                fs::write(&sql_file, &bytes).map_err(io("sql file"))?;
+            }
+            std::mem::drop(bytes);
             // the password goes in a file only `nobody` can read, never on the command line
             let pgpass = work.join("pgpass");
             sites::write_atomic(&pgpass, &format!("127.0.0.1:5432:{name}:{name}:{password}\n"), 0o600)?;
@@ -698,5 +927,179 @@ mod tests {
         yes("CREATE FUNCTION g() RETURNS text LANGUAGE sql AS $fn$\n\\c postgres\n$fn$;\n");
         yes("COPY public.posts (id, body) FROM stdin;\n1\tone\n\\! kept as data\n\\.\nALTER TABLE ONLY public.posts ADD CONSTRAINT posts_pkey PRIMARY KEY (id);\n");
         yes("copy t from stdin;\n\\.\n");
+    }
+
+    /// pg_restore reads a custom-format dump as `nobody`. Needs root and the
+    /// PostgreSQL client tools; skipped without them.
+    #[test]
+    fn custom_format_dumps_go_through_pg_restore() {
+        if unsafe { libc::getuid() } != 0 || !Path::new(&pg_restore_path()).is_file() {
+            eprintln!("skipped: needs root and pg_restore");
+            return;
+        }
+        let host = crate::testing::FakeHost::new(false);
+        let dir = std::env::temp_dir().join(format!("np-pgimport-test-{}", random_hex(8)));
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o711)).unwrap();
+        let (archive, out) = (dir.join("upload.dump"), dir.join("import.sql"));
+        // the header of a PostgreSQL 18 dump (archive format 1.16)
+        let mut pg18 = b"PGDMP\x01\x10\x00\x04\x08\x01\x01\x00\x34\x00\x00".to_vec();
+        pg18.resize(4096, 0);
+        fs::write(&archive, &pg18).unwrap();
+        let newest = pg_restore_path().split('/').nth(4).and_then(|v| v.parse::<u32>().ok()).unwrap_or(16);
+        let e = archive_to_sql(&host, &archive, &out, Some((1, 16)));
+        if newest < 18 {
+            let e = e.unwrap_err();
+            assert!(e.contains("newer PostgreSQL (archive format 1.16)") && e.contains("--format=plain"), "{e}");
+        }
+        // not an archive at all
+        fs::write(&archive, b"PGDMP not really a dump").unwrap();
+        let e = archive_to_sql(&host, &archive, &out, None).unwrap_err();
+        assert!(e.starts_with("not a valid PostgreSQL dump") || e.contains("newer PostgreSQL"), "{e}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn newer_client_tools_come_from_a_pinned_repository_that_is_removed_if_it_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::testing::temp_paths(dir.path(), false);
+        std::fs::create_dir_all(&paths.etc).unwrap();
+        std::fs::write(paths.etc.join("os-release"), "NAME=\"Ubuntu\"\nVERSION_CODENAME=noble\n").unwrap();
+        let key = dir.path().join("pgdg.asc");
+        let host = crate::testing::FakeHost::new(false);
+        let (source, pin) = crate::pkg::pgdg_files(&paths);
+
+        // PostgreSQL must be there first
+        *host.pg_running.lock().unwrap() = Some(false);
+        let e = install_client_with(&host, &paths, &key, 16).unwrap_err();
+        assert!(e.contains("not installed") || e.contains("key"), "{e}");
+        *host.pg_running.lock().unwrap() = Some(true);
+        // without the key nothing is written
+        let e = install_client_with(&host, &paths, &key, 16).unwrap_err();
+        assert!(e.contains("key"), "{e}");
+        assert!(!source.exists() && !pin.exists());
+        std::fs::write(&key, "key").unwrap();
+
+        // apt cannot install it: the repository goes again
+        *host.apt_fails_on.lock().unwrap() = Some("postgresql-client-18".into());
+        let e = install_client_with(&host, &paths, &key, 16).unwrap_err();
+        assert!(e.contains("client tools") && e.contains("Unable to locate"), "{e}");
+        assert!(!source.exists() && !pin.exists(), "a failed repository is removed");
+
+        // it works: source for this release, pin that blocks the server packages
+        *host.apt_fails_on.lock().unwrap() = None;
+        host.calls.lock().unwrap().clear();
+        let m = install_client_with(&host, &paths, &key, 16).unwrap();
+        assert!(m.contains("PostgreSQL 18 client tools are installed") && m.contains("server itself was not changed"), "{m}");
+        let s = std::fs::read_to_string(&source).unwrap();
+        assert!(s.contains("Suites: noble-pgdg") && s.contains("URIs: https://apt.postgresql.org/pub/repos/apt") && s.contains(&format!("Signed-By: {}", crate::pkg::PGDG_KEY)), "{s}");
+        let p = std::fs::read_to_string(&pin).unwrap();
+        assert!(p.contains("Package: *\nPin: origin apt.postgresql.org\nPin-Priority: -1"), "{p}");
+        // only version 18 may come from it: never the release's own 16, never the `postgresql` package
+        assert!(p.contains("Package: postgresql-18 postgresql-client-18 libpq5 ") && !p.contains("-16") && !p.contains("Package: postgresql\n"), "{p}");
+        assert_eq!(std::fs::metadata(&pin).unwrap().permissions().mode() & 0o777, 0o644);
+        let calls = host.calls.lock().unwrap().join("\n");
+        assert!(calls.contains("update") && calls.contains("postgresql-client-18"), "{calls}");
+
+        // already there: nothing to do
+        assert!(install_client_with(&host, &paths, &key, 18).unwrap().contains("already installed"));
+    }
+
+    #[test]
+    fn a_chosen_version_comes_from_the_right_place_and_only_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::testing::temp_paths(dir.path(), false);
+        std::fs::create_dir_all(&paths.etc).unwrap();
+        let os = |c: &str| std::fs::write(paths.etc.join("os-release"), format!("VERSION_CODENAME={c}\n")).unwrap();
+        let key = dir.path().join("pgdg.asc");
+        std::fs::write(&key, "key").unwrap();
+        let host = crate::testing::FakeHost::new(false);
+        let (source, pin) = crate::pkg::pgdg_files(&paths);
+
+        // the choice: the release's own version first, then the newer ones
+        os("trixie");
+        assert_eq!(crate::pkg::pg_versions(&paths), [17, 18]);
+        os("plucky");
+        assert!(crate::pkg::pg_versions(&paths).is_empty());
+        os("noble");
+        assert_eq!(crate::pkg::pg_versions(&paths), [16, 17, 18]);
+
+        // one server version at a time
+        *host.pg_running.lock().unwrap() = Some(true);
+        let e = install_version_with(&host, &paths, 17, &key).unwrap_err();
+        assert!(e.contains("already installed"), "{e}");
+        *host.pg_running.lock().unwrap() = Some(false);
+        assert!(server_status(&host, &paths).versions == [16, 17, 18], "offered while nothing is installed");
+        let e = install_version_with(&host, &paths, 15, &key).unwrap_err();
+        assert!(e.contains("16, 17, 18"), "{e}");
+
+        // apt fails: nothing of the repository stays
+        *host.apt_fails_on.lock().unwrap() = Some("postgresql-17".into());
+        let e = install_version_with(&host, &paths, 17, &key).unwrap_err();
+        assert!(e.contains("PostgreSQL 17") && !source.exists() && !pin.exists(), "{e}");
+
+        // the packages go in: repository pinned to 17 only, then the usual settings step
+        *host.apt_fails_on.lock().unwrap() = None;
+        host.calls.lock().unwrap().clear();
+        let e = install_version_with(&host, &paths, 17, &key).unwrap_err();
+        assert!(e.contains("settings folder was not found"), "the fake apt makes no cluster: {e}");
+        let calls = host.calls.lock().unwrap().join("\n");
+        assert!(calls.contains("postgresql-common") && calls.contains("postgresql-17") && calls.contains("postgresql-client-17"), "{calls}");
+        assert!(!calls.contains("install -y -q postgresql postgresql-client"), "{calls}");
+        let p = std::fs::read_to_string(&pin).unwrap();
+        assert!(p.contains("Package: postgresql-17 postgresql-client-17 libpq5") && !p.contains("-16") && !p.contains("-18"), "{p}");
+        assert!(std::fs::read_to_string(&source).unwrap().contains("Suites: noble-pgdg"));
+    }
+
+    #[test]
+    fn release_codename_is_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::testing::temp_paths(dir.path(), false);
+        std::fs::create_dir_all(&paths.etc).unwrap();
+        for (text, ok) in [("VERSION_CODENAME=noble\n", Some("noble")), ("VERSION_CODENAME=\"trixie\"\n", Some("trixie")), ("VERSION_CODENAME=no ble\n", None), ("VERSION_CODENAME=../x\n", None), ("NAME=x\n", None)] {
+            std::fs::write(paths.etc.join("os-release"), text).unwrap();
+            assert_eq!(crate::pkg::codename(&paths).ok().as_deref(), ok, "{text}");
+        }
+    }
+
+    fn cleaned(s: &str) -> String {
+        let mut b = s.as_bytes().to_vec();
+        let r = scan_dump(&b).unwrap();
+        blank(&mut b, &r);
+        String::from_utf8(b).unwrap()
+    }
+
+    #[test]
+    fn dumps_of_newer_pg_dump_import_without_their_extras() {
+        // pg_dump 17.6+/18 plain output: \restrict wrapper, transaction_timeout, owners
+        let key = "Hf0dAbc123XyZ";
+        let dump = format!(
+            "--\n-- PostgreSQL database dump\n--\n\\restrict {key}\r\nSET statement_timeout = 0;\nSET transaction_timeout = 0;\nCREATE SCHEMA drizzle;\nALTER SCHEMA drizzle OWNER TO orderpanelpro;\nCREATE TABLE public.posts (id integer, body text);\nALTER TABLE public.posts OWNER TO orderpanelpro;\nCOPY public.posts (id, body) FROM stdin;\n1\tALTER TABLE x OWNER TO y;\n2\t\\restrict {key}\n\\.\n\\unrestrict {key}\n"
+        );
+        let out = cleaned(&dump);
+        assert_eq!(out.len(), dump.len(), "only blanked, nothing moved");
+        for gone in ["\\restrict", "\\unrestrict", "transaction_timeout", "OWNER TO orderpanelpro"] {
+            assert!(!out.lines().any(|l| l.starts_with(gone) || (l.starts_with("ALTER") && l.contains(gone))), "{gone} left in:\n{out}");
+        }
+        for kept in ["SET statement_timeout = 0;", "CREATE SCHEMA drizzle;", "CREATE TABLE public.posts", "1\tALTER TABLE x OWNER TO y;", &format!("2\t\\restrict {key}"), "\\."] {
+            assert!(out.contains(kept), "{kept} missing:\n{out}");
+        }
+        // the dangerous commands stay refused, also next to a \restrict line
+        let no = |s: &str| assert!(scan_dump(s.as_bytes()).is_err(), "{s:?}");
+        no(&format!("\\restrict {key}\n\\! id\n"));
+        no("\\restrict bad key\n");
+        no("\\restrict\n");
+        no(&format!("\\restrict {key};\n"));
+        no(&format!("SELECT 1 \\restrict {key}\n"));
+        no(&format!("\\restrict {}\n", "a".repeat(129)));
+        // only whole lines at the start of a statement are left out
+        let mid = "SELECT\nALTER TABLE x OWNER TO y;\n";
+        assert_eq!(cleaned(mid), mid);
+        let quoted = "SELECT '\nSET transaction_timeout = 0;\n';\n";
+        assert_eq!(cleaned(quoted), quoted);
+        let commented = "/*\nALTER TABLE x OWNER TO y;\n*/\n";
+        assert_eq!(cleaned(commented), commented);
+        let other = "ALTER TABLE x ADD COLUMN y int;\nSET transaction_timeout = 5;\n";
+        assert_eq!(cleaned(other), other);
     }
 }

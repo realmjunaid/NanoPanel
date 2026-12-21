@@ -84,7 +84,13 @@ pub(crate) async fn issue_pub(st: &AppState, name: &str, method: CertMethod, ski
     issue(st, name, method, skip_hosts).await
 }
 
+/// Only one change to a container project's Nginx setup at a time. Without
+/// it, a domain save that read "HTTPS off" just before a certificate was
+/// issued would write the site back without its HTTPS block.
+pub(crate) static PROJECT_APPLY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn issue(st: &AppState, name: &str, method: CertMethod, skip_hosts: Vec<String>) -> ApiResult<String> {
+    let _apply = PROJECT_APPLY_LOCK.lock().await;
     let email = setting(st, "acme_email").await;
     let cloudflare_token = if method == CertMethod::Cloudflare { secret(st, "cloudflare_token").await } else { None };
     if method == CertMethod::Cloudflare && cloudflare_token.is_none() {

@@ -488,6 +488,8 @@ pub async fn handle(cmd: AgentCommand, agent: &Arc<Agent>) -> AgentResponse {
                     AgentCommand::SetMariadbLimit { limit, dbs } => done(mariadb::set_limit(h, p, limit, &dbs)),
                     AgentCommand::RestartMariadb => done(mariadb::restart(h, p)),
                     AgentCommand::InstallPostgres => done(postgres::install(h, p)),
+                    AgentCommand::InstallPostgresVersion { version } => done(postgres::install_version(h, p, version)),
+                    AgentCommand::InstallPgClient => done(postgres::install_newer_client(h, p)),
                     AgentCommand::SetPg { settings } => done(pgsettings::save(h, p, &settings)),
                     AgentCommand::SetPgLimit { limit, dbs } => done(pgsettings::set_limit(h, p, limit, &dbs)),
                     AgentCommand::RestartPg => done(pgsettings::restart(h, p)),

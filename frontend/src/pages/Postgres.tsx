@@ -2,7 +2,7 @@
 // PostgreSQL card on the Databases and Services pages.
 import { useEffect, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { Activity, RotateCcw, Save, SlidersHorizontal } from "lucide-react";
+import { Activity, Download, RotateCcw, Save, SlidersHorizontal, Upload } from "lucide-react";
 import { api, type NumRange, type OkMsg, type PgPage, type PgSettings } from "../lib/api";
 import { Badge, Button, Card, CardTitle, Meter, Toggle, useToast } from "../components/ui";
 import { Ask, DbPage, FixedFields, hitRate, inRange, int, LimitCard, limitText, NumField, Section, Stat, Warn } from "../components/DbSettings";
@@ -180,6 +180,44 @@ function SettingsCard({ d, onSaved }: { d: PgPage; onSaved: () => void }) {
   );
 }
 
+/** The client tools the panel can add (matches NEWER_CLIENT_MAJOR in the backend). */
+const NEWER_CLIENT = 18;
+
+function ImportToolsCard({ d, onChanged }: { d: PgPage; onChanged: () => void }) {
+  const toast = useToast();
+  const [confirm, setConfirm] = useState(false);
+  const have = d.restore_tools ?? 0;
+  const ready = have >= NEWER_CLIENT;
+  const install = useMutation({
+    mutationFn: () => api.post<OkMsg>(`/databases/postgres/client`),
+    onSuccess: (m) => { setConfirm(false); toast("ok", m.message || "Installed."); },
+    onSettled: onChanged,
+  });
+  return (
+    <Card data-testid="pg-import-tools">
+      <CardTitle icon={<Upload className="size-4" />}>Import tools</CardTitle>
+      <div className="space-y-3 text-sm">
+        <p className="text-[var(--muted)]">
+          Imports take plain SQL (<span className="font-mono">.sql</span>, <span className="font-mono">.sql.gz</span>) and custom-format dumps (<span className="font-mono">pg_dump -Fc</span>).
+          A custom-format dump can only be read by tools at least as new as the PostgreSQL that made it.
+        </p>
+        <p>Tools on this server: {have > 0 ? <span className="font-medium">PostgreSQL {have}</span> : <span className="font-medium">none found</span>}{ready && <> · <Badge tone="green">reads dumps up to PostgreSQL {have}</Badge></>}</p>
+        {!ready && (
+          <>
+            <p className="text-[var(--muted)]">
+              Add the PostgreSQL {NEWER_CLIENT} client tools from the PostgreSQL apt repository to import dumps of PostgreSQL {have > 0 ? have + 1 : 17} to {NEWER_CLIENT}.
+              The repository is pinned to the client tools: your PostgreSQL {d.version?.split(" ")[0] ?? ""} server is not changed.
+            </p>
+            <Button disabled={!d.installed} onClick={() => { install.reset(); setConfirm(true); }}><Download className="size-4" /> Install PostgreSQL {NEWER_CLIENT} client tools</Button>
+          </>
+        )}
+      </div>
+      <Ask open={confirm} onClose={() => setConfirm(false)} title={`Install the PostgreSQL ${NEWER_CLIENT} client tools?`} action="Install" run={install}
+        text={`Adds the PostgreSQL apt repository (apt.postgresql.org), allowed to give only PostgreSQL ${NEWER_CLIENT} packages and the libraries they need, then installs postgresql-client-${NEWER_CLIENT}. The running PostgreSQL server and your databases are not touched. It takes a minute.`} />
+    </Card>
+  );
+}
+
 export function PostgresDetailsPage() {
   return (
     <DbPage<PgPage> path={PATH} queryKey="postgresql" name="PostgreSQL" logo={<Logo name="postgresql" className="size-6" />}>
@@ -188,6 +226,7 @@ export function PostgresDetailsPage() {
           <StatusCard d={d} onChanged={refresh} />
           <SettingsCard d={d} onSaved={refresh} />
           <LimitCard path={PATH} testid="pg-limit" engine="PostgreSQL" limit={d.db_limit} range={d.ranges.db_limit} count={d.panel_databases} running={d.running} onSaved={refresh} />
+          <ImportToolsCard d={d} onChanged={refresh} />
         </>
       )}
     </DbPage>

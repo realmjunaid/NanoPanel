@@ -180,6 +180,7 @@ pub fn info(host: &dyn Host, paths: &Paths) -> PgInfo {
         db_limit: s.db_limit,
         live,
         ranges: cp::RANGES,
+        restore_tools: crate::postgres::restore_tools_major(),
     }
 }
 

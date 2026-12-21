@@ -236,6 +236,10 @@ pub fn uninstall(host: &dyn Host, paths: &Paths, c: Removable) -> R<String> {
             purge_matching(host, &["postgresql*"], &what)?;
             let _ = fs::remove_dir_all(&paths.pg_conf);
             let _ = fs::remove_dir_all(&paths.pg_data);
+            // the repository of the newer client tools goes with it
+            let (source, pin) = crate::pkg::pgdg_files(paths);
+            let _ = fs::remove_file(source);
+            let _ = fs::remove_file(pin);
             Ok(format!("PostgreSQL was removed from the server. A backup of every database was kept: {}", dump.display()))
         }
         Removable::Redis => {

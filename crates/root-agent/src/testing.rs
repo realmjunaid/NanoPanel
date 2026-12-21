@@ -69,6 +69,8 @@ pub struct FakeHost {
     pub pg_script: Mutex<Option<PathBuf>>,
     pub pg_conf_file: Mutex<Option<PathBuf>>,
     pub pg_fail_on: Mutex<Option<String>>,
+    /// `apt-get install` of this package fails.
+    pub apt_fails_on: Mutex<Option<String>>,
 }
 
 /// The standard antivirus test file; fake clamdscan reports files containing it.
@@ -355,7 +357,8 @@ impl Host for FakeHost {
                 spawn_io(&script, &a, Input::Text(&t), stdout, &env)
             }
             // psql and pg_dump as another user (the tests run as root against a real local PostgreSQL)
-            Prog::Setpriv if args.iter().any(|a| *a == "/usr/bin/psql" || *a == "/usr/bin/pg_dump") => {
+            // pg_restore only turns an archive into SQL: the real one, also next to a test server
+            Prog::Setpriv if args.iter().any(|a| *a == "/usr/bin/psql" || *a == "/usr/bin/pg_dump" || a.ends_with("/pg_restore")) => {
                 spawn_io(prog.path(), args, input, stdout, &[("PATH", "/usr/bin:/bin"), ("LANG", "C.UTF-8")])
             }
             Prog::Openssl => spawn_io(prog.path(), args, input, stdout, &[("PATH", "/usr/bin:/bin")]),
@@ -452,6 +455,9 @@ impl Host for FakeHost {
                 ok(true)
             }
             Prog::Systemctl if self.fake_containers && args.first() == Some(&"is-active") && args.iter().any(|a| a.starts_with("podman.")) => ok(false),
+            Prog::AptGet if args.first() == Some(&"install") && self.apt_fails_on.lock().unwrap().as_deref().is_some_and(|p| args.contains(&p)) => {
+                Ok(CmdOut { ok: false, stdout: String::new(), stderr: "E: Unable to locate package".into() })
+            }
             Prog::AptGet if self.fake_containers && args.first() == Some(&"install") => {
                 let mut p = self.packages.lock().unwrap();
                 for a in args.iter().skip(1).filter(|a| !a.starts_with('-')) {

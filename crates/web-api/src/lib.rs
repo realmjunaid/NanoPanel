@@ -164,6 +164,7 @@ pub fn router(st: AppState) -> Router {
         .route("/containers/{name}/bandwidth", get(crate::traffic::get_container).put(crate::traffic::put_container))
         .route("/databases", get(dbs::all).post(dbs::create_standalone))
         .route("/databases/postgres", get(dbs::pg_server).post(dbs::pg_install))
+        .route("/databases/postgres/client", post(dbs::pg_install_client))
         .route("/databases/standalone/{db}", delete(dbs::sa_delete))
         .route("/databases/standalone/{db}/password", get(dbs::sa_reveal).post(dbs::sa_reset))
         .route("/databases/standalone/{db}/tables", get(dbs::sa_tables))

@@ -144,7 +144,8 @@ export type BackupReason = "manual" | "pre_delete" | "pre_restore" | "pre_change
 export interface Backup { file: string; size: number; created_at: number; reason: BackupReason }
 
 // Phase 6: MariaDB and WordPress
-export interface DbServer { installed: boolean; running: boolean; version: string | null }
+/** `versions`: major versions that can be installed (PostgreSQL only; the first is the system's own). */
+export interface DbServer { installed: boolean; running: boolean; version: string | null; versions?: number[] }
 export interface MariadbSettings {
   max_connections: number; buffer_pool_mb: number; max_allowed_packet_mb: number; wait_timeout: number;
   slow_query_log: boolean; long_query_ms: number; tmp_table_mb: number; flush_log: "safe" | "faster"; performance_schema: boolean;
@@ -175,6 +176,8 @@ export interface PgPage {
   settings: PgSettings; complete: boolean; recommended: PgSettings; db_limit: number; restart_needed: string[];
   live: PgLive | null; panel_databases: number; panel_names: string[];
   ranges: Record<Exclude<keyof PgSettings, "slow_query_log"> | "db_limit", NumRange>;
+  /** Major version of the newest pg_restore on the server (0: none). */
+  restore_tools?: number;
 }
 export interface DbView { site: string; engine?: "mysql" | "postgres"; standalone?: boolean; connected_to?: string | null; name: string; user: string; size_bytes: number; tables: number; created_at: number }
 export interface DbCreated { name: string; user: string; password: string; host: string; port?: number; url?: string }
